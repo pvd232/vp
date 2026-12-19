@@ -151,7 +151,7 @@ class LifecycleTests(unittest.TestCase):
                 patch.object(lc, "inventory", self.inventory),
                 patch.object(cli, "Cloud", return_value=self.cloud),
                 patch.object(config, "resolve"),
-                patch.object(cli.sys, "argv", ["dgcloud", *command, "--json"]),
+                patch.object(cli.sys, "argv", ["vp", *command, "--json"]),
                 patch.object(cli.os, "umask"),
                 redirect_stdout(StringIO()) as output,
                 self.assertRaises(SystemExit) as raised,

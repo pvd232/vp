@@ -24,7 +24,7 @@ def role(name):
     for short in PREFIX:
         if re.fullmatch(rf"(?:dgcloud|allocate)-{short}-[0-9]+-[0-9]+", name):
             return short
-    raise ValueError("Use cpu, gpu or VM_NAME from dgcloud status.")
+    raise ValueError("Use cpu, gpu or VM_NAME from vp status.")
 
 
 def markers(short):

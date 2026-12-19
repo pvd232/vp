@@ -19,10 +19,10 @@ project=${1:-}
 mkdir -p "$HOME/.local/bin" "$HOME/.config/dgcloud"
 printf '%s\n' "$settings" > "$HOME/.config/dgcloud/config.toml"
 chmod 700 "$infra/dgcloud/cli.py"
-ln -s "$infra/dgcloud/cli.py" "$HOME/.local/bin/dgcloud"
+ln -s "$infra/dgcloud/cli.py" "$HOME/.local/bin/vp"
 cat >> "$HOME/.bashrc" <<'PATHS'
 
-# dgcloud and project tools for interactive shells and remote editors.
+# VP and project tools for interactive shells and remote editors.
 case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) export PATH="$HOME/.local/bin:$PATH" ;;
@@ -33,10 +33,10 @@ if [[ -S ${SSH_AUTH_SOCK:-} ]]; then
 fi
 PATHS
 # SSH commands can skip .bashrc and the user's login PATH.
-if ! command -v dgcloud >/dev/null && [[ ! -e /usr/local/bin/dgcloud && ! -L /usr/local/bin/dgcloud ]]; then
-    printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/bin/dgcloud" "$@"' > dgcloud-wrapper
-    sudo -n install -m 755 dgcloud-wrapper /usr/local/bin/dgcloud
-    rm dgcloud-wrapper
+if ! command -v vp >/dev/null && [[ ! -e /usr/local/bin/vp && ! -L /usr/local/bin/vp ]]; then
+    printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/bin/vp" "$@"' > vp-wrapper
+    sudo -n install -m 755 vp-wrapper /usr/local/bin/vp
+    rm vp-wrapper
 fi
 export PATH="$HOME/.local/bin:$PATH"
 [[ -z $project || $project =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$ ]]

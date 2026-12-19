@@ -53,7 +53,7 @@ class Autosave(unittest.TestCase):
         def fail_first(*args, **kwargs):
             self.save(*args, **kwargs)
             if len(self.attempts) == 1:
-                raise subprocess.CalledProcessError(1, "dgcloud save")
+                raise subprocess.CalledProcessError(1, "vp save")
 
         self.command.side_effect = fail_first
         autosave.schedule("42", 4600, 3600)

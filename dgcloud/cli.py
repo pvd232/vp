@@ -187,7 +187,7 @@ def show_plan(report, *, github=None):
         print()
         if gateways == {"New"}:
             print(
-                "At launch, dgcloud creates temporary Cloud NAT for outbound internet access."
+                "At launch, VP creates temporary Cloud NAT for outbound internet access."
             )
             print("Cleanup runs after the last private VM in the region is released.")
         elif gateways == {"Shared"}:
@@ -202,7 +202,7 @@ def show_plan(report, *, github=None):
             print("Cloud NAT provides outbound internet access for the private VM.")
             if "New" in gateways:
                 print(
-                    "New means dgcloud creates a temporary gateway in the selected region."
+                    "New means VP creates a temporary gateway in the selected region."
                 )
             if "Shared" in gateways:
                 print("Shared means the VM joins an existing temporary gateway.")
@@ -217,7 +217,7 @@ def parse_cli(argv):
     # The existing account switch command owns --account EMAIL.
     if list(argv[:2]) == ["account", "switch"]:
         return _parse_command(argv)
-    common = argparse.ArgumentParser(prog="dgcloud", add_help=False, allow_abbrev=False)
+    common = argparse.ArgumentParser(prog="vp", add_help=False, allow_abbrev=False)
     common.add_argument("--account", metavar="NAME", action="append")
     options, words = common.parse_known_args(argv)
     if not options.account:
@@ -240,7 +240,7 @@ def parse_cli(argv):
 def _parse_command(argv):
     """Parse actions and expand help before loading any configured accounts."""
     if argv[:1] in (["--worker"], ["--owner"]):
-        access = argparse.ArgumentParser(prog="dgcloud", allow_abbrev=False)
+        access = argparse.ArgumentParser(prog="vp", allow_abbrev=False)
         mode = access.add_mutually_exclusive_group(required=True)
         for name in ("owner", "worker"):
             mode.add_argument(
@@ -253,15 +253,15 @@ def _parse_command(argv):
         access.set_defaults(kind="access", bare=True)
         return access, access.parse_args(argv)
     cli = DgcloudParser(
-        prog="dgcloud",
+        prog="vp",
         usage="%(prog)s COMMAND [ARGS] [OPTIONS]",
-        description="Launch and manage CPU and GPU workers on Google Cloud.\nAccess: dgcloud --owner or dgcloud --worker",
+        description="Launch and manage CPU and GPU workers on Google Cloud.\nAccess: vp --owner or vp --worker",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
         add_help=False,
     )
     cli.add_argument("-h", "--help", action="help", help=argparse.SUPPRESS)
-    cli.add_argument("--version", action="version", version=f"dgcloud {__version__}")
+    cli.add_argument("--version", action="version", version=f"vp {__version__}")
     sub = cli.add_subparsers(
         prog=cli.prog,
         dest="kind",
@@ -307,7 +307,7 @@ def _parse_command(argv):
             switch.add_argument("label")
             switch.add_argument(
                 "--account",
-                help="Use a signed-in email for this shared gcloud configuration in dgcloud only",
+                help="Use a signed-in email for this shared gcloud configuration in VP only",
             )
             actions.add_parser("add", help="Sign in and choose a project").add_argument(
                 "label", nargs="?"
@@ -579,11 +579,11 @@ def _parse_command(argv):
             help=(
                 f"{nomenclature.TARGET_HELP} (default: this VM, or all running VMs on a launch computer)"
                 if action == "save"
-                else f"{nomenclature.TARGET_HELP} (default: all dgcloud VMs)"
+                else f"{nomenclature.TARGET_HELP} (default: all VP VMs)"
             ),
         )
         if action == "save":
-            p.epilog = "Check save IDs and recovery bucket with dgcloud restore --all."
+            p.epilog = "Check save IDs and recovery bucket with vp restore --all."
             mode = p.add_mutually_exclusive_group()
             mode.add_argument(
                 "--hush",
@@ -648,7 +648,7 @@ def _parse_command(argv):
         help="List recovery bucket saves (--all) or restore a save",
         description=(
             "Restore Git changes and fetch published VIPER snapshots into the project cache. "
-            "Use dgcloud cpu --restore or dgcloud gpu --restore --duration 4h to resume on a new worker."
+            "Use vp cpu --restore or vp gpu --restore --duration 4h to resume on a new worker."
         ),
     )
     p.add_argument(
@@ -737,9 +737,9 @@ def _parse_command(argv):
     lines.extend(
         help_rows(
             [
-                ("dgcloud help COMMAND", "Show options and examples"),
-                ("dgcloud help cost", "Explore cost windows and targets"),
-                ("dgcloud help image inspect", "Get help for a nested command"),
+                ("vp help COMMAND", "Show options and examples"),
+                ("vp help cost", "Explore cost windows and targets"),
+                ("vp help image inspect", "Get help for a nested command"),
             ]
         )
     )
@@ -774,7 +774,7 @@ def _parse_command(argv):
     ):
         argv.insert(1, "list")
     if argv[0] not in sub.choices and not argv[0].startswith("-"):
-        cli.error(f"Unknown command {argv[0]!r}. Run 'dgcloud help' to list commands.")
+        cli.error(f"Unknown command {argv[0]!r}. Run 'vp help' to list commands.")
     return cli, cli.parse_args(argv)
 
 
@@ -917,15 +917,15 @@ def dispatch(cli, args):
     repo = None if getattr(args, "bare", False) else onboarding.repository(project)
     if args.kind == "restore":
         if (args.list or args.all) and args.selector is not None:
-            cli.error("Use --list to find a save, then run dgcloud restore ID")
+            cli.error("Use --list to find a save, then run vp restore ID")
         if repo is None and not args.all:
-            cli.error("Run dgcloud restore inside a Git checkout")
+            cli.error("Run vp restore inside a Git checkout")
         if args.selector is None:
             args.selector = "latest"
     if launching and args.restore is not None and not (project or repo):
         cli.error("--restore requires a Git checkout or an explicit --project")
     if args.kind == "doctor" and args.push and args.section not in (None, "git"):
-        cli.error("Use dgcloud doctor git --push to check GitHub write access")
+        cli.error("Use vp doctor git --push to check GitHub write access")
     try:
         settings = resolve(
             gcp_project=getattr(args, "gcp_project", None),
@@ -1005,7 +1005,7 @@ def _run_configured(cli, args, settings, repo, launching):
                 (
                     "Default",
                     settings.tunnel_default()
-                    or "No default. Run dgcloud tunnel SECRET_NAME.",
+                    or "No default. Run vp tunnel SECRET_NAME.",
                 )
             )
         print(receipt.block("Tunnel · Google Secret Manager", rows))
@@ -1332,7 +1332,7 @@ def launch(args, cloud, directory):
         )
         if not args.json:
             print(
-                f"Lease {path_for(name, lease['owner'])}\nRetire early with dgcloud release {name}{suffix}",
+                f"Lease {path_for(name, lease['owner'])}\nRetire early with vp release {name}{suffix}",
                 file=sys.stderr,
             )
         if label:
@@ -1381,7 +1381,7 @@ def launch(args, cloud, directory):
     except lifecycle.ERRORS as error:
         print(
             f"{args.kind.upper()} allocated. SSH alias unchanged. {error}\n"
-            f"Use the printed connect command or retry with dgcloud ssh {short} {name}{suffix}",
+            f"Use the printed connect command or retry with vp ssh {short} {name}{suffix}",
             file=sys.stderr,
         )
 

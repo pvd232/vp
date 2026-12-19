@@ -72,7 +72,7 @@ def _view(state, override):
         return state
     if override not in state["accounts"]:
         raise config.ContextError(
-            f"Unknown account {override!r}. Run dgcloud account list."
+            f"Unknown account {override!r}. Run vp account list."
         )
     # A view of this invocation only. Never persist its active field.
     return dict(state, active=override)
@@ -82,7 +82,7 @@ def selected(state):
     name = state["active"]
     if not name:
         raise config.ContextError(
-            "Choose an account with dgcloud account switch or run dgcloud init."
+            "Choose an account with vp account switch or run vp init."
         )
     return state["accounts"][name]
 
@@ -90,7 +90,7 @@ def selected(state):
 def directory(record):
     key = record["directory"]
     if not re.fullmatch(r"login-[a-z0-9_]+", key):
-        raise config.ContextError("Invalid dgcloud account directory.")
+        raise config.ContextError("Invalid vp account directory.")
     return root() / key
 
 
@@ -171,7 +171,7 @@ def sdk(folder, *args, interactive=False):
         ).stdout
     except FileNotFoundError:
         raise ValueError(
-            "Install the Google Cloud CLI and retry dgcloud init."
+            "Install the Google Cloud CLI and retry vp init."
         ) from None
 
 
@@ -292,7 +292,7 @@ def choose(folder, project, email):
             )
         except subprocess.CalledProcessError:
             raise ValueError(
-                f"Google could not authorize {project}. Check the project ID and account or ask its owner to run dgcloud init."
+                f"Google could not authorize {project}. Check the project ID and account or ask its owner to run vp init."
             ) from None
         verify(folder, staged, project, email)
         staged.replace(target)
@@ -313,7 +313,7 @@ def verify(folder, path, project, email):
         data.get("account") and data["account"] != email
     ):
         raise config.ContextError(
-            "Credential mismatch. Run dgcloud account add to sign in again."
+            "Credential mismatch. Run vp account add to sign in again."
         )
 
 
@@ -335,7 +335,7 @@ def resolve(account_label=None):
     path = adc(folder, project)
     if not path.is_file():
         raise config.ContextError(
-            "Missing credentials. Run dgcloud account add to sign in again."
+            "Missing credentials. Run vp account add to sign in again."
         )
     verify(folder, path, project, record["email"])
     return {
@@ -395,7 +395,7 @@ def run(kind, action, name=None, project=None, *, email=None, override=None):
                 else "\n".join(projects(directory(row)))
             )
         elif not state["active"] and (action == "current" or not state["accounts"]):
-            print("No dgcloud account selected. Run dgcloud init.")
+            print("No vp account selected. Run vp init.")
         else:
             for label in sorted(state["accounts"]):
                 if action == "list" or label == state["active"]:
@@ -414,7 +414,7 @@ def run(kind, action, name=None, project=None, *, email=None, override=None):
             config._validate("account name", name, LABEL)
             if name in entries:
                 raise ValueError(
-                    f"Already registered. Run dgcloud account switch {name}."
+                    f"Already registered. Run vp account switch {name}."
                 )
             folder = Path(tempfile.mkdtemp(prefix="login-", dir=base))
             try:
@@ -456,7 +456,7 @@ def run(kind, action, name=None, project=None, *, email=None, override=None):
             else:
                 row["project"] = choose(directory(row), project, row["email"])
         elif name not in entries:
-            raise ValueError("Unknown account. Run dgcloud account list.")
+            raise ValueError("Unknown account. Run vp account list.")
         elif action == "remove":
             removed = entries.pop(name)
             if not removed.get("shared"):

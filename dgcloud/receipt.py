@@ -238,7 +238,7 @@ def emit(kind, lease, direct, *, as_json=False):
     print("\nManagement")
     label = accounts.invocation_label.get()
     suffix = f" --account {label}" if label else ""
-    field("Status", f"dgcloud status {lease['name']}{suffix}")
-    field("Save preview", f"dgcloud save {lease['name']} --plan{suffix}")
-    field("Release", f"dgcloud release {lease['name']}{suffix}")
+    field("Status", f"vp status {lease['name']}{suffix}")
+    field("Save preview", f"vp save {lease['name']} --plan{suffix}")
+    field("Release", f"vp release {lease['name']}{suffix}")
     print(f"\nDirect SSH\n{direct}\n", flush=True)

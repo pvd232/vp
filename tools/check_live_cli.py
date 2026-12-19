@@ -87,7 +87,7 @@ def run(prefix, command, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cli", default="dgcloud", help="CLI invocation")
+    parser.add_argument("--cli", default="vp", help="CLI invocation")
     parser.add_argument("--account")
     parser.add_argument("--cpu-region", default="us-west4")
     parser.add_argument("--gpu-region", default="asia-east1")

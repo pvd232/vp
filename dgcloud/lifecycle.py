@@ -250,10 +250,10 @@ def select(cloud, short, name=None, *, rows=None, missing_ok=False):
     if len(rows) > 1:
         if name:
             raise RuntimeError(
-                f"Multiple VMs named {name}. Check the zones in dgcloud status."
+                f"Multiple VMs named {name}. Check the zones in vp status."
             )
         raise RuntimeError(
-            f"Multiple {short} VMs. Use {nomenclature.VM_NAME} from dgcloud status."
+            f"Multiple {short} VMs. Use {nomenclature.VM_NAME} from vp status."
         )
     if not rows and name and not missing_ok:
         raise RuntimeError(f"No matching {short} VM named {name}.")
@@ -286,7 +286,7 @@ def usage(vm, rec, duration, now):
     elif stopped >= started:
         runs[started] = stopped
     elif started not in runs:
-        raise ValueError("Missing stop time. Check dgcloud status.")
+        raise ValueError("Missing stop time. Check vp status.")
     seconds = 0
     for begin, end in runs.items():
         overlap = max(0, min(now, end) - max(since, begin))
@@ -392,7 +392,7 @@ def connect(cloud, vm, *, announce=True, ready=False):
     short = role(vm["name"])
     if vm.get("status") not in ("RUNNING", "allocated"):
         raise RuntimeError(
-            f"{vm['name']} is {vm['status']}. Use dgcloud start {vm['name']} if stopped."
+            f"{vm['name']} is {vm['status']}. Use vp start {vm['name']} if stopped."
         )
     # gcloud establishes the instance-specific host key before the alias probe.
     if not ready:
@@ -519,7 +519,7 @@ def refresh(cloud, short, name):
         print(f"No {short} VM in {cloud.project}.")
     elif vm["status"] == "TERMINATED":
         clear(cloud, short, vm["name"])
-        print(f"{vm['name']} is stopped. Restart with dgcloud start {vm['name']}")
+        print(f"{vm['name']} is stopped. Restart with vp start {vm['name']}")
     else:
         try:
             connect(cloud, vm)
@@ -548,7 +548,7 @@ def checked(cloud, record):
     progress.stage("Verifying VM and lease")
     vm, disk = leases.resources(cloud, "/zones/" + record["zone"], record["name"])
     if not vm:
-        raise RuntimeError("VM disappeared. Check dgcloud status before retrying.")
+        raise RuntimeError("VM disappeared. Check vp status before retrying.")
     leases.verify(record, vm, disk, project=cloud.project, owner=owner_id(cloud))
     leases.verify_cache_disk(cloud, record)
     sched = vm["scheduling"]
@@ -696,11 +696,11 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
     if target in WORKLOAD:
         vm = select(cloud, target)
         if not vm:
-            raise RuntimeError(f"No {target} VM found. Check dgcloud status.")
+            raise RuntimeError(f"No {target} VM found. Check vp status.")
     else:
         vm = select(cloud, role(target), target)
         if not vm:
-            raise RuntimeError("No VM found. Check dgcloud status.")
+            raise RuntimeError("No VM found. Check vp status.")
     name = vm["name"]
     path = leases.path_for(name, owner_id(cloud))
     if not path.is_file():
@@ -716,7 +716,7 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
             raise RuntimeError("Cannot change an image builder's runtime.")
         vm = checked(cloud, record)
         if vm["status"] not in ("RUNNING", "TERMINATED"):
-            raise RuntimeError(f"{name} is {vm['status']}. Check dgcloud status.")
+            raise RuntimeError(f"{name} is {vm['status']}. Check vp status.")
         old_remaining = remaining(vm, record)
         if type(old_remaining) is not int:
             raise RuntimeError("Cannot verify remaining time from the VM and lease.")
@@ -758,7 +758,7 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
                 raise RuntimeError(
                     f"{name} is running. Updating requires stopping running processes and "
                     "restarting the VM; Spot capacity might be lost. Preview with "
-                    f"dgcloud renew {name} --duration {seconds}s --plan "
+                    f"vp renew {name} --duration {seconds}s --plan "
                     "and explicitly use --restart to proceed."
                 )
             # Stop with the existing verified operation, preserving the disk.
@@ -803,7 +803,7 @@ def stop(cloud, rec, vm):
     if vm["status"] == "RUNNING":
         vm = change(cloud, rec, "stop")
     if vm["status"] != "TERMINATED":
-        raise RuntimeError(f"{name} is {vm['status']}. Check dgcloud status.")
+        raise RuntimeError(f"{name} is {vm['status']}. Check vp status.")
     budget = save_stop(rec, vm)
     clear(cloud, role(name), name)
     print(f"Stopped {name}. {clock(budget)} left. Disk charges continue until release.")
@@ -831,14 +831,14 @@ def start(cloud, rec, vm):
             or int(vm["scheduling"]["maxRunDuration"]["seconds"]) != budget
         ):
             raise RuntimeError(
-                "Could not confirm the remaining runtime. Check dgcloud status."
+                "Could not confirm the remaining runtime. Check vp status."
             )
         rec["network"] = network.ensure(cloud, region, rec.get("nat", "ephemeral"))
         # Provisioning egress may take minutes. Recheck the target before starting it.
         checked(cloud, rec)
         vm = change(cloud, rec, "start")
     if vm["status"] != "RUNNING":
-        raise RuntimeError(f"{name} is {vm['status']}. Check dgcloud status.")
+        raise RuntimeError(f"{name} is {vm['status']}. Check vp status.")
     new_deadline = deadline(vm)
     rec.update(
         status="allocated",
@@ -854,7 +854,7 @@ def start(cloud, rec, vm):
         connect(cloud, dict(vm, zone=rec["zone"]))
     except ERRORS as exc:
         raise RuntimeError(
-            f"{name} is running. Retry setup with dgcloud start {name}. {exc}"
+            f"{name} is running. Retry setup with vp start {name}. {exc}"
         ) from exc
 
 
@@ -896,7 +896,7 @@ def save_one(cloud, vm, *, dry_run=False, mode=None):
         flags = ["-A" if flag == "-a" else flag for flag in flags]
     command = (
         f'test "$(hostname -s)" = {name} && '
-        f'exec "$HOME/.local/bin/dgcloud" save --instance-id {ident}'
+        f'exec /usr/bin/python3 -IB "$HOME/tools/dgcloud/dgcloud/cli.py" save --instance-id {ident}'
         + (" --plan" if dry_run else "")
     )
     if mode:
@@ -1019,7 +1019,7 @@ def save_before_release(cloud, record, name):
     except ERRORS as error:
         raise RuntimeError(
             f"Warning: release cancelled. {error}\n"
-            f"To delete without saving, run dgcloud release {name} --discard"
+            f"To delete without saving, run vp release {name} --discard"
         ) from error
 
 
@@ -1042,7 +1042,7 @@ def manage(cloud, action, target, *, no_save=False):
     if target in WORKLOAD:
         vm = select(cloud, target, rows=rows)
         if not vm:
-            raise RuntimeError(f"No {target} VM found. Check dgcloud status.")
+            raise RuntimeError(f"No {target} VM found. Check vp status.")
         name = vm["name"]
     else:
         name = target

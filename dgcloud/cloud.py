@@ -48,7 +48,7 @@ def instances(cloud, label, value, fields):
             if error.status == 403:
                 hint = f"Check compute.instances.list for {cloud.account} in {cloud.project}."
                 if cloud.account == cloud.service_account:
-                    hint += f" Ask an administrator to run dgcloud init --admin --gcp {cloud.project}."
+                    hint += f" Ask an administrator to run vp init --admin --gcp {cloud.project}."
                 raise RuntimeError(f"{hint} {error}") from error
             raise
         zones = page.get("items", {}).values()

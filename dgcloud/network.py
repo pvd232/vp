@@ -14,7 +14,7 @@ SSH_TAG = "allocate-ssh"
 SOURCE = Path(__file__).with_name("nat.yaml")
 IAM = "https://iam.googleapis.com/v1"
 EXECUTIONS = "https://workflowexecutions.googleapis.com/v1"
-ADMIN = "Ask a project administrator to run dgcloud init --admin."
+ADMIN = "Ask a project administrator to run vp init --admin."
 
 # Workflows IAM is project-scoped. Workers can start and inspect runs, but
 # cancellation would let a worker strand a temporary gateway.
@@ -341,7 +341,7 @@ def aggregated(cloud, resource, fields):
     while True:
         page = cloud.call(f"/aggregated/{resource}?" + urllib.parse.urlencode(query))
         if page.get("unreachables"):
-            raise RuntimeError(f"Incomplete {resource} inventory. Retry dgcloud nat.")
+            raise RuntimeError(f"Incomplete {resource} inventory. Retry vp nat.")
         for scope, group in page.get("items", {}).items():
             for item in group.get(resource, []):
                 yield scope.split("/")[-1], item
@@ -451,4 +451,4 @@ def after_release(cloud, region, prior):
             )
     except (RuntimeError, ValueError, OSError, KeyError):
         pass
-    return f"Could not confirm NAT cleanup. Run dgcloud nat inspect {region}."
+    return f"Could not confirm NAT cleanup. Run vp nat inspect {region}."

@@ -53,7 +53,7 @@ class ReceiptTests(unittest.TestCase):
         with accounts.credentials(settings, temporary=True):
             text = self.render()
             for cmd in ("release worker", "save worker --plan", "status worker"):
-                self.assertIn(f"dgcloud {cmd} --account lab", text)
+                self.assertIn(f"vp {cmd} --account lab", text)
         self.assertNotIn("--account lab", self.render())
 
     def test_generic_receipt_preserves_placement_network_and_connection(self):
@@ -63,7 +63,7 @@ class ReceiptTests(unittest.TestCase):
                 self.assertIn(f"{kind.upper()} worker", text)
                 self.assertRegex(text, r"VM name\s+worker")
                 self.assertRegex(text, r"GCP instance ID\s+1")
-                self.assertIn("dgcloud release worker", text)
+                self.assertIn("vp release worker", text)
                 self.assertEqual("NVIDIA L4" in text, kind == "gpu")
                 self.assertIn("Placement 1 · allocated", text)
                 self.assertIn("Queue limit     00:00:00", text)

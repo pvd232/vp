@@ -44,7 +44,7 @@ REMOTE = re.compile(r"^(cpu|gpu|(?:dgcloud|allocate)-(?:cpu|gpu)-[0-9]+-[0-9]+):
 def endpoint(source, destination):
     left, right = REMOTE.fullmatch(source), REMOTE.fullmatch(destination)
     if bool(left) == bool(right):
-        raise ValueError("Use one worker endpoint, e.g. dgcloud scp ./data gpu:")
+        raise ValueError("Use one worker endpoint, e.g. vp scp ./data gpu:")
     target, path = (left or right).groups()
     local = destination if left else source
     if REMOTE.match(local) or re.match(r"^[^/]+:", local):
@@ -174,7 +174,7 @@ def copy(cloud, vm, local, path, upload, *, shell=False):
             [*cmd, "--", *ends], stdout=sys.stderr, check=False
         ).returncode:
             raise RuntimeError(
-                f"Transfer failed. Retry with dgcloud scp using {vm['name']}:"
+                f"Transfer failed. Retry with vp scp using {vm['name']}:"
             )
         print("Transfer complete", file=sys.stderr)
         if shell and sys.stdin.isatty() and sys.stdout.isatty():
@@ -238,7 +238,7 @@ def worker_copy(cloud, here, peer, local, path, upload):
     route = peers.transport(here, peer)
     if not route:
         raise RuntimeError(
-            f"Workers are unpaired. On your computer run dgcloud ssh {ssh_config.role(peer['name'])} --gcp {cloud.project} to pair them."
+            f"Workers are unpaired. On your computer run vp ssh {ssh_config.role(peer['name'])} --gcp {cloud.project} to pair them."
         )
     ssh, host = route
     remote = host + ":" + path

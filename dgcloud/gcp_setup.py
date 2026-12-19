@@ -70,7 +70,7 @@ def _access(cloud, project_url, worker_url):
         return "warning", f"Unverified for {cloud.account} · " + ", ".join(missing)
     detail = f"Compute and worker attachment checks passed for {cloud.account}"
     if cloud.account != cloud.service_account:
-        detail += ". For nested launches run dgcloud doctor gcp on the worker."
+        detail += ". For nested launches run vp doctor gcp on the worker."
     return "ok", detail
 
 
@@ -231,7 +231,7 @@ def set_worker_owner(cloud, enable):
 
     if network.apply_setup(cloud, plan) and worker_is_owner(cloud) != enable:
         raise RuntimeError(
-            "Google has not confirmed the access change. Run dgcloud doctor gcp."
+            "Google has not confirmed the access change. Run vp doctor gcp."
         )
 
 
@@ -320,7 +320,7 @@ def initialize(cloud, *, apply=False):
 
     nested = cloud.account == cloud.service_account
     remedy = (
-        f"Ask an administrator to run dgcloud init --admin --gcp {project}."
+        f"Ask an administrator to run vp init --admin --gcp {project}."
     )
     if not check(
         "project",
@@ -377,7 +377,7 @@ def initialize(cloud, *, apply=False):
             return "ok", "ENABLED"
         return (
             "error",
-            f"Activation pending for {api}. Retry dgcloud init --admin after propagation.",
+            f"Activation pending for {api}. Retry vp init --admin after propagation.",
         )
 
     def billing():
@@ -419,7 +419,7 @@ def initialize(cloud, *, apply=False):
             continue
         ok = check(
             api,
-            f"Ask an administrator to run dgcloud init --admin --gcp {project} and allow service reads.",
+            f"Ask an administrator to run vp init --admin --gcp {project} and allow service reads.",
             service,
             api,
             write,

@@ -221,7 +221,7 @@ class Sync:
                     repo,
                     "update-ref",
                     "-m",
-                    "dgcloud save",
+                    "vp save",
                     "refs/heads/" + self.branch,
                     self.commit,
                     self.parent,

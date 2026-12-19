@@ -80,7 +80,7 @@ class FirstRun(unittest.TestCase):
                 self.context.reset_mock()
                 text = self.invoke(*words)
                 self.assertIn("active-lab · researcher@example.org", text)
-                self.assertIn("dgcloud cpu --plan", text)
+                self.assertIn("vp cpu --plan", text)
                 self.assertIn(f"{len(gcp_setup.SERVICES)} enabled", text)
                 self.assertNotIn(gcp_setup.SERVICES[0], text)
                 self.context.assert_called_once_with()
@@ -116,9 +116,9 @@ class FirstRun(unittest.TestCase):
             patch("builtins.input", return_value="other-lab"),
         ):
             text = self.invoke("init", expected=1)
-        self.assertIn("dgcloud init --gcp", text)
+        self.assertIn("vp init --gcp", text)
         self.assertNotIn("auth login", text)
-        self.assertNotIn("dgcloud cpu --plan", text)
+        self.assertNotIn("vp cpu --plan", text)
         self.context.assert_called_once_with()
         self.setup.assert_not_called()
         self.assertFalse(self.user.exists())
@@ -139,7 +139,7 @@ class FirstRun(unittest.TestCase):
     def test_read_only_override(self):
         project = ("--gcp", "other-lab")
         text = self.invoke("doctor", *project)
-        self.assertIn("dgcloud cpu --plan --gcp other-lab", text)
+        self.assertIn("vp cpu --plan --gcp other-lab", text)
         result = json.loads(self.invoke("init", "--plan", "--json", *project))
         self.assertTrue(result["ok"])
         self.assertTrue(
@@ -149,11 +149,11 @@ class FirstRun(unittest.TestCase):
 
     def test_failure_preserves_defaults(self):
         self.route.return_value = [
-            onboarding._finding("IAP", "Missing", "error", "dgcloud doctor network")
+            onboarding._finding("IAP", "Missing", "error", "vp doctor network")
         ]
         text = self.invoke("init", "--gcp", "other-lab", expected=1)
-        self.assertIn("dgcloud doctor network", text)
-        self.assertNotIn("dgcloud cpu --plan", text)
+        self.assertIn("vp doctor network", text)
+        self.assertNotIn("vp cpu --plan", text)
         self.assertFalse(self.user.exists())
 
     def test_failed_override_keeps_admin_and_storage_remedies_scoped(self):
@@ -168,18 +168,18 @@ class FirstRun(unittest.TestCase):
             patch.object(onboarding.Cloud, "call", return_value=None) as lookup,
         ):
             text = self.invoke("init", *project, expected=1)
-            self.assertIn("dgcloud init --admin --gcp other-lab", text)
-            self.assertNotIn("dgcloud cpu --plan", text)
+            self.assertIn("vp init --admin --gcp other-lab", text)
+            self.assertNotIn("vp cpu --plan", text)
             result = json.loads(
                 self.invoke("init", "--plan", "--viper", "--json", *project, expected=1)
             )
             rows = {row["name"]: row for row in result["checks"]}
             self.assertEqual(
-                rows["IAP"]["fix"], "dgcloud init --admin --gcp other-lab"
+                rows["IAP"]["fix"], "vp init --admin --gcp other-lab"
             )
             for name in ("VIPER config", "VIPER bucket"):
                 self.assertIn(
-                    "dgcloud init --viper --gcp other-lab", rows[name]["fix"]
+                    "vp init --viper --gcp other-lab", rows[name]["fix"]
                 )
             self.assertNotIn("Defaults", rows)
             lookup.assert_called_once()
@@ -188,7 +188,7 @@ class FirstRun(unittest.TestCase):
             self.assertFalse((self.repo / "viper.toml").exists())
             self.assertEqual(config.resolve(repository=self.repo).project, "active-lab")
             default = self.invoke("init", expected=1)
-            self.assertIn("dgcloud init --admin\n", default)
+            self.assertIn("vp init --admin\n", default)
             self.assertNotIn("--gcp", default)
 
     def test_diagnostic_retries_keep_selected_project(self):
@@ -206,15 +206,15 @@ class FirstRun(unittest.TestCase):
                 (
                     [],
                     {
-                        "route": "dgcloud nat inspect us-east4",
-                        "image": "dgcloud image list",
+                        "route": "vp nat inspect us-east4",
+                        "image": "vp image list",
                     },
                 ),
                 (
                     ["--gcp", "other-lab"],
                     {
-                        "route": "dgcloud doctor network --gcp other-lab",
-                        "image": "dgcloud doctor image --gcp other-lab",
+                        "route": "vp doctor network --gcp other-lab",
+                        "image": "vp doctor image --gcp other-lab",
                     },
                 ),
             ]:
@@ -238,7 +238,7 @@ class FirstRun(unittest.TestCase):
             side_effect=subprocess.CalledProcessError(1, "gcloud"),
         ):
             text = self.invoke("init", expected=1)
-        self.assertIn("dgcloud init --gcp", text)
+        self.assertIn("vp init --gcp", text)
         self.assertNotIn("auth login", text)
         self.setup.assert_not_called()
 
@@ -257,4 +257,4 @@ class FirstRun(unittest.TestCase):
         text = self.invoke("doctor", expected=1)
         self.assertIn(broken["name"], text)
         self.assertIn(broken["fix"], text)
-        self.assertNotIn("dgcloud cpu --plan", text)
+        self.assertNotIn("vp cpu --plan", text)

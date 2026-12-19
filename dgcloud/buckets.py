@@ -61,7 +61,7 @@ def expire_saves(cloud, info):
 
 
 def ensure(cloud, name, *, create=True):
-    """Grant access only on a verified dgcloud bucket, preserving other bindings."""
+    """Grant access only on a verified vp bucket, preserving other bindings."""
     if not valid_bucket_name(name):
         raise ValueError("Invalid bucket name")
     url = f"{project.STORAGE}/{name}"
@@ -76,7 +76,7 @@ def ensure(cloud, name, *, create=True):
                 raise
             raise RuntimeError(
                 f"Worker cannot verify gs://{name} (HTTP {error.status}). "
-                f"Run dgcloud bucket create {name} from the launch account "
+                f"Run vp bucket create {name} from the launch account "
                 f"in {cloud.project} first."
             ) from error
         project.verify_bucket(name, info, project.project_number(cloud))

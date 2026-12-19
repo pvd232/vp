@@ -111,7 +111,7 @@ class Accounts(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0, stdout=result)
 
     def invoke(self, command):
-        with patch.object(sys, "argv", ["dgcloud", *command.split()]):
+        with patch.object(sys, "argv", ["vp", *command.split()]):
             return cli.main()
 
     def test_shared_sdk_shorthand_and_selection_are_local(self):
@@ -655,7 +655,7 @@ class ShortcutMigration(unittest.TestCase):
                 ),
             ):
                 block = ssh_config.alias("allocate-cpu-123-45", "1", short="cpu", **old)
-                path.write_text(block.replace("dgcloud cpu", "allocate cpu") + other)
+                path.write_text(block.replace("vp cpu", "allocate cpu") + other)
                 ssh_config.sync("cpu", "allocate-cpu-456-78", "2", **new)
                 for kind in ("cpu", "gpu"):
                     for label, scope in (("personal", new), ("work", old)):

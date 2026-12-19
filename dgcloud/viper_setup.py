@@ -60,19 +60,19 @@ def _recovery(committed, source):
             "viper.toml differs from HEAD."
             if committed is not None
             else "The current viper.toml is unverified in HEAD.",
-            "Commit the intended viper.toml before launch and run dgcloud doctor viper.",
+            "Commit the intended viper.toml before launch and run vp doctor viper.",
         )
     return _finding(
         "VIPER recovery",
         "warning",
         "viper.toml matches HEAD. Recovery upload and readback remain unverified.",
-        "Run dgcloud save --plan on the worker to preview, then dgcloud save to verify an upload.",
+        "Run vp save --plan on the worker to preview, then vp save to verify an upload.",
     )
 
 
 def _access(cloud, url):
     """Test effective caller permissions only for the worker itself."""
-    fix = "Run dgcloud doctor viper in the checkout on the worker."
+    fix = "Run vp doctor viper in the checkout on the worker."
     try:
         worker = cloud.service_account
         if worker and cloud.account == worker:
@@ -123,7 +123,7 @@ def _run(repo, cloud, *, opt_in, apply):
     """Verify ownership and privacy before publishing a new configuration."""
     findings = []
     stage = "VIPER config"
-    fix = "Review viper.toml and run dgcloud doctor viper."
+    fix = "Review viper.toml and run vp doctor viper."
     try:
         repo = repo.resolve(strict=True)
         path = repo / "viper.toml"
@@ -149,7 +149,7 @@ def _run(repo, cloud, *, opt_in, apply):
         if new and not opt_in:
             return [_finding(stage, "ok", "VIPER is optional. No viper.toml present.")]
         if opt_in and not (repo / ".git").exists():
-            raise ValueError("Run dgcloud init --viper from a Git checkout")
+            raise ValueError("Run vp init --viper from a Git checkout")
         if new and not re.fullmatch("[a-z][a-z0-9-]{4,28}[a-z0-9]", cloud.project):
             raise ValueError("Invalid cloud project ID")
         source = (
@@ -162,7 +162,7 @@ def _run(repo, cloud, *, opt_in, apply):
                     stage,
                     "warning",
                     "Local storage only. Cloud recovery unavailable.",
-                    "Configure GCS in viper.toml and run dgcloud doctor viper.",
+                    "Configure GCS in viper.toml and run vp doctor viper.",
                 )
             ]
         # Keep the local TOML intact when this checkout belongs to another project.
@@ -188,11 +188,11 @@ def _run(repo, cloud, *, opt_in, apply):
                     stage,
                     "warning",
                     "Would create viper.toml for " + detail,
-                    "Run dgcloud init --viper to apply.",
+                    "Run vp init --viper to apply.",
                 )
             )
         stage = "VIPER bucket"
-        fix = "Check bucket ownership, uniform access and public access prevention. Run dgcloud doctor viper."
+        fix = "Check bucket ownership, uniform access and public access prevention. Run vp doctor viper."
         url = f"{project.STORAGE}/{name}"
         if apply:
             if committed is not None and name == buckets.default(cloud):
@@ -208,7 +208,7 @@ def _run(repo, cloud, *, opt_in, apply):
                         stage,
                         "warning",
                         f"{action} gs://{name}",
-                        "Run dgcloud init --viper to create the bucket.",
+                        "Run vp init --viper to create the bucket.",
                     )
                 )
                 return findings
@@ -223,7 +223,7 @@ def _run(repo, cloud, *, opt_in, apply):
         if new and apply:
             stage = "VIPER config"
             fix = (
-                "Check viper.toml and checkout write access. Run dgcloud doctor viper."
+                "Check viper.toml and checkout write access. Run vp doctor viper."
             )
             with path.open("x", encoding="utf-8") as output:
                 output.write(source)
@@ -233,7 +233,7 @@ def _run(repo, cloud, *, opt_in, apply):
             findings.append(_recovery(committed, source))
     except project.ProjectIdentityError as exc:
         fix = (
-            "Check the attached service account and VM project. Run dgcloud doctor viper."
+            "Check the attached service account and VM project. Run vp doctor viper."
             if cloud.account == cloud.service_account
             else f"Check project access with gcloud projects describe {cloud.project}."
         )

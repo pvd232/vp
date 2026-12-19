@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 
 DEFAULT = "8a320b595620a8cb34ddad329db3d25a2523bc922559b4a7fd932b49377b980a"
-ROOT = "https://raw.githubusercontent.com/pvd232/allocate/image-recipes"
+ROOT = "https://raw.githubusercontent.com/pvd232/vp/image-recipes"
 LIMIT = 2 * 1024 * 1024
 
 
@@ -21,7 +21,7 @@ LIMIT = 2 * 1024 * 1024
 def fetch(digest):
     """Only read regular files from an authenticated, bounded tar archive."""
     if not re.fullmatch("[0-9a-f]{64}", digest):
-        raise ValueError("Expected the full SHA-256 of a dgcloud image recipe")
+        raise ValueError("Expected the full SHA-256 of a vp image recipe")
     cert = Path("/etc/ssl/cert.pem")
     context = ssl.create_default_context(
         cafile=str(cert)

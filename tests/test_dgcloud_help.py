@@ -39,7 +39,7 @@ class DgcloudHelpTests(unittest.TestCase):
         """Capture help while forbidding configuration lookup or cloud access."""
         out, err = io.StringIO(), io.StringIO()
         with (
-            patch.object(sys, "argv", ["dgcloud", *args]),
+            patch.object(sys, "argv", ["vp", *args]),
             patch.object(
                 config, "resolve", side_effect=AssertionError("configuration")
             ),
@@ -65,7 +65,7 @@ class DgcloudHelpTests(unittest.TestCase):
         for args in ([], ["-h"], ["--help"]):
             self.assertEqual(self.invoke(*args), overview)
         self.assertNotIn("{", overview)
-        self.assertIn("dgcloud help COMMAND", overview)
+        self.assertIn("vp help COMMAND", overview)
         for command in (
             "init",
             "doctor",
@@ -77,18 +77,18 @@ class DgcloudHelpTests(unittest.TestCase):
             "cpu --restore",
             "--version",
         ):
-            self.assertIn("  dgcloud " + command, overview)
+            self.assertIn("  vp " + command, overview)
 
     def test_version(self):
         """Version lookup is available even before the first initialization."""
-        self.assertEqual(self.invoke("--version"), f"dgcloud {__version__}\n")
+        self.assertEqual(self.invoke("--version"), f"vp {__version__}\n")
 
     def test_renew_replaces_top_level_update(self):
         """The lease command is renew; image and bucket update keep their names."""
-        self.assertIn("usage: dgcloud renew ", self.invoke("renew", "--help"))
+        self.assertIn("usage: vp renew ", self.invoke("renew", "--help"))
         self.assertIn("Unknown command 'update'", self.invoke("update", "--help", code=2))
-        self.assertIn("usage: dgcloud image ", self.invoke("image", "update", "--help"))
-        self.assertIn("usage: dgcloud bucket update ", self.invoke("bucket", "update", "--help"))
+        self.assertIn("usage: vp image ", self.invoke("image", "update", "--help"))
+        self.assertIn("usage: vp bucket update ", self.invoke("bucket", "update", "--help"))
 
     def test_registered_commands_and_help_forms(self):
         """Every command, alias and public flag belongs in a runnable example."""
@@ -114,7 +114,7 @@ class DgcloudHelpTests(unittest.TestCase):
                 shown = set()
                 for command, note in examples:
                     self.assertTrue(note.strip(), f"Explain {command}")
-                    self.assertIn("  dgcloud " + command, page)
+                    self.assertIn("  vp " + command, page)
                     words = shlex.split(command)
                     if not path and not words[0].startswith("-"):
                         # Command-specific flags cannot cover global options.
@@ -175,9 +175,9 @@ class DgcloudHelpTests(unittest.TestCase):
         for width in ("52", "120"):
             with patch.dict(os.environ, {"COLUMNS": width}):
                 cost = self.invoke("help", "cost")
-                self.assertIn("dgcloud cost cpu gpu --duration 2h", cost)
-                self.assertIn("dgcloud cost gpu --duration 30m", cost)
-                self.assertNotIn("dgcloud release", cost)
+                self.assertIn("vp cost cpu gpu --duration 2h", cost)
+                self.assertIn("vp cost gpu --duration 30m", cost)
+                self.assertNotIn("vp release", cost)
                 self.assertTrue(
                     all(len(line) <= int(width) for line in cost.splitlines())
                 )
@@ -235,5 +235,5 @@ class DgcloudHelpTests(unittest.TestCase):
         self.assertEqual(
             self.invoke("spot", "gpu", "help"), self.invoke("help", "spot")
         )
-        self.assertIn("dgcloud help", self.invoke("help", "bogus", code=2))
+        self.assertIn("vp help", self.invoke("help", "bogus", code=2))
         self.assertIn("bogus", self.invoke("doctor", "bogus", code=2))

@@ -83,7 +83,7 @@ def _remember(settings, repo, apply):
                 "Defaults",
                 "Using the override for this invocation only.",
                 "warning",
-                "Set project under [gcp] in your dgcloud configuration to keep it.",
+                "Set project under [gcp] in your VP configuration to keep it.",
             )
         ]
     if apply:
@@ -116,7 +116,7 @@ def _network(cloud, apply):
                 results.append(_finding(name, "Ready"))
             else:
                 results.append(
-                    _finding(name, "Setup required", "error", "dgcloud init --admin")
+                    _finding(name, "Setup required", "error", "vp init --admin")
                 )
         except ERRORS as exc:
             limited = not apply and (
@@ -128,7 +128,7 @@ def _network(cloud, apply):
                     name,
                     ("Unverified · " if limited else "") + str(exc),
                     "warning" if limited else "error",
-                    "dgcloud init --admin --plan",
+                    "vp init --admin --plan",
                 )
             )
     for region in diagnostic_regions(cloud.settings):
@@ -139,9 +139,9 @@ def _network(cloud, apply):
             )
         except ERRORS as exc:
             fix = (
-                "dgcloud doctor network"
+                "vp doctor network"
                 if cloud.settings.project_override
-                else f"dgcloud nat inspect {region}"
+                else f"vp nat inspect {region}"
             )
             results.append(_finding(region, str(exc), "error", fix))
     return results
@@ -177,7 +177,7 @@ def _project_advice(text, project):
     if "--gcp" in text:
         return text
     return re.sub(
-        r"\bdgcloud (?:init --(?:admin|viper|plan)|doctor (?:gcp|network|viper|image))\b",
+        r"\bvp (?:init --(?:admin|viper|plan)|doctor (?:gcp|network|viper|image))\b",
         rf"\g<0> --gcp {project}",
         text,
     )
@@ -231,7 +231,7 @@ def configuration_error(error, as_json):
                 "Configuration",
                 str(error),
                 "error",
-                "Check dgcloud.toml and ~/.config/dgcloud/config.toml, then run dgcloud doctor.",
+                "Check dgcloud.toml and ~/.config/dgcloud/config.toml, then run vp doctor.",
             )
         ],
         as_json,
@@ -261,7 +261,7 @@ def _worker_access(cloud, requested=None, *, prompt=False, preview=False):
             print(
                 f"\nProject {cloud.project} · {cloud.service_account}\n"
                 "Allow your VMs to create and manage other VMs?\n\n"
-                "  Yes — Run dgcloud from inside any VM, just like on your computer.\n"
+                "  Yes — Run vp from inside any VM, just like on your computer.\n"
                 "        Grants full project access, including deleting resources and spending money.\n"
                 "  No  — Keep the current worker permissions.\n\n"
                 "This affects every current and future VM using this account."
@@ -355,7 +355,7 @@ def run(args, settings, repo):
                     "Project",
                     "Choose a Google Cloud project.",
                     "error",
-                    "dgcloud init --gcp PROJECT_ID",
+                    "vp init --gcp PROJECT_ID",
                 )
             )
         if not settings.account or not settings.project:
@@ -398,7 +398,7 @@ def run(args, settings, repo):
     # Revocation must still work if a required API, network or quota check fails.
     if mode == "worker" and not check(
         "VM access",
-        "Check project access with dgcloud doctor gcp.",
+        "Check project access with vp doctor gcp.",
         _worker_access,
         cloud,
         mode,
@@ -411,21 +411,21 @@ def run(args, settings, repo):
     if section in (None, "gcp"):
         ready = check(
             "Cloud setup",
-            "dgcloud doctor gcp",
+            "vp doctor gcp",
             gcp_setup.initialize,
             cloud,
             apply=admin,
         )
     if section in (None, "network"):
         network_ready = check(
-            "Network", "dgcloud doctor network", _network, cloud, admin and ready
+            "Network", "vp doctor network", _network, cloud, admin and ready
         )
         ready = ready and network_ready
     if section in (None, "gcp") and mode != "worker":
         if not initialize or (mode and args.plan) or (admin and ready):
             check(
                 "VM access",
-                "Check project access with dgcloud doctor gcp.",
+                "Check project access with vp doctor gcp.",
                 _worker_access,
                 cloud,
                 mode,
@@ -442,19 +442,19 @@ def run(args, settings, repo):
         if initialize and args.viper:
             check(
                 "VIPER",
-                "dgcloud doctor viper",
+                "vp doctor viper",
                 viper_setup.initialize,
                 repo,
                 cloud,
                 apply=apply and ready,
             )
         else:
-            check("VIPER", "dgcloud doctor viper", viper_setup.inspect, repo, cloud)
+            check("VIPER", "vp doctor viper", viper_setup.inspect, repo, cloud)
     if repo and section in (None, "image"):
         fix = (
-            "dgcloud doctor image"
+            "vp doctor image"
             if settings.project_override
-            else "dgcloud image list"
+            else "vp image list"
         )
         check("Image", fix, _image, repo, cloud)
     if (
@@ -464,7 +464,7 @@ def run(args, settings, repo):
     ):
         check(
             "Defaults",
-            "dgcloud init --plan",
+            "vp init --plan",
             _remember,
             settings,
             repo,
@@ -494,10 +494,10 @@ def run(args, settings, repo):
         for row in rows:
             if row["name"] in cloud_checks and row["status"] != "ok":
                 row["fix"] = (
-                    f"Ask the owner of {cloud.project} to run dgcloud init."
+                    f"Ask the owner of {cloud.project} to run vp init."
                     if admin
                     and ("403" in row["detail"] or "PERMISSION_DENIED" in row["detail"])
-                    else "Run dgcloud init to prepare this project."
+                    else "Run vp init to prepare this project."
                 )
         access = [row for row in rows if row["name"] in cloud_checks]
         if interactive and access and all(row["status"] == "ok" for row in access):
@@ -505,7 +505,7 @@ def run(args, settings, repo):
             rows.insert(1, _finding("Worker access", "Ready"))
     next_step = ""
     if section is None and (apply or not initialize):
-        next_step = "dgcloud cpu --plan"
+        next_step = "vp cpu --plan"
         if not initialize and settings.project_override:
             next_step += f" --gcp {settings.project}"
     return _emit(rows, args.json, next_step=next_step)

@@ -178,7 +178,7 @@ def login(cloud, short, name):
     ):
         raise ValueError("Worker identity changed")
     route = transport(here, peer, shell=True)
-    hint = f"On your launch computer run dgcloud ssh {short} --pair for {cloud.project}."
+    hint = f"On your launch computer run vp ssh {short} --pair for {cloud.project}."
     if not route:
         raise RuntimeError(hint)
     ssh, ip = route
@@ -302,7 +302,7 @@ def try_pair(cloud, name):
         pair(cloud, name)
     except lifecycle.ERRORS as error:
         print(
-            f"Worker pairing failed. Retry with dgcloud ssh {name.split('-')[1]}. {error}",
+            f"Worker pairing failed. Retry with vp ssh {name.split('-')[1]}. {error}",
             file=sys.stderr,
         )
 

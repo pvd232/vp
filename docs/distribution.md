@@ -1,6 +1,6 @@
 # Distribution and CLI verification
 
-The distribution and executable are both named `dgcloud`. The import package is `dgcloud`. This preview uses the [MIT license](../LICENSE). Install it from the checkout or a built wheel. Index publication requires [independent acceptance](contract.md#review-and-release) and a separate release decision. Check the index name again before publishing.
+The distribution and executable are both named `vp`. The import package is `dgcloud`. This preview uses the [MIT license](../LICENSE). Install it from the checkout or a built wheel. Index publication requires [independent acceptance](contract.md#review-and-release) and a separate release decision. Check the index name again before publishing.
 
 ## Install a preview
 
@@ -9,15 +9,15 @@ Run `uv build` from a clean checkout. The build produces a source archive and bu
 ```sh
 uv tool install dist/*.whl
 cd "$HOME"
-dgcloud --version
-dgcloud help
+vp --version
+vp help
 ```
 
-From your own Git checkout, run `dgcloud doctor`. The [quick start](../README.md#quick-start) covers the first launch. To remove just the installed tool, run `uv tool uninstall dgcloud`. Release any running workers first.
+From your own Git checkout, run `vp doctor`. The [quick start](../README.md#quick-start) covers the first launch. To remove just the installed tool, run `uv tool uninstall vp`. Release any running workers first.
 
 ## Command output
 
-Use `--plan` where the command offers a preview. A preview can read Google Cloud and local project state. It leaves cloud resources unchanged. For example, `dgcloud save cpu --plan` reports what a running worker would save without uploading a snapshot.
+Use `--plan` where the command offers a preview. A preview can read Google Cloud and local project state. It leaves cloud resources unchanged. For example, `vp save cpu --plan` reports what a running worker would save without uploading a snapshot.
 
 The default output is for people. Commands with `--json` write a single JSON value to standard output. Progress goes to standard error. Check the exit status before using a result.
 

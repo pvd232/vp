@@ -298,7 +298,7 @@ def backup(
                         f"{permission} to {cloud.service_account} on gs://{bucket}."
                     )
             raise RuntimeError(
-                f"Upload failed to {target}. Run dgcloud doctor viper on the worker."
+                f"Upload failed to {target}. Run vp doctor viper on the worker."
             )
         progress.stage("Verifying the uploaded archive")
         obj = cloud.call(f"{STORAGE}/{bucket}/o/" + key.replace("/", "%2F"))
@@ -541,7 +541,7 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
             return "skipped · clean checkout"
         raise ValueError(
             "The launch commit has no VIPER GCS destination. Copy your work before "
-            "running dgcloud release with --discard."
+            "running vp release with --discard."
         )
     # A checkpoint preserves the active branch even when stashes block release.
     sync = git_sync.Sync()
@@ -751,7 +751,7 @@ def rescue(project):
             if error := task.exception():
                 if task is checkpoint:
                     notify(
-                        "Spot autosave failed. Check dgcloud restore --all for earlier saves."
+                        "Spot autosave failed. Check vp restore --all for earlier saves."
                     )
                 print("Preemption cleanup failed:", error, file=sys.stderr)
             elif isinstance(task.result(), str):
@@ -794,7 +794,7 @@ if __name__ == "__main__":
     notify(
         "Spot VM is being reclaimed. "
         + (
-            "Saving current branch. Check dgcloud restore --all after disconnect."
+            "Saving current branch. Check vp restore --all after disconnect."
             if project
             else "Checking ~/projects for work to save."
         )

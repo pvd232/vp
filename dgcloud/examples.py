@@ -54,7 +54,7 @@ EXAMPLES = {
         ("cpu --restore", "Resume the latest compatible save on a new CPU"),
         (
             f"cpu . --restore {nomenclature.SAVE_ID} --plan",
-            "Preview a specific save from dgcloud restore --list",
+            "Preview a specific save from vp restore --list",
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
         (
@@ -147,7 +147,7 @@ EXAMPLES = {
         ("cost gpu --duration 30m", "Look back up to 30 minutes"),
         ("cost cpu gpu --duration 2h", "Compare workers over the same window"),
         ("cost --duration 1d", "Look back a day across restarts"),
-        (f"cost {nomenclature.VM_NAME}", "Use a full name from dgcloud status"),
+        (f"cost {nomenclature.VM_NAME}", "Use a full name from vp status"),
         ("cost gpu --duration 2h --json", "Read two hours of GPU costs as JSON"),
     ],
     "scp": [
@@ -164,7 +164,7 @@ EXAMPLES = {
         ("ssh gpu --gcp research-lab", "Refresh the GPU shortcut in a chosen project"),
         ("ssh gpu", "Refresh the GPU shortcut"),
         ("ssh cpu", "Repair this computer’s CPU shortcut"),
-        (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from dgcloud status"),
+        (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from vp status"),
     ],
     "save": [
         ("save --watch", "Print future periodic saves"),
@@ -186,7 +186,7 @@ EXAMPLES = {
         ("restore", "Resume work in this checkout"),
         (
             f"restore {nomenclature.SAVE_ID}",
-            "Choose a save from dgcloud restore --list",
+            "Choose a save from vp restore --list",
         ),
         ("restore --list --json", "Read save IDs and revisions as JSON"),
         (
@@ -201,7 +201,7 @@ EXAMPLES = {
     ],
     "stop": [
         ("stop gpu", "Pause the GPU and retain its disks"),
-        (f"stop {nomenclature.VM_NAME}", "Choose one VM from dgcloud status"),
+        (f"stop {nomenclature.VM_NAME}", "Choose one VM from vp status"),
     ],
     "start": [
         ("start gpu", "Resume the GPU with its remaining time"),
@@ -273,7 +273,7 @@ EXAMPLES = {
         ("image inspect . --json", "Read the image choice for this checkout as JSON"),
         (
             f"image inspect {nomenclature.IMAGE_NAME} --json",
-            "Get metadata by name from dgcloud image list",
+            "Get metadata by name from vp image list",
         ),
     ],
     "image build": [
@@ -358,7 +358,7 @@ for group, rows in {
     for command, note in rows:
         EXAMPLES.setdefault(" ".join(command.split()[:2]), []).append((command, note))
 
-EXAMPLES["account"].append(("account work", "Switch to work in dgcloud only"))
+EXAMPLES["account"].append(("account work", "Switch to work in VP only"))
 
 
 class DgcloudParser(argparse.ArgumentParser):
@@ -386,7 +386,7 @@ class DgcloudParser(argparse.ArgumentParser):
         rows = EXAMPLES.get(topic, ())
         if not rows:
             return page
-        commands = [("dgcloud " + cmd, note) for cmd, note in rows]
+        commands = [("vp " + cmd, note) for cmd, note in rows]
         return page + "\nExamples\n" + "\n".join(help_rows(commands)) + "\n"
 
 

@@ -19,20 +19,20 @@ class Distribution(unittest.TestCase):
     def test_entry_point(self):
         """The public tool and its standalone worker report the package version."""
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-        self.assertEqual(project["name"], "dgcloud")
-        self.assertEqual(project["scripts"], {"dgcloud": "dgcloud.cli:entrypoint"})
+        self.assertEqual(project["name"], "vp")
+        self.assertEqual(project["scripts"], {"vp": "dgcloud.cli:entrypoint"})
         self.assertEqual(project["version"], __version__)
         self.assertEqual(project["license"], "MIT")
         self.assertIn("MIT License", (ROOT / "LICENSE").read_text())
         out = io.StringIO()
         with (
-            patch.object(sys, "argv", ["dgcloud", "--version"]),
+            patch.object(sys, "argv", ["vp", "--version"]),
             redirect_stdout(out),
             self.assertRaises(SystemExit) as result,
         ):
             cli.entrypoint()
         self.assertEqual(result.exception.code, 0)
-        self.assertEqual(out.getvalue(), f"dgcloud {__version__}\n")
+        self.assertEqual(out.getvalue(), f"vp {__version__}\n")
 
     def test_reject_missing_resources(self):
         """A missing workflow blocks packaging before any worker can start."""
@@ -55,7 +55,7 @@ class Distribution(unittest.TestCase):
             output, errors = io.StringIO(), io.StringIO()
             with (
                 self.subTest(flags=flags),
-                patch.object(sys, "argv", ["dgcloud", "cost", *flags]),
+                patch.object(sys, "argv", ["vp", "cost", *flags]),
                 patch.object(
                     cli, "dispatch", side_effect=RuntimeError("Price unavailable")
                 ),
@@ -78,5 +78,5 @@ class Distribution(unittest.TestCase):
         with patch.dict("os.environ", COLUMNS="54"):
             parser, _ = cli.parse_cli(["cpu"])
             page = parser.format_help()
-        self.assertIn("dgcloud help image inspect", page)
+        self.assertIn("vp help image inspect", page)
         self.assertLessEqual(max(map(len, page.splitlines())), 54)

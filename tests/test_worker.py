@@ -155,7 +155,7 @@ runpy.run_path("dgcloud/preempt.py", run_name="__main__")
         self.assertEqual(nested.account, settings.service_account)
         self.assertEqual(nested.regions, settings.regions)
         self.assertEqual(nested.nat, "existing")
-        executable = home / ".local/bin/dgcloud"
+        executable = home / ".local/bin/vp"
         self.assertEqual(executable.resolve(), home / "tools/dgcloud/dgcloud/cli.py")
         self.assertTrue(os.access(executable, os.X_OK))
         return home, result
@@ -313,12 +313,12 @@ class GitWorker(WorkerCase):
         self.assertFalse((home / "projects").exists())
         self.assertFalse((home / "dgcloud-autosave.service").exists())
         page = subprocess.check_output(
-            [home / ".local/bin/dgcloud", "help", "restore"],
+            [home / ".local/bin/vp", "help", "restore"],
             cwd=home,
             env=dict(os.environ, HOME=str(home)),
             text=True,
         )
-        self.assertIn("dgcloud restore --list", page)
+        self.assertIn("vp restore --list", page)
 
     def test_bare_worker_picks_up_later_checkout(self):
         (self.root / "launch-project").write_text("")
@@ -561,7 +561,7 @@ class GitWorker(WorkerCase):
                     )
                 else:
                     self.assertNotIn("storage.objects.", message)
-                    self.assertIn("dgcloud doctor viper", message)
+                    self.assertIn("vp doctor viper", message)
 
 
 class Workers(unittest.TestCase):

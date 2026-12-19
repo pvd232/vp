@@ -147,12 +147,12 @@ def verify(wheel, root):
         str(wheel),
     )
     (python,) = tools.glob("*/bin/python")
-    cli = binaries / "dgcloud"
+    cli = binaries / "vp"
     with zipfile.ZipFile(wheel) as dist:
         (metadata,) = (
             name for name in dist.namelist() if name.endswith(".dist-info/METADATA")
         )
-        version = "dgcloud " + message_from_bytes(dist.read(metadata))["Version"]
+        version = "vp " + message_from_bytes(dist.read(metadata))["Version"]
     require(
         run(cli, "--version").stdout.strip() == version, "Unexpected installed version"
     )

@@ -19,10 +19,10 @@ This checklist covers phases 1 through 4. Each row is one decision against the s
 Run from the checkout with Python, Git, Bash, Ruff and Pyrefly on the path.
 
 ```sh
-pyrefly check --no-progress-bar dgcloud
+pyrefly check --no-progress-bar VP
 python3 -B -m unittest discover -s tests -v
-ruff check --select D100 dgcloud
-ruff check dgcloud tests tools
+ruff check --select D100 VP
+ruff check VP tests tools
 ```
 
 The named tests live in [test_acceptance.py](../tests/test_acceptance.py). To run the acceptance module, including the eight contract cases, use `python3 -B -m unittest discover -s tests -v -p test_acceptance.py`. These tests create isolated repositories and simulate cloud operations. A real cloud plan is additional evidence of discovery and placement. Only independent end-to-end runs can establish the [release conditions](contract.md#review-and-release).

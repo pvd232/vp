@@ -218,7 +218,7 @@ class Transfers(unittest.TestCase):
             patch("dgcloud.peers.transport", return_value=None) as route,
             patch("dgcloud.peers.subprocess.call", return_value=0) as run,
         ):
-            with self.assertRaisesRegex(RuntimeError, "pair-shell"):
+            with self.assertRaisesRegex(RuntimeError, "vp ssh gpu --pair"):
                 peers.login(cloud, "gpu", None)
             run.assert_not_called()
             route.return_value = (["ssh", "-a"], "10.1.1.1")

@@ -1,4 +1,4 @@
-# DGCloud development
+# VP development
 
 - Prefer the smallest complete interface, with one canonical command per operation, concise single-word flags, and no compatibility aliases for retired syntax. Update callers, documentation and executable help examples together.
 - Keep terminal output legible: align labels, preserve readable whitespace and copyable identifiers, and offer structured JSON separately.

@@ -4,23 +4,23 @@ The CLI uses your account and project’s default bucket or a verified project d
 
 | Goal | Command |
 | --- | --- |
-| Check what a running worker can save | `dgcloud save cpu --plan` |
-| Take a snapshot from that worker | `dgcloud save` |
-| Save and retire from the launch computer | `dgcloud release cpu` |
-| Show the default recovery bucket and your save IDs from any directory | `dgcloud restore --all` |
-| Find saves on the current branch | `dgcloud restore --list` |
-| Preview changes in a clean local checkout | `dgcloud restore --plan` |
-| Recover a specific save locally | `dgcloud restore 70c85efa29ad` |
-| Resume on new compute | `dgcloud cpu --restore --spot --duration 8h` |
-| Preview GPU recovery without renting a GPU | `dgcloud gpu --restore 70c85efa29ad --duration 4h --plan` |
+| Check what a running worker can save | `vp save cpu --plan` |
+| Take a snapshot from that worker | `vp save` |
+| Save and retire from the launch computer | `vp release cpu` |
+| Show the default recovery bucket and your save IDs from any directory | `vp restore --all` |
+| Find saves on the current branch | `vp restore --list` |
+| Preview changes in a clean local checkout | `vp restore --plan` |
+| Recover a specific save locally | `vp restore 70c85efa29ad` |
+| Resume on new compute | `vp cpu --restore --spot --duration 8h` |
+| Preview GPU recovery without renting a GPU | `vp gpu --restore 70c85efa29ad --duration 4h --plan` |
 
-Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, dgcloud uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
+Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, VP uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
 
 ## GitHub sync
 
-Manual saves, scheduled saves, Spot recovery and normal release use the same GitHub procedure. dgcloud prepares a commit from the exact recovery tree and verifies the cloud archive before advancing the local branch. It pushes only the active branch and verifies the remote commit ID. Branch divergence requires reconciliation. A failed push leaves the local commit and recovery archive available.
+Manual saves, scheduled saves, Spot recovery and normal release use the same GitHub procedure. VP prepares a commit from the exact recovery tree and verifies the cloud archive before advancing the local branch. It pushes only the active branch and verifies the remote commit ID. Branch divergence requires reconciliation. A failed push leaves the local commit and recovery archive available.
 
-Use the original launch revision to recover staged and unstaged work separately. A clone of the pushed commit can restore that save too. dgcloud checks the archived tree against the commit before accepting it.
+Use the original launch revision to recover staged and unstaged work separately. A clone of the pushed commit can restore that save too. VP checks the archived tree against the commit before accepting it.
 
 ## Scheduled saves
 
@@ -28,9 +28,9 @@ CPU and GPU project workers check the active branch on service start, every five
 
 A worker launched without a checkout uses the default recovery bucket. Each check looks for a single Git checkout directly under `~/projects`. With no checkout the worker waits for the next check. With multiple checkouts it stops the save and logs an ambiguity error. The current branch and its common ancestor with the matching origin branch identify the restore base. If there is no matching remote branch, preserve the checked-out commit separately because it becomes the restore base.
 
-Periodic saves are silent by default. Use `dgcloud save --watch` to enable future worker terminal notifications, `dgcloud save --hush` to silence them and `dgcloud save --status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u dgcloud-autosave.service` or `sudo journalctl -u dgcloud-preemption.service` on the VM for diagnostics.
+Periodic saves are silent by default. Use `vp save --watch` to enable future worker terminal notifications, `vp save --hush` to silence them and `vp save --status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u dgcloud-autosave.service` or `sudo journalctl -u dgcloud-preemption.service` on the VM for diagnostics.
 
-The managed bucket uses a 30-day Cloud Storage lifecycle rule for this owner's recovery prefix. Other objects and existing rules are unchanged. Custom buckets retain their own policies. After a disconnect, run `dgcloud restore --all` on the launch computer. For a custom destination use `dgcloud restore --list` from the checkout.
+The managed bucket uses a 30-day Cloud Storage lifecycle rule for this owner's recovery prefix. Other objects and existing rules are unchanged. Custom buckets retain their own policies. After a disconnect, run `vp restore --all` on the launch computer. For a custom destination use `vp restore --list` from the checkout.
 
 On a switched branch the worker checks the origin against launch metadata and uses the common ancestor with the remote branch as the base when available. Otherwise it requires the launch commit as an ancestor. Stashes and other branches are excluded. Manual release still requires the original branch.
 
@@ -42,19 +42,19 @@ The archive includes the launch and saved revisions, unpublished commits descend
 
 Manual, scheduled, release and Spot saves include eligible untracked files without changing your index. These files restore as untracked, with their executable bit preserved. The [source file rules](../dgcloud/recovery.py) cover common code, notebooks, text, documentation and configuration formats. An isolated temporary Git repository encodes the additions in the existing working-tree patch.
 
-Git ignore rules apply. dgcloud skips hidden paths, links, binary data, unsupported file types and likely credentials. Credential checks are heuristic. Keep sensitive files outside the checkout or explicitly ignored. VIPER pointers and publication records retain their separate handling. If additions prevent replay or exceed the archive size limit, dgcloud retries the archive with tracked work and pointers alone.
+Git ignore rules apply. VP skips hidden paths, links, binary data, unsupported file types and likely credentials. Credential checks are heuristic. Keep sensitive files outside the checkout or explicitly ignored. VIPER pointers and publication records retain their separate handling. If additions prevent replay or exceed the archive size limit, VP retries the archive with tracked work and pointers alone.
 
-Use `dgcloud save --plan` to see the included and skipped counts. A partial save has a recovery ID. It keeps the archived work available and cancels explicit release. Preserve skipped files separately or stage reviewed files that belong in Git, then retry release. Scheduled expiry still applies.
+Use `vp save --plan` to see the included and skipped counts. A partial save has a recovery ID. It keeps the archived work available and cancels explicit release. Preserve skipped files separately or stage reviewed files that belong in Git, then retry release. Scheduled expiry still applies.
 
 ### Other limits
 
-Preserve local stashes and separate worktrees before release. Unmerged branch and tag tips already verified against the original GitHub repository do not block a save; other local refs require separate backups. Resolve merge conflicts before releasing. Git-ignored files such as virtual environments, credentials and build outputs are excluded unless already tracked. Valid VIPER version pointers are included even when ignored. Recovery supports ordinary files and a maximum expanded archive of 64 MiB. Copy larger outputs to artifact storage. Before confirming a save, dgcloud replays its archive using a temporary Git index. It stops if a file replaces a directory or vice versa, line-ending conversions change a dependency manifest, or Git hides edits. Finish work in linked worktrees and remove those worktrees before releasing. Changes to symlinks and projects with submodules require separate handling.
+Preserve local stashes and separate worktrees before release. Unmerged branch and tag tips already verified against the original GitHub repository do not block a save; other local refs require separate backups. Resolve merge conflicts before releasing. Git-ignored files such as virtual environments, credentials and build outputs are excluded unless already tracked. Valid VIPER version pointers are included even when ignored. Recovery supports ordinary files and a maximum expanded archive of 64 MiB. Copy larger outputs to artifact storage. Before confirming a save, VP replays its archive using a temporary Git index. It stops if a file replaces a directory or vice versa, line-ending conversions change a dependency manifest, or Git hides edits. Finish work in linked worktrees and remove those worktrees before releasing. Changes to symlinks and projects with submodules require separate handling.
 
-With no cloud destination, dgcloud can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `dgcloud restore --list` before relying on a specific snapshot.
+With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore --list` before relying on a specific snapshot.
 
 ## Access and isolation
 
-Use a private bucket whose writers you trust with your code. The worker needs `storage.buckets.get`, `storage.objects.list`, `storage.objects.create` and `storage.objects.get`. The reader needs bucket metadata, listing and object reads. dgcloud verifies the project, bucket access policy, object generation and SHA-256 digest. A writer can create a new archive, and restoring a project on a worker can run its build scripts. Use separate IAM boundaries when users distrust one another.
+Use a private bucket whose writers you trust with your code. The worker needs `storage.buckets.get`, `storage.objects.list`, `storage.objects.create` and `storage.objects.get`. The reader needs bucket metadata, listing and object reads. VP verifies the project, bucket access policy, object generation and SHA-256 digest. A writer can create a new archive, and restoring a project on a worker can run its build scripts. Use separate IAM boundaries when users distrust one another.
 
 The CLI filters workers by project and launch account. Nested workers inherit the original owner from verified instance metadata. Start, stop and release require the matching lease on the launching computer. Release nested workers before their parent. NAT cleanup still considers other users' private VMs. Workers created before owner tracking must be retired with the tool that launched them.
 

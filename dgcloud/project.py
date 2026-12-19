@@ -755,7 +755,7 @@ def resolve(
             manifests,
             (
                 "Only the Ubuntu base changed. Reusing a verified image less than 7 days old. "
-                "Use dgcloud image build to refresh now."
+                "Use vp image build to refresh now."
             ),
         )
     # Older images lack runtime labels. Reproduce the original full digest

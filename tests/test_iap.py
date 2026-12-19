@@ -128,7 +128,7 @@ class WorkerAccess(unittest.TestCase):
         )
         with (
             patch.object(iap.subprocess, "run", return_value=failed) as run,
-            self.assertRaisesRegex(RuntimeError, "dgcloud init --admin"),
+            self.assertRaisesRegex(RuntimeError, "vp init --admin"),
         ):
             iap.setup(cloud)
         run.assert_called_once()

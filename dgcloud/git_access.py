@@ -138,9 +138,9 @@ def _worker_probe(repo, slug, branch, target, push, add):
         git_sync._transport(repo, slug, "ls-remote", "--refs", "refs/heads/*")
     except (OSError, ValueError, subprocess.SubprocessError):
         add("read", "error", "Worker save transport could not verify the launch origin",
-            "Run dgcloud doctor git on the launch checkout.")
+            "Run vp doctor git on the launch checkout.")
         if push:
-            add("push", "error", "Worker push access unverified", "Run dgcloud doctor git --push.")
+            add("push", "error", "Worker push access unverified", "Run vp doctor git --push.")
         return True
     add("read", "ok", "Launch repository readable using the worker save transport")
     add("github", "ok", "Worker save identity verified for the launch repository")
@@ -156,7 +156,7 @@ def _worker_probe(repo, slug, branch, target, push, add):
                 )
             except (OSError, ValueError, subprocess.SubprocessError):
                 add("push", "error", "Worker dry-run push failed; check branch and save access",
-                    "Run dgcloud save --plan and review the launch branch.")
+                    "Run vp save --plan and review the launch branch.")
             else:
                 add("push", "ok", "Worker dry-run push succeeded for the launch repository")
     return True
@@ -259,7 +259,7 @@ def inspect(repo: Path, *, push=False, github_account=None) -> list[dict]:
         else:
             add("remote", "ok", "Local Git bundle. No origin configured.")
         if push and remotes is None:
-            add("push", "error", reason, "dgcloud doctor git --push")
+            add("push", "error", reason, "vp doctor git --push")
         elif push:
             add(
                 "push",
@@ -310,7 +310,7 @@ def inspect(repo: Path, *, push=False, github_account=None) -> list[dict]:
             "warning",
             reason
             or "Use an SSH or HTTPS origin without embedded credentials. Local bundles remain available.",
-            "dgcloud doctor git"
+            "vp doctor git"
             if reason
             else "git remote set-url origin REPOSITORY_URL",
         )
@@ -320,7 +320,7 @@ def inspect(repo: Path, *, push=False, github_account=None) -> list[dict]:
         urls, reason = git("remote", "get-url", "--push", "--all", "--", "origin")
         target = _github_slug(urls)
         if reason:
-            add("push", "error", reason, "dgcloud doctor git --push")
+            add("push", "error", reason, "vp doctor git --push")
         elif not target:
             add(
                 "push",

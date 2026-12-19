@@ -47,8 +47,8 @@ POSITIONAL_METAVARS = {
     "targets": TARGET,
 }
 
-TARGET_HELP = f"cpu, gpu, or {VM_NAME} (the full VM name from dgcloud status)"
-VM_NAME_HELP = "Full VM name shown by dgcloud status"
+TARGET_HELP = f"cpu, gpu, or {VM_NAME} (the full VM name from vp status)"
+VM_NAME_HELP = "Full VM name shown by vp status"
 
 
 def argument_metavar(prog, names):

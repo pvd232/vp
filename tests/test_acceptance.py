@@ -57,7 +57,7 @@ class Acceptance(unittest.TestCase):
                 text=True,
             )
 
-        self.assertEqual(invoke("--version"), f"dgcloud {__version__}\n")
+        self.assertEqual(invoke("--version"), f"vp {__version__}\n")
         self.assertIn("--plan", invoke("help", "save"))
         self.assertIn("--json", invoke("help", "status"))
         page = invoke("help")

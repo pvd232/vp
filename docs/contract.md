@@ -1,4 +1,4 @@
-# dgcloud release contract
+# vp release contract
 
 ## Scope and status
 
@@ -17,7 +17,7 @@ The current candidate covers phases 1 through 6. The [onboarding](onboarding.md)
 
 ## Behavior to preserve
 
-A short name selects the active GitHub owner first, then a unique accessible GitHub repository, then a local checkout. Explicit paths and URLs bypass discovery. An explicit project or a checkout inferred from the current directory selects the same workflow. A bare launch opts out. Neither launch path depends on a project-specific file. Google identity belongs to gcloud, Git identity belongs to Git, dependency versions belong to the committed Python project and lockfile, and artifact storage belongs to VIPER. dgcloud settings only specify the choices the user wants to override.
+A short name selects the active GitHub owner first, then a unique accessible GitHub repository, then a local checkout. Explicit paths and URLs bypass discovery. An explicit project or a checkout inferred from the current directory selects the same workflow. A bare launch opts out. Neither launch path depends on a project-specific file. Google identity belongs to gcloud, Git identity belongs to Git, dependency versions belong to the committed Python project and lockfile, and artifact storage belongs to VIPER. VP settings only specify the choices the user wants to override.
 
 CPU and GPU use the same source transport. Locked environments distinguish an exact cache hit from a compatible image and an incompatible image. An exact hit attempts an offline synchronization. A requested incompatible image must fail clearly. If only the Ubuntu base changed, automatic CPU selection may use a verified image younger than seven days whose full digest matches the earlier base and current inputs. Explicit builds use the current base. Automatic CPU launches build a missing cache from eligible committed manifests. Plans identify billable builds. Base-image launches and restores skip new builds.
 
@@ -27,7 +27,7 @@ A receipt identifies the worker, time limit, placement, image decision, network 
 
 ## Review and release
 
-Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery, tunnel reservations and bare CPU image selection with the [Lean model](../lean/Worker.lean). The model checks both worker roles and their bindings, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `dgcloud doctor gcp` on the worker to verify effective inventory and planning access.
+Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery, tunnel reservations and bare CPU image selection with the [Lean model](../lean/Worker.lean). The model checks both worker roles and their bindings, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `vp doctor gcp` on the worker to verify effective inventory and planning access.
 
 Every active requirement has one review block and a named success and rejection case. Bind all active checks to the same source tree. Retain the baseline, patch digest, exact test commands, results and reviewed Git revision. A failed test, an absent observer or a change in reviewed files invalidates the affected evidence. Record human review separately from machine checks. A change in the contract requires a new review of its affected requirements.
 

@@ -637,7 +637,7 @@ class ExampleInvocations(unittest.TestCase):
             self.launch_json(flag, "--plan")
             change.assert_not_called()
             with (
-                patch.object(sys, "argv", ["dgcloud", flag]),
+                patch.object(sys, "argv", ["vp", flag]),
                 redirect_stdout(io.StringIO()),
                 redirect_stderr(io.StringIO()),
             ):
@@ -782,7 +782,7 @@ class ExampleInvocations(unittest.TestCase):
             for _ in range(2):
                 with (
                     patch.object(
-                        sys, "argv", ["dgcloud", "cpu", "--tunnel", "bami-cpu-personal"]
+                        sys, "argv", ["vp", "cpu", "--tunnel", "bami-cpu-personal"]
                     ),
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
@@ -842,7 +842,7 @@ class ExampleInvocations(unittest.TestCase):
                 self.cloud.call.assert_not_called()
                 setup.assert_not_called()
                 with (
-                    patch.object(sys, "argv", ["dgcloud", kind, "--tunnel", secret]),
+                    patch.object(sys, "argv", ["vp", kind, "--tunnel", secret]),
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
                 ):
@@ -1358,7 +1358,7 @@ class ExampleInvocations(unittest.TestCase):
             for targets in ([], ["gpu"]):
                 with (
                     self.subTest(command=command, targets=targets),
-                    patch.object(sys, "argv", ["dgcloud", command, *targets, "--json"]),
+                    patch.object(sys, "argv", ["vp", command, *targets, "--json"]),
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
                 ):
@@ -1377,13 +1377,13 @@ class ExampleInvocations(unittest.TestCase):
         self.check_invocations(map(shlex.split, examples))
 
     def test_first_worker_guide(self):
-        """Dispatch only dgcloud commands from the guide’s shell examples."""
+        """Dispatch only vp commands from the guide’s shell examples."""
         guide = (CLI.parents[1] / "docs/first-worker.md").read_text()
         commands = [
             shlex.split(line, comments=True)[1:]
             for block in re.findall(r"(?ms)^```sh[ \t]*\n(.*?)^```[ \t]*$", guide)
             for line in block.splitlines()
-            if line.startswith("dgcloud ")
+            if line.startswith("vp ")
         ]
         self.assertIn(["doctor"], commands)
         self.assertIn(["release", "cpu"], commands)
@@ -1402,7 +1402,7 @@ class ExampleInvocations(unittest.TestCase):
             out, err = io.StringIO(), io.StringIO()
             with (
                 self.subTest(command=command),
-                patch.object(sys, "argv", ["dgcloud", *words]),
+                patch.object(sys, "argv", ["vp", *words]),
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
@@ -1425,4 +1425,4 @@ class ExampleInvocations(unittest.TestCase):
                                 row,
                             )
                 if words == ["--version"]:
-                    self.assertEqual(out.getvalue(), f"dgcloud {__version__}\n")
+                    self.assertEqual(out.getvalue(), f"vp {__version__}\n")

@@ -3,7 +3,7 @@ requires = ["uv_build==0.13.10"]
 build-backend = "uv_build"
 
 [project]
-name = "dgcloud"
+name = "vp"
 version = "0.1.0a1"
 description = "Launch private CPU and GPU workers on Google Cloud from a Git checkout."
 readme = "README.md"
@@ -18,11 +18,11 @@ classifiers = [
 ]
 
 [project.scripts]
-dgcloud = "dgcloud.cli:entrypoint"
+vp = "dgcloud.cli:entrypoint"
 
 [project.urls]
-Repository = "https://github.com/pvd232/allocate"
-Issues = "https://github.com/pvd232/allocate/issues"
+Repository = "https://github.com/pvd232/vp"
+Issues = "https://github.com/pvd232/vp/issues"
 
 [tool.uv.build-backend]
 module-name = "dgcloud"

@@ -1,6 +1,6 @@
 # Verifying a release decision
 
-A stale lease can still name a real machine. Before deleting it, dgcloud checks the worker identity and every disk that the deletion would remove. The [Python release path](../dgcloud/leases.py) runs these checks on every worker. A separate development check compares its behavior with a [Lean specification](../lean/Release.lean). Installing dgcloud requires no Lean toolchain.
+A stale lease can still name a real machine. Before deleting it, VP checks the worker identity and every disk that the deletion would remove. The [Python release path](../dgcloud/leases.py) runs these checks on every worker. A separate development check compares its behavior with a [Lean specification](../lean/Release.lean). Installing VP requires no Lean toolchain.
 
 ## What the checker accepts
 

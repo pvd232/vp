@@ -156,7 +156,7 @@ class NetworkTests(unittest.TestCase):
             cloud = client(SUB, {}, ApiError(status, "workflow unavailable"))
             with (
                 patch.object(network.subprocess, "run", side_effect=AssertionError),
-                self.assertRaisesRegex(RuntimeError, "dgcloud init --admin"),
+                self.assertRaisesRegex(RuntimeError, "vp init --admin"),
             ):
                 network.ensure(cloud, REGION)
             self.assertEqual(cloud.call.call_count, 3)

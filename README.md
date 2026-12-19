@@ -1,6 +1,6 @@
-# dgcloud
+# VP
 
-Start a private CPU or GPU worker on Google Cloud from a Git checkout. dgcloud sends the selected commit over SSH, sets up the Python environment and prints a connection command. A time limit bounds each lease.
+Start a private CPU or GPU worker on Google Cloud from a Git checkout. VP sends the selected commit over SSH, sets up the Python environment and prints a connection command. A time limit bounds each lease.
 
 This is an alpha preview for macOS and Linux. Start with a private development project and a trusted checkout. The [release contract](docs/contract.md) describes the remaining acceptance tests.
 
@@ -8,50 +8,50 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 
-Run this in a Git checkout. If you already have an active Google CLI account and project, confirm them. Otherwise, name the account, sign in and choose a project with billing enabled. dgcloud prepares worker access and networking. These project changes persist after release.
+Run this in a Git checkout. If you already have an active Google CLI account and project, confirm them. Otherwise, name the account, sign in and choose a project with billing enabled. VP prepares worker access and networking. These project changes persist after release.
 
 ```sh
-dgcloud init
-dgcloud cpu --standard --duration 30m --plan
+vp init
+vp cpu --standard --duration 30m --plan
 ```
 
 Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
 
-CPU and GPU previews and `dgcloud spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
+CPU and GPU previews and `vp spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
 
-The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago dgcloud cpu --plan` to choose a different time zone for a preview. On a dgcloud worker the reference is its own region. If either endpoint is unknown, the CLI omits the mileage. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
+The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago vp cpu --plan` to choose a different time zone for a preview. On a VP worker the reference is its own region. If either endpoint is unknown, the CLI omits the mileage. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
 
 ```sh
-dgcloud cpu --standard --duration 30m
+vp cpu --standard --duration 30m
 ```
 
-Run `exit` to disconnect, then `dgcloud release cpu` on the launching computer to retire the worker. To preserve changes, [configure recovery before launch](#pick-up-where-you-left-off).
+Run `exit` to disconnect, then `vp release cpu` on the launching computer to retire the worker. To preserve changes, [configure recovery before launch](#pick-up-where-you-left-off).
 
 CPU and GPU leases default to four hours. Override with `--duration` or in your project configuration. The current GPU shape uses one L4.
 
 ```sh
-dgcloud gpu --spot --duration 4h
+vp gpu --spot --duration 4h
 ```
 
-Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through dgcloud. After an external gcloud switch or an upgrade from Allocate, refresh an existing worker with `dgcloud ssh cpu` or `dgcloud ssh gpu`. To connect from another computer, run `dgcloud ssh cpu` or `dgcloud ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `dgcloud status`. The launch receipt labels this identifier **VM name**.
+Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through VP. After an external gcloud switch or an upgrade from Allocate, refresh an existing worker with `vp ssh cpu` or `vp ssh gpu`. To connect from another computer, run `vp ssh cpu` or `vp ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `vp status`. The launch receipt labels this identifier **VM name**.
 
 ### Transfer files
 
 ```sh
-dgcloud cpu bami --scp ./data
-dgcloud gpu bami --scp ./data
-dgcloud gpu bami --scp cpu:inputs
-dgcloud scp cpu:data gpu:
-dgcloud scp ./data gpu:
-dgcloud scp gpu:results/ ./results
-dgcloud scp ./data cpu: --plan
+vp cpu bami --scp ./data
+vp gpu bami --scp ./data
+vp gpu bami --scp cpu:inputs
+vp scp cpu:data gpu:
+vp scp ./data gpu:
+vp scp gpu:results/ ./results
+vp scp ./data cpu: --plan
 ```
 
 Launch with `--scp` to copy only the named data into the project after setup and enter SSH in an interactive terminal. The checkout, dependency installation, Lean build, recovery replay and save services still run. Automatic VIPER hydration and configured input downloads are skipped for this launch. A regular launch restores snapshots with up to four workers and reports verified snapshot sizes, including cache reuse.
 
-When launched with the same checkout, one CPU and one GPU belonging to the same user and cloud project automatically exchange public keys over verified SSH. Each VM allows its peer to run restricted rsync in that checkout from the peer’s private IP. Run `dgcloud scp ./data gpu:` on the CPU even when your computer is offline. To repair pairing, run `dgcloud ssh gpu` on your launch computer. When several CPUs or GPUs are running, specify both full VM names: `dgcloud ssh gpu GPU_VM_NAME --peer CPU_VM_NAME`.
+When launched with the same checkout, one CPU and one GPU belonging to the same user and cloud project automatically exchange public keys over verified SSH. Each VM allows its peer to run restricted rsync in that checkout from the peer’s private IP. Run `vp scp ./data gpu:` on the CPU even when your computer is offline. To repair pairing, run `vp ssh gpu` on your launch computer. When several CPUs or GPUs are running, specify both full VM names: `vp ssh gpu GPU_VM_NAME --peer CPU_VM_NAME`.
 
-For interactive shells, run `dgcloud ssh gpu --pair` once on your launch computer with both workers running. This grants mutual shell access as the VM user, including files outside the checkout. Each worker inherits this choice for the same launch account, cloud project and repository, even when launched alone. A CPU can then pair with a GPU it launches, provided the worker has Compute, service account attachment and IAP permissions. From the CPU run `dgcloud ssh gpu`, or run `dgcloud ssh cpu` from the GPU. The shell uses a separate key with forwarding disabled.
+For interactive shells, run `vp ssh gpu --pair` once on your launch computer with both workers running. This grants mutual shell access as the VM user, including files outside the checkout. Each worker inherits this choice for the same launch account, cloud project and repository, even when launched alone. A CPU can then pair with a GPU it launches, provided the worker has Compute, service account attachment and IAP permissions. From the CPU run `vp ssh gpu`, or run `vp ssh cpu` from the GPU. The shell uses a separate key with forwarding disabled.
 
 For a worker-to-worker copy initiated on your computer, the launch computer verifies both VMs over IAP and opens a temporary SSH agent restricted to the two hosts for 120 seconds of authentication. The source sends files over private SSH to the destination. Both must permit private SSH connectivity. Payloads stay off the launch computer. No credential is installed by the transfer.
  Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
@@ -82,15 +82,15 @@ Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and
 forward_agent = true
 ```
 
-New launches pick up the setting automatically. For a running worker, refresh its alias with `dgcloud ssh cpu` or `dgcloud ssh gpu` and reconnect. While the session is open, the worker can request signatures from your agent. Private keys stay on your computer. Add `-a` to the printed SSH command to disable forwarding for one connection.
+New launches pick up the setting automatically. For a running worker, refresh its alias with `vp ssh cpu` or `vp ssh gpu` and reconnect. While the session is open, the worker can request signatures from your agent. Private keys stay on your computer. Add `-a` to the printed SSH command to disable forwarding for one connection.
 
-## How dgcloud chooses a zone
+## How VP chooses a zone
 
-Use `dgcloud spot cpu` or `dgcloud spot gpu` to compare Spot and Standard prices. Preview the launch order with `dgcloud cpu --spot --plan` or `dgcloud gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions. GPUs search all regions returned by Compute Engine. Limit the search with `--region us` or a specific region. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `dgcloud spot gpu --region asia-east1` to check both rates for one region.
+Use `vp spot cpu` or `vp spot gpu` to compare Spot and Standard prices. Preview the launch order with `vp cpu --spot --plan` or `vp gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions. GPUs search all regions returned by Compute Engine. Limit the search with `--region us` or a specific region. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `vp spot gpu --region asia-east1` to check both rates for one region.
 
-The CLI checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Launches and their previews prefer eligible regions with a ready NAT gateway, then rank by hourly compute price within each network and latency group. This avoids waiting to create a gateway when a verified one already serves the region, even if creating a new gateway would give a cheaper worker. Capacity advice breaks ties. Zones with missing prices follow priced zones. The standalone `dgcloud spot` comparison remains price-first. If the catalog is unavailable, dgcloud keeps the eligible zones in advisor order within each group.
+The CLI checks quotas, machine availability and networking. Spot requires at least an hour of forecast availability. Launches and their previews prefer eligible regions with a ready NAT gateway, then rank by hourly compute price within each network and latency group. This avoids waiting to create a gateway when a verified one already serves the region, even if creating a new gateway would give a cheaper worker. Capacity advice breaks ties. Zones with missing prices follow priced zones. The standalone `vp spot` comparison remains price-first. If the catalog is unavailable, VP keeps the eligible zones in advisor order within each group.
 
-GPU prices include the G2 cores, memory and one L4. Flex-start estimates use the Standard rate. Plan prices exclude disks and networking. `dgcloud cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
+GPU prices include the G2 cores, memory and one L4. Flex-start estimates use the Standard rate. Plan prices exclude disks and networking. `vp cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
 
 ### CPU latency
 
@@ -99,42 +99,42 @@ Only CPU placement moves regions above 100 ms to a fallback group after all othe
 Setup reuses a private, launch-scoped IAP SSH connection and closes it before
 publishing the shortcut. The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/dgcloud/ssh-rtt-v1` to reset after a network change.
 
-A tilde on an SSH time marks a prediction. dgcloud fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
+A tilde on an SSH time marks a prediction. VP fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 
 ## Check your workers
 
 ```sh
-dgcloud status
-dgcloud cost gpu --duration 2h
-dgcloud time --json
-dgcloud help cost
+vp status
+vp cost gpu --duration 2h
+vp time --json
+vp help cost
 ```
 
-Run `dgcloud help` for the command list. Every command has examples. For nested commands, try `dgcloud help image inspect`. See [command output](docs/distribution.md#command-output) for scripting and exit codes.
+Run `vp help` for the command list. Every command has examples. For nested commands, try `vp help image inspect`. See [command output](docs/distribution.md#command-output) for scripting and exit codes.
 
-Preview a six-hour lease with `dgcloud renew VM_NAME --duration 6h --plan`. The `--duration` value sets the total running-time budget across all boots. Choose a duration from the current remaining time through Google's 120-day maximum, with a 30-second minimum. The command updates a stopped VM in place. For a running VM, use `--restart` to stop, update, and restart it. Spot restarts depend on available capacity.
+Preview a six-hour lease with `vp renew VM_NAME --duration 6h --plan`. The `--duration` value sets the total running-time budget across all boots. Choose a duration from the current remaining time through Google's 120-day maximum, with a 30-second minimum. The command updates a stopped VM in place. For a running VM, use `--restart` to stop, update, and restart it. Spot restarts depend on available capacity.
 
 ## Choosing a repository
 
-From any directory, use a short name such as `dgcloud cpu model --plan` or `dgcloud gpu model --duration 2h --plan`. dgcloud first checks the signed-in GitHub CLI account for an exact repository name. It then checks accessible private, organization and collaborator repositories. If several match, supply the full Git URL. The preview shows the selected owner, branch and commit.
+From any directory, use a short name such as `vp cpu model --plan` or `vp gpu model --duration 2h --plan`. VP first checks the signed-in GitHub CLI account for an exact repository name. It then checks accessible private, organization and collaborator repositories. If several match, supply the full Git URL. The preview shows the selected owner, branch and commit.
 
-With no GitHub match or no signed-in GitHub CLI, dgcloud looks for a local checkout in the current directory, `~/projects` and `~/Developer`, including one level of project folders. Use `.`, `./model`, an absolute path or a full URL to select the source directly. Omitting the project uses the current checkout.
+With no GitHub match or no signed-in GitHub CLI, VP looks for a local checkout in the current directory, `~/projects` and `~/Developer`, including one level of project folders. Use `.`, `./model`, an absolute path or a full URL to select the source directly. Omitting the project uses the current checkout.
 
 ## What gets copied
 
-- dgcloud bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
+- VP bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
 - A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Your personal GitHub login stays on the launch computer. The worker gets its own repository deploy key for GitHub saves.
-- `dgcloud doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
+- `vp doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. Exact and compatible CPU cache matches try offline installation first. If the cache cannot satisfy the locked environment, the worker synchronizes the missing dependencies online.
-- With a supported project name and a committed `.python-version` alongside those files, `dgcloud cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `dgcloud cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
-- When only the Ubuntu 24.04 base changes, automatic selection can reuse a verified image for seven days from its original creation. The Python version, dependency files and build scripts must match. Run `dgcloud image build .` to refresh immediately against the latest Ubuntu base. Add `--with-tunnel` for a tunnel image.
+- With a supported project name and a committed `.python-version` alongside those files, `vp cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `vp cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
+- When only the Ubuntu 24.04 base changes, automatic selection can reuse a verified image for seven days from its original creation. The Python version, dependency files and build scripts must match. Run `vp image build .` to refresh immediately against the latest Ubuntu base. Add `--with-tunnel` for a tunnel image.
 - Locked Git dependencies and source archives build during image preparation. The builder installs Git and native build tools as needed, including Clang and Lean for VIPER source builds. Use trusted dependencies because their build scripts run on the builder. Private repositories require access from the build environment.
-- During a build, one temporary VM prepares the disk and another tests the image offline. dgcloud deletes each temporary VM and its disks. The verified image stays available for future launches. Use `--verbose` on the launch command for installation logs.
-- `dgcloud cpu --bare` skips repository inference at launch. If you add a single Git checkout under `~/projects` later, the worker automatically saves it to your default recovery bucket. For multiple checkouts, select a project at launch. To work from elsewhere, specify a checkout path, such as `dgcloud cpu ~/projects/model --plan`.
+- During a build, one temporary VM prepares the disk and another tests the image offline. VP deletes each temporary VM and its disks. The verified image stays available for future launches. Use `--verbose` on the launch command for installation logs.
+- `vp cpu --bare` skips repository inference at launch. If you add a single Git checkout under `~/projects` later, the worker automatically saves it to your default recovery bucket. For multiple checkouts, select a project at launch. To work from elsewhere, specify a checkout path, such as `vp cpu ~/projects/model --plan`.
 
 ## Onboarding and permissions
 
-Interactive `dgcloud init` handles Google sign-in, quota selection, required APIs, service accounts and network setup. It creates no VM. If your organization restricts setup, a project owner can run the same command. Use `dgcloud init --plan` for inspection only.
+Interactive `vp init` handles Google sign-in, quota selection, required APIs, service accounts and network setup. It creates no VM. If your organization restricts setup, a project owner can run the same command. Use `vp init --plan` for inspection only.
 
 ### Let a VM launch other VMs
 
@@ -142,10 +142,10 @@ During interactive setup, choose **Yes** to let VMs manage the project. Press En
 
 | Command | Effect on the selected project |
 | --- | --- |
-| `dgcloud --owner --plan` | Preview the change without granting access |
-| `dgcloud --owner` | Grant project Owner to the worker service account |
-| `dgcloud --worker` | Remove that direct Owner grant |
-| `dgcloud doctor gcp` | Check the direct grant and show the worker account |
+| `vp --owner --plan` | Preview the change without granting access |
+| `vp --owner` | Grant project Owner to the worker service account |
+| `vp --worker` | Remove that direct Owner grant |
+| `vp doctor gcp` | Check the direct grant and show the worker account |
 
 Run these commands on the launching computer. You can change an existing project without rebuilding its workers. Every current and future VM using that account can use the grant after Google propagates it. In Owner mode, programs on those VMs can spend money, delete resources and change who controls the project. Use it only with trusted workloads.
 
@@ -156,45 +156,45 @@ Worker mode preserves other permissions, including inherited grants. It cannot u
 Use `--account NAME` before or after a command to select a profile for one invocation. The saved default stays active for subsequent commands, including after a failure.
 
 ```bash
-dgcloud doctor --account work
-dgcloud --account personal cpu --plan
-dgcloud bucket list --account work
-dgcloud image list --account personal
+vp doctor --account work
+VP --account personal cpu --plan
+vp bucket list --account work
+vp image list --account personal
 ```
 
-A temporary profile scopes the command's normal effects. For example, `dgcloud project switch research-lab --account work` changes the project saved for work and keeps the default profile selected. Commands that change saved sign-ins take their own account name. In particular, `account switch NAME --account EMAIL` still changes a shared profile's email and activates it. Local VM saves use the attached worker identity. Use a remote target such as `dgcloud save cpu --account work` from the launch computer.
+A temporary profile scopes the command's normal effects. For example, `vp project switch research-lab --account work` changes the project saved for work and keeps the default profile selected. Commands that change saved sign-ins take their own account name. In particular, `account switch NAME --account EMAIL` still changes a shared profile's email and activates it. Local VM saves use the attached worker identity. Use a remote target such as `vp save cpu --account work` from the launch computer.
 
 | Command | Result |
 | --- | --- |
-| `dgcloud account add work` | Sign in with Google, choose a project and select work |
-| `dgcloud account list` | Show saved accounts and mark the active one |
-| `dgcloud account current` | Show the selected email and project |
-| `dgcloud account work` | Short form of `dgcloud account switch work` |
-| `dgcloud account switch personal` | Restore the last project used with personal |
-| `dgcloud account switch lab --account user@example.org` | Pair a shared configuration with an existing Google login in dgcloud |
-| `dgcloud project list` | List projects visible to the active account |
-| `dgcloud project switch research-lab` | Validate and remember the project |
-| `dgcloud project current` | Print the current project ID |
-| `dgcloud account remove work` | Delete that local sign-in and leave remote resources running |
+| `vp account add work` | Sign in with Google, choose a project and select work |
+| `vp account list` | Show saved accounts and mark the active one |
+| `vp account current` | Show the selected email and project |
+| `vp account work` | Short form of `vp account switch work` |
+| `vp account switch personal` | Restore the last project used with personal |
+| `vp account switch lab --account user@example.org` | Pair a shared configuration with an existing Google login in VP |
+| `vp project list` | List projects visible to the active account |
+| `vp project switch research-lab` | Validate and remember the project |
+| `vp project current` | Print the current project ID |
+| `vp account remove work` | Delete that local sign-in and leave remote resources running |
 
-Before you save a dgcloud account, `dgcloud account list` reads named gcloud configurations with both an email and a project. The first shared switch saves those pairings locally. Use `--account` to correct a pairing using an email from `gcloud auth list`. This checks the local login list. Google checks project permissions when you run the requested operation. Private dgcloud logins keep their own credentials.
+Before you save a vp account, `vp account list` reads named gcloud configurations with both an email and a project. The first shared switch saves those pairings locally. Use `--account` to correct a pairing using an email from `gcloud auth list`. This checks the local login list. Google checks project permissions when you run the requested operation. Private VP logins keep their own credentials.
 
-Run `dgcloud init` once per unprepared project. Switching changes which workers you see. Switch back to manage earlier leases. Check `dgcloud status` before removing an account. Removal leaves Google authorization in place. A failed switch preserves the previous selection.
+Run `vp init` once per unprepared project. Switching changes which workers you see. Switch back to manage earlier leases. Check `vp status` before removing an account. Removal leaves Google authorization in place. A failed switch preserves the previous selection.
 
-The CLI keeps sign-ins under `~/.config/dgcloud/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `dgcloud tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
+The CLI keeps sign-ins under `~/.config/dgcloud/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `vp tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
 
-For automation, `dgcloud init --batch --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `dgcloud doctor gcp --json` for detailed provider diagnostics.
+For automation, `vp init --batch --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `vp doctor gcp --json` for detailed provider diagnostics.
 
 Administrator setup assigns two project roles to the configured worker service account. Every VM sharing that account receives these reads.
 
 | Project role | Access |
 | --- | --- |
-| `allocateWorkerInventory` | `compute.instances.list` exposes VM details and metadata across the project. dgcloud filters results by launch owner. |
+| `allocateWorkerInventory` | `compute.instances.list` exposes VM details and metadata across the project. VP filters results by launch owner. |
 | `allocateWorkerPlanning` | `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.machineTypes.get`, `compute.routers.list`, `compute.subnetworks.get` and `compute.advice.capacity` support CPU and GPU previews and Spot comparisons. |
 
-For existing projects, rerun `dgcloud init` once to add missing roles and bindings. Setup rejects a same-name role with different permissions. Run `dgcloud doctor gcp` on the worker to check inventory and planning access. Launching a VM from a worker requires separate provisioning privileges.
+For existing projects, rerun `vp init` once to add missing roles and bindings. Setup rejects a same-name role with different permissions. Run `vp doctor gcp` on the worker to check inventory and planning access. Launching a VM from a worker requires separate provisioning privileges.
 
-The normal launch path uses the default network and its regional subnets, private addresses and SSH through IAP. Administrator setup prepares the worker service account, tagged TCP 22 ingress from IAP and a port-restricted tunnel grant for the worker. The existing ephemeral NAT mechanism uses a separate cleanup identity and a Google Cloud Workflow. dgcloud reuses managed infrastructure. A gateway can serve multiple workers until the last dependent private VM is gone. With `nat = "existing"`, dgcloud requires a covering gateway and leaves its lifecycle to its owner.
+The normal launch path uses the default network and its regional subnets, private addresses and SSH through IAP. Administrator setup prepares the worker service account, tagged TCP 22 ingress from IAP and a port-restricted tunnel grant for the worker. The existing ephemeral NAT mechanism uses a separate cleanup identity and a Google Cloud Workflow. VP reuses managed infrastructure. A gateway can serve multiple workers until the last dependent private VM is gone. With `nat = "existing"`, VP requires a covering gateway and leaves its lifecycle to its owner.
 
 ## Optional configuration
 
@@ -225,7 +225,7 @@ spot = true
 image = "auto"
 ```
 
-Without a saved dgcloud account, explicit arguments take precedence over repository settings, then user settings, the active gcloud context and built-in defaults. The worker keeps its attached identity. Keep personal account names in user configuration or your existing CLI profiles.
+Without a saved vp account, explicit arguments take precedence over repository settings, then user settings, the active gcloud context and built-in defaults. The worker keeps its attached identity. Keep personal account names in user configuration or your existing CLI profiles.
 
 ## Desktop Commander
 
@@ -234,12 +234,12 @@ Use `--tunnel` to give a private [OpenAI Secure MCP Tunnel](https://developers.o
 1. Register the tunnel in OpenAI and create a restricted runtime key with Tunnels Read and Use.
 2. Enable Secret Manager in the project that holds the secret. Store the tunnel ID on line one and the runtime key on line two of a single secret version.
 3. Pass the **Google Secret Manager secret name** to `--tunnel`. Keep the OpenAI tunnel ID and API key inside the secret.
-4. Attach with `dgcloud cpu --tunnel SECRET` or `dgcloud gpu --tunnel SECRET`. From a worker this attaches to that VM using its existing secret access, without SSH or Compute inventory. From a laptop this selects one running worker of that kind. It never creates or starts a VM, even inside a checkout. On the laptop, dgcloud uses the selected account and project, checks for a direct Secret Accessor grant on that secret, and adds it if missing. It waits for Google to confirm the binding before starting the installer. The grant persists after release and every VM sharing that worker service account can read the secret. Preview with `--plan` to skip all changes.
+4. Attach with `vp cpu --tunnel SECRET` or `vp gpu --tunnel SECRET`. From a worker this attaches to that VM using its existing secret access, without SSH or Compute inventory. From a laptop this selects one running worker of that kind. It never creates or starts a VM, even inside a checkout. On the laptop, VP uses the selected account and project, checks for a direct Secret Accessor grant on that secret, and adds it if missing. It waits for Google to confirm the binding before starting the installer. The grant persists after release and every VM sharing that worker service account can read the secret. Preview with `--plan` to skip all changes.
 
 ```sh
-dgcloud cpu --tunnel cpu-tunnel --plan
-dgcloud cpu --tunnel cpu-tunnel
-dgcloud gpu --tunnel gpu-tunnel
+vp cpu --tunnel cpu-tunnel --plan
+vp cpu --tunnel cpu-tunnel
+vp gpu --tunnel gpu-tunnel
 ```
 
 For a new VM, explicitly supply a repository, `--restore`, or `--bare` alongside `--tunnel`.
@@ -247,15 +247,15 @@ For a new VM, explicitly supply a repository, `--restore`, or `--bare` alongside
 Save a default for each account and project. The CLI checks that the latest version is enabled before saving the name locally. Switching profiles, Google identities or projects selects the matching default. A launch uses the tunnel only when you include `--tunnel`.
 
 ```sh
-dgcloud tunnel cpu-tunnel --account work
-dgcloud tunnel --account work
-dgcloud cpu my-repo --tunnel --account work --plan
-dgcloud tunnel --clear --account work
+vp tunnel cpu-tunnel --account work
+vp tunnel --account work
+vp cpu my-repo --tunnel --account work --plan
+vp tunnel --clear --account work
 ```
 
 `--plan` checks version metadata with `secretmanager.versions.get`. It leaves IAM unchanged and cannot verify the credentials inside the secret. `--tunnel SECRET_NAME` overrides the default for one command and uses the latest version in the selected VM project.
 
-`dgcloud tunnel --clear` removes only the local selection. Existing defaults in `~/.config/dgcloud/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. dgcloud never changes permissions in that other project.
+`vp tunnel --clear` removes only the local selection. Existing defaults in `~/.config/dgcloud/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. VP never changes permissions in that other project.
 
 ```toml
 [tunnel]
@@ -266,11 +266,11 @@ version = "latest"
 
 The worker fetches the secret at service startup and keeps the credentials in memory-backed storage. The receipt reports readiness after a local tool check and a successful poll. Select the tunnel in your private MCP app and verify the VM name with `hostname`.
 
-CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `dgcloud image build . --with-tunnel`. GPU launches reuse verified tunnel tools on their private environment-cache disk when available; other launches install missing tools on the worker. Tunnel startup overlaps project setup after mounting the cache. The launch completes only after both the tunnel and the authenticated SSH shortcut are verified.
+CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `vp image build . --with-tunnel`. GPU launches reuse verified tunnel tools on their private environment-cache disk when available; other launches install missing tools on the worker. Tunnel startup overlaps project setup after mounting the cache. The launch completes only after both the tunnel and the authenticated SSH shortcut are verified.
 
 ### CPU image recipe versions
 
-Builders and fresh verification VMs download the [public image recipe](https://github.com/pvd232/allocate/tree/image-recipes) and check its full SHA-256 before writing any scripts. The Mac sends the project manifests and a small verifier over IAP. The default CLI includes the same recipe for offline planning. Identical script contents preserve existing image IDs.
+Builders and fresh verification VMs download the [public image recipe](https://github.com/pvd232/vp/tree/image-recipes) and check its full SHA-256 before writing any scripts. The Mac sends the project manifests and a small verifier over IAP. The default CLI includes the same recipe for offline planning. Identical script contents preserve existing image IDs.
 
 To use another trusted release without reinstalling the CLI, set `DGCLOUD_IMAGE_RECIPE` to the published 64-character SHA-256 for both planning and building. An override downloads the recipe on the Mac for image selection too. Unset it to return to the bundled pin. A failed download or digest mismatch stops the build.
 
@@ -280,7 +280,7 @@ To publish a recipe, run the following from the repository root with a separate 
 python3 - /path/to/image-recipes <<'PYTHON'
 import hashlib, sys
 from pathlib import Path
-from dgcloud import project as p
+from VP import project as p
 
 data = p.payload({n: (p.SCRIPTS / n).read_bytes() for n in p.RECIPE + p.TUNNEL_RECIPE})
 target = Path(sys.argv[1]) / (hashlib.sha256(data).hexdigest() + ".tar")
@@ -295,43 +295,43 @@ Commit and push only that archive on `image-recipes`. Verify the published diges
 
 ## Pick up where you left off
 
-Project launches automatically create or reuse a private recovery bucket for your Google account and selected project. Preview the destination with `dgcloud cpu --plan`. Bare VMs skip storage setup.
+Project launches automatically create or reuse a private recovery bucket for your Google account and selected project. Preview the destination with `vp cpu --plan`. Bare VMs skip storage setup.
 
-After an account or project switch, dgcloud reads the checkout’s committed VIPER settings again on the next command. Outside a checkout it selects the account and project default. A private VIPER destination in the selected project stays in use. If the committed bucket belongs to a different project or returns 403 or 404, dgcloud uses your account’s bucket in the selected project. Only the VM sees the override. A local Git filter keeps the original bucket in commits and recovery patches. Existing objects stay in their original bucket.
+After an account or project switch, VP reads the checkout’s committed VIPER settings again on the next command. Outside a checkout it selects the account and project default. A private VIPER destination in the selected project stays in use. If the committed bucket belongs to a different project or returns 403 or 404, VP uses your account’s bucket in the selected project. Only the VM sees the override. A local Git filter keeps the original bucket in commits and recovery patches. Existing objects stay in their original bucket.
 
 | Command | Effect |
 | --- | --- |
-| `dgcloud bucket` | Show the active bucket first with `*`, followed by other managed buckets |
-| `dgcloud bucket inspect` | Inspect the active bucket |
-| `dgcloud bucket create` | Prepare storage ahead of launch |
-| `dgcloud bucket update` | Repair worker access |
-| `dgcloud bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
-| `dgcloud bucket delete BUCKET_NAME` | Delete that empty bucket |
+| `vp bucket` | Show the active bucket first with `*`, followed by other managed buckets |
+| `vp bucket inspect` | Inspect the active bucket |
+| `vp bucket create` | Prepare storage ahead of launch |
+| `vp bucket update` | Repair worker access |
+| `vp bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
+| `vp bucket delete BUCKET_NAME` | Delete that empty bucket |
 
-**GitHub saves.** For a GitHub origin, each complete save commits eligible working files and the VIPER pointers present when the archive is captured on the current branch. This includes staged and unstaged edits. dgcloud verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
+**GitHub saves.** For a GitHub origin, each complete save commits eligible working files and the VIPER pointers present when the archive is captured on the current branch. This includes staged and unstaged edits. VP verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
 
 CPU and GPU launches with a GitHub origin generate an Ed25519 key on the worker. The launch computer registers the public key for write access to that one repository through `gh`. This requires deploy-key administration access. Anyone able to run commands as the worker user can push to that repository. Saves work after you disconnect.
 
-For a nested launch, dgcloud verifies the attached project, original owner, launch repository and GitHub deploy-key identity. It streams that repository’s deploy key through IAP to the child so both workers can save independently of your laptop. Your personal GitHub and Google credentials stay on your computer. Launch a different repository directly from your computer. Cleanup retains the key while a dependent worker exists.
+For a nested launch, VP verifies the attached project, original owner, launch repository and GitHub deploy-key identity. It streams that repository’s deploy key through IAP to the child so both workers can save independently of your laptop. Your personal GitHub and Google credentials stay on your computer. Launch a different repository directly from your computer. Cleanup retains the key while a dependent worker exists.
 
-Release revokes the matching key. After a Spot reclamation or lease expiry, the next GitHub launch from the same computer, account and GCP project removes keys for workers whose VM and disk are gone. Run `dgcloud release VM_NAME` to reconcile an expired worker immediately. GitHub deploy keys have no built-in expiry.
+Release revokes the matching key. After a Spot reclamation or lease expiry, the next GitHub launch from the same computer, account and GCP project removes keys for workers whose VM and disk are gone. Run `vp release VM_NAME` to reconcile an expired worker immediately. GitHub deploy keys have no built-in expiry.
 
-While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `dgcloud save --status`. Use `dgcloud save --plan` to preview without committing or pushing.
+While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `vp save --status`. Use `vp save --plan` to preview without committing or pushing.
 
-From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `dgcloud save cpu --plan`. To take an extra snapshot while you work, run `dgcloud save cpu` from the laptop or `dgcloud save` on the worker.
+From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `vp save cpu --plan`. To take an extra snapshot while you work, run `vp save cpu` from the laptop or `vp save` on the worker.
 
 ```sh
-dgcloud release cpu
-dgcloud cpu --restore --spot --duration 8h
+vp release cpu
+vp cpu --restore --spot --duration 8h
 ```
 
-`--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. To bring the changes back to a clean local checkout, run `dgcloud restore`. Preview the result or select a particular save with its ID.
+`--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. To bring the changes back to a clean local checkout, run `vp restore`. Preview the result or select a particular save with its ID.
 
 ```sh
-dgcloud restore --all
-dgcloud restore --list
-dgcloud restore --plan
-dgcloud restore
+vp restore --all
+vp restore --list
+vp restore --plan
+vp restore
 ```
 
 With a current VIPER pin, every checkpoint invokes the operation behind `viper save`, including when no publication journal exists. Manual saves finish new publications before capturing the source archive and check for remaining unsaved objects before release. Periodic and emergency saves capture source immediately so a slow upload never blocks the rescue archive. Cloud discovery recovers newly completed publications even if their version pointers appear after capture; the next checkpoint includes those pointers. Older VIPER pins retain journal-only recovery until upgraded.
@@ -342,16 +342,16 @@ The worker checks the active branch when the service starts, every five minutes 
 
 | Command | Effect |
 | --- | --- |
-| `dgcloud save --status` | Show the notification setting and latest verified autosave ID |
-| `dgcloud save --watch` | Turn on future periodic save messages in worker terminals |
-| `dgcloud save --hush` | Turn those messages off while saves continue |
-| `dgcloud restore --all` | List recovery history across branches in the active bucket |
+| `vp save --status` | Show the notification setting and latest verified autosave ID |
+| `vp save --watch` | Turn on future periodic save messages in worker terminals |
+| `vp save --hush` | Turn those messages off while saves continue |
+| `vp restore --all` | List recovery history across branches in the active bucket |
 
-The settings return immediately and persist on that worker. From the launch computer, add a target such as `dgcloud save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Local stashes, linked worktrees and unmerged branch or tag tips absent from the original GitHub repository require separate backups. Independent refs already verified at their exact GitHub tips do not block saving.
+The settings return immediately and persist on that worker. From the launch computer, add a target such as `vp save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Local stashes, linked worktrees and unmerged branch or tag tips absent from the original GitHub repository require separate backups. Independent refs already verified at their exact GitHub tips do not block saving.
 
-Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. Restoring the original launch revision preserves the saved index and untracked files. Starting at the verified GitHub commit keeps those files committed. A skipped file leaves the rest of the save intact. Check `dgcloud save --plan` on the worker for counts. A partial save prevents automatic deletion by `dgcloud release`. Lease expiry still deletes the VM.
+Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. Restoring the original launch revision preserves the saved index and untracked files. Starting at the verified GitHub commit keeps those files committed. A skipped file leaves the rest of the save intact. Check `vp save --plan` on the worker for counts. A partial save prevents automatic deletion by `vp release`. Lease expiry still deletes the VM.
 
-CPU, GPU and local restores automatically fetch published VIPER snapshots into the project cache. dgcloud uses the launch commit's VIPER workspace and the selected recovery bucket. Local restores use the project's `.venv/bin/python`. Missing pointers produce a warning. A failed download or verification stops the restore after Git recovery. Previews and history listings skip downloads of VIPER artifacts.
+CPU, GPU and local restores automatically fetch published VIPER snapshots into the project cache. VP uses the launch commit's VIPER workspace and the selected recovery bucket. Local restores use the project's `.venv/bin/python`. Missing pointers produce a warning. A failed download or verification stops the restore after Git recovery. Previews and history listings skip downloads of VIPER artifacts.
 
 If a release stops, the worker can still incur charges. Resolve the reported problem and retry. Use `--discard` only after preserving your work elsewhere. Read the [recovery checklist](docs/recovery.md) for limits, storage permissions and troubleshooting.
 
@@ -362,8 +362,8 @@ Run the following from a clean checkout with Python 3.11 or newer, Git, Bash, uv
 ```sh
 python3 -B -m unittest discover -s tests
 python3 -B tools/check_cli_nomenclature.py --check
-ruff check dgcloud tests tools
-pyrefly check dgcloud tools
+ruff check VP tests tools
+pyrefly check VP tools
 uv build
 python3 -B tools/check_install.py dist/*.whl
 ```
@@ -404,7 +404,7 @@ have separate fingerprints; Lake checks cached targets and incrementally builds
 changed components. A source revision change alone need not rebuild the image.
 A verified exact image still requires offline sync and Lake verification in no-build mode.
 
-Use `dgcloud image build bami --with-tunnel` to prepare or explicitly refresh the
+Use `vp image build bami --with-tunnel` to prepare or explicitly refresh the
 reusable cache. A missing eligible cache is built before launch. A normal
 laptop launch that reuses a compatible but stale project environment cache
 schedules the exact replacement after SSH readiness. One detached build per
@@ -412,8 +412,8 @@ project, account and cache identity runs at a time; the terminal prints its
 local log path. The existing verified cache stays usable while the replacement
 is built and verified. Worker-initiated launches and restored historical runs
 reuse caches without scheduling detached refreshes.
-Inspect `dgcloud image inspect bami --cuda --json` to see the independent native
-CUDA image and environment cache. `dgcloud image verify bami` runs a temporary
+Inspect `vp image inspect bami --cuda --json` to see the independent native
+CUDA image and environment cache. `vp image verify bami` runs a temporary
 GPU verifier, including an offline sync and CUDA smoke test, then removes its
 VM and disks; `--cpu` validates the same secondary-cache path on a CPU.
 `--image ubuntu` or `--image cuda` bypasses automatic cache selection.
@@ -422,7 +422,7 @@ private source bundles and credentials stay on temporary builder/verifier disks.
 
 ### Turnkey project setup
 
-For BAMI, run `dgcloud cpu bami` with read access to the configured GCS
+For BAMI, run `vp cpu bami` with read access to the configured GCS
 workspace. The worker installs the pinned adjacent VIPER checkout and locked
 Python dependencies. It then installs the Lean release from each repository's
 `lean/lean-toolchain` and builds the Lake targets in `[tool.dgcloud]`
@@ -430,7 +430,7 @@ Python dependencies. It then installs the Lean release from each repository's
 
 With `hydrate = false` (the default), the worker starts with its configured inputs and resolves published artifacts on demand. Catalog indexing runs outside readiness; it can fetch evidence for verification. Set `hydrate = true` only to prefetch the full historical cache before connecting.
 Each digest in `.viper/pointers/required.sha256` must have a matching version
-pin and a verified cloud copy. dgcloud sizes the boot disk from the workspace
+pin and a verified cloud copy. VP sizes the boot disk from the workspace
 object inventory, pinned inputs, and concurrent download staging allowance
 before checking placement quotas. The worker checks actual free disk space
 before restoring snapshots or inputs; the launch plan reports the chosen size.

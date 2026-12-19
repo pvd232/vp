@@ -125,7 +125,7 @@ class Settings:
                 return resource
             raise ValueError(
                 f"No tunnel default for {self.label or self.account} in {self.project}. "
-                "Run dgcloud tunnel SECRET_NAME or pass --tunnel SECRET_NAME. "
+                "Run vp tunnel SECRET_NAME or pass --tunnel SECRET_NAME. "
                 "Use the Google Secret Manager name. The OpenAI tunnel ID belongs inside the secret."
             )
         if isinstance(secret, str) and (
@@ -133,7 +133,7 @@ class Settings:
         ):
             raise ValueError(
                 "--tunnel expects a Google Secret Manager name. Store the OpenAI tunnel ID "
-                "and API key inside the secret. Run dgcloud tunnel to see the default."
+                "and API key inside the secret. Run vp tunnel to see the default."
             )
         _validate("tunnel.secret", secret, _RULES["tunnel_secret"])
         _validate("tunnel.project", self.project, _RULES["project"])
@@ -143,7 +143,7 @@ class Settings:
 class ContextError(ValueError):
     """gcloud could not establish whether an account or project is configured."""
 
-    fix = "Run dgcloud init, then retry."
+    fix = "Run vp init, then retry."
 
 
 def _context():
@@ -314,7 +314,7 @@ def resolve(
     identity = accounts.resolve(account_label) if discover else None
     if identity:
         if gcp_project and gcp_project != identity["project"]:
-            raise ContextError("Use dgcloud project switch to select another project.")
+            raise ContextError("Use vp project switch to select another project.")
         if values.get("tunnel_project") != identity["project"]:
             for key in ("tunnel_project", "tunnel_secret", "tunnel_version"):
                 values.pop(key, None)
@@ -328,7 +328,7 @@ def resolve(
             k in local and local[k] != identity[k] for k in ("account", "project")
         ):
             raise ContextError(
-                "Checkout targets a different account or project. Check dgcloud account current."
+                "Checkout targets a different account or project. Check vp account current."
             )
         if worker and values.get("account") == worker:
             # A checkout can carry the launch operator's identity. Nested
