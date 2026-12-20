@@ -238,19 +238,19 @@ def size_workspace_disk(cloud, req, source, *, minimal=False):
         if manifest
         else {}
     )
-    hydrate = config.get("hydrate") is True
+    hydrate = config.get("hydrate") is True and req.kind == "cpu"
     inputs = config.get("inputs", {})
     if not hydrate and not inputs:
         return req
     if source.viper_manifest is None:
-        if config.get("hydrate") or inputs:
+        if hydrate or inputs:
             raise ValueError("Provisioning requires a VIPER cloud workspace")
         return req
     _, prefix, destination = viper_settings(
         tomllib.loads(source.viper_manifest.decode())
     )
     if destination == "local":
-        if config.get("hydrate") or inputs:
+        if hydrate or inputs:
             raise ValueError("Provisioning requires a VIPER cloud workspace")
         return req
     progress.stage("Sizing boot disk from VIPER metadata")
@@ -664,6 +664,12 @@ def install(
         return progress.run_setup(
             [*ssh, "--command=" + command, *flags],
             stdin=stream,
-            timeout=3600 if options.get("hydrate") and not minimal else 1200,
+            timeout=(
+                3600
+                if options.get("hydrate") is True
+                and vm["name"].startswith("vp-cpu-")
+                and not minimal
+                else 1200
+            ),
             verbose=verbose,
         )

@@ -336,7 +336,7 @@ vp restore
 
 With a current VIPER pin, every checkpoint invokes the operation behind `viper save`, including when no publication journal exists. Manual saves finish new publications before capturing the source archive and check for remaining unsaved objects before release. Periodic and emergency saves capture source immediately so a slow upload never blocks the rescue archive. Cloud discovery recovers newly completed publications even if their version pointers appear after capture; the next checkpoint includes those pointers. Older VIPER pins retain journal-only recovery until upgraded.
 
-Normal provisioning resolves published artifacts and ontology records on demand. With `hydrate = true`, it explicitly restores the complete historical cache before readiness. With lazy provisioning, verified catalog indexing runs in the background; inspect `.viper/catalog-sync.log` for progress. Configured inputs share verified cached bytes when available, and identical input pins share one download; mutable input files remain separate from the immutable cache. `--scp` keeps its explicit opt-out.
+Normal provisioning resolves published artifacts and ontology records on demand. CPU workers with `hydrate = true` explicitly restore the complete historical cache before readiness. GPU workers always resolve artifacts on demand, regardless of that setting, and never start bulk snapshot restoration or automatic catalog indexing. Lazy CPU workers index the verified catalog in the background; inspect `.viper/catalog-sync.log` for progress. Configured inputs share verified cached bytes when available, and identical input pins share one download; mutable input files remain separate from the immutable cache. `--scp` keeps its explicit opt-out.
 
 The worker checks the active branch when the service starts, every five minutes and one minute before expiry. It skips unchanged snapshots while the verified archive remains available. Periodic saves are silent by default.
 
@@ -428,7 +428,7 @@ Python dependencies. It then installs the Lean release from each repository's
 `lean/lean-toolchain` and builds the Lake targets in `[tool.vp]`
 (`lean-targets` and `viper-lean-targets`). The two release pins must agree.
 
-With `hydrate = false` (the default), the worker starts with its configured inputs and resolves published artifacts on demand. Catalog indexing runs outside readiness; it can fetch evidence for verification. Set `hydrate = true` only to prefetch the full historical cache before connecting.
+With `hydrate = false` (the default), the worker starts with its configured inputs and resolves published artifacts on demand. Lazy CPU catalog indexing runs outside readiness; it can fetch evidence for verification. Set `hydrate = true` only to prefetch the full historical cache on CPU workers before connecting. GPU workers always use on-demand recovery and skip automatic catalog indexing.
 Each digest in `.viper/pointers/required.sha256` must have a matching version
 pin and a verified cloud copy. VP sizes the boot disk from the workspace
 object inventory, pinned inputs, and concurrent download staging allowance

@@ -9,7 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from vp import config, environment, progress, provision, transfer
+from vp import config, environment, progress, provision, transfer, worker
+from vp.capacity_advisor import Request
 
 
 class DeploymentModes(unittest.TestCase):
@@ -64,6 +65,68 @@ class DeploymentModes(unittest.TestCase):
                 provision.provision("test", "demo-bucket")
                 fetch.assert_not_called()
                 schedule.assert_called_once_with(root, python)
+
+    def test_gpu_never_hydrates_or_indexes_even_when_checkout_requests_it(self):
+        command = ["python", "recover", "demo-bucket", "viper", "owner", "models"]
+        for role in ("gpu", "cpu"):
+            with (
+                self.subTest(role=role),
+                tempfile.TemporaryDirectory() as tmp,
+                chdir(tmp),
+                patch.dict(os.environ, VP_SCP="0"),
+                patch.dict("sys.modules", environment=environment),
+                patch.object(environment.socket, "gethostname", return_value=f"vp-{role}-1-2"),
+                patch.object(environment, "_manifest", return_value={
+                    "tool": {"vp": {"hydrate": True, "inputs": {"file": "hash"}}}
+                }),
+                patch.object(environment, "artifact_command", return_value=command),
+                patch.object(environment, "fetch_artifacts") as fetch,
+                patch.object(environment, "schedule_catalog") as schedule,
+                patch.object(provision, "install_lean"),
+                patch.object(provision, "shell_settings"),
+                patch.object(provision.subprocess, "run") as run,
+            ):
+                provision.provision("test", "demo-bucket")
+                if role == "gpu":
+                    fetch.assert_not_called()
+                else:
+                    fetch.assert_called_once()
+                schedule.assert_not_called()
+                run.assert_called_once_with(
+                    [command[0], "-IBu", provision.__file__, "--inputs", *command[-4:]],
+                    check=True,
+                )
+
+    def test_gpu_bulk_restore_guards_run_before_network_or_catalog(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(environment.socket, "gethostname", return_value="vp-gpu-1-2.zone"),
+            patch.object(environment.subprocess, "run") as run,
+            patch.object(environment.subprocess, "Popen") as popen,
+        ):
+            environment.fetch_artifacts(Path(tmp), ["python", "recover"])
+            environment.schedule_catalog(Path(tmp), "python")
+            environment.import_copies("demo-bucket", "viper", "owner", "models")
+            run.assert_not_called()
+            popen.assert_not_called()
+            self.assertFalse((Path(tmp) / ".viper").exists())
+
+    def test_gpu_disk_budget_never_uses_parallel_hydration(self):
+        source = NS(
+            manifests={"pyproject.toml": b'[tool.vp]\nhydrate=true\n[tool.vp.inputs]\na="abc"'},
+            viper_manifest=b'[storage]\ndestination="viper://owner/models"\n[viper_cloud]\nprovider="gcs"\nbucket="demo-bucket"\nprefix="viper"',
+            bucket="demo-bucket",
+        )
+        cloud = Mock()
+        for role in ("gpu", "cpu"):
+            with (
+                self.subTest(role=role),
+                patch.object(worker, "workspace_disk_gib", return_value=100) as budget,
+            ):
+                req = Request(role, "STANDARD", 3600)
+                result = worker.size_workspace_disk(cloud, req, source)
+                self.assertEqual(result.disk_gib, 100)
+                self.assertEqual(budget.call_args.kwargs["hydrate"], role == "cpu")
 
     def test_inputs_share_cloud_download_or_verified_cache(self):
         data = b"immutable data"

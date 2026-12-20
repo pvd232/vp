@@ -183,7 +183,8 @@ def provision(revision, bucket):
         print("VIPER · skipping automatic data downloads for --scp", flush=True)
         shell_settings(root, config)
         return
-    hydrate = config.get("hydrate", False)
+    gpu = environment.gpu_worker()
+    hydrate = config.get("hydrate") is True and not gpu
     restore = (here.parent / "recovery.tar.gz").is_file()
     command = None
     if hydrate or restore or config.get("inputs"):
@@ -203,7 +204,7 @@ def provision(revision, bucket):
             [command[0], "-IBu", __file__, "--inputs", *command[-4:]], check=True
         )
     shell_settings(root, config)
-    if command and not hydrate:
+    if command and not hydrate and not gpu:
         environment.schedule_catalog(root, command[0])
 
 

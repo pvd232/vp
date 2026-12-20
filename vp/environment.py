@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tomllib
@@ -12,6 +13,13 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 from urllib.parse import urlencode
+
+
+def gpu_worker():
+    """Identify the worker role from the hostname verified by the launcher."""
+    return re.fullmatch(
+        r"vp-gpu-[0-9]+-[0-9]+", socket.gethostname().split(".", 1)[0]
+    ) is not None
 
 
 def _manifest(repo, revision, name):
@@ -314,6 +322,9 @@ def fetch_artifacts(repo, command):
     """Run VIPER after Git replay and keep local JSON output clean."""
     if not command:
         return
+    if gpu_worker():
+        print("VIPER · GPU artifacts recover on demand", flush=True)
+        return
     result = subprocess.run(command, cwd=repo, stdout=sys.stderr, check=False)
     if result.returncode:
         raise RuntimeError("Git restored, but VIPER artifact recovery failed")
@@ -331,6 +342,8 @@ def fetch_artifacts(repo, command):
 
 def schedule_catalog(repo, python):
     """Start verified indexing outside the worker readiness path."""
+    if gpu_worker():
+        return
     directory = repo / ".viper"
     directory.mkdir(parents=True, exist_ok=True)
     log = directory / "catalog-sync.log"
@@ -476,6 +489,10 @@ def restore_ontology(root, target, copies):
 
 def import_copies(bucket, prefix, owner, workspace, *, ontology_only=False):
     """Import verified copies through the project's installed VIPER."""
+    if gpu_worker() and not ontology_only:
+        print("VIPER · GPU artifacts recover on demand", flush=True)
+        return
+
     from viper.cloud import (
         GcsRepository,
         PublicationTarget,
