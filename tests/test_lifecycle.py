@@ -10,10 +10,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from dgcloud import cli, config, leases, pricing, ssh_config
-from dgcloud import lifecycle as lc
-from dgcloud.cloud import ApiError
-from dgcloud.ownership import owner_id
+from vp import cli, config, leases, pricing, ssh_config
+from vp import lifecycle as lc
+from vp.cloud import ApiError
+from vp.ownership import owner_id
 
 
 def at(seconds):
@@ -29,17 +29,17 @@ class LifecycleTests(unittest.TestCase):
         self.cloud = Mock(project="example-project", account="alice@example.invalid")
         owner = owner_id(self.cloud)
         self.vm = {
-            "name": "allocate-cpu-1-2",
+            "name": "vp-cpu-1-2",
             "zone": "us-west4-b",
             "id": "11",
             "creationTimestamp": at(100),
             "lastStartTimestamp": at(108),
             "labels": {
-                "workload": "allocate-cpu",
-                "allocate-lease": "a" * 32,
-                "allocate-owner": owner,
+                "workload": "vp-cpu",
+                "vp-lease": "a" * 32,
+                "vp-owner": owner,
             },
-            "metadata": {"items": [{"key": "allocate-owner", "value": owner}]},
+            "metadata": {"items": [{"key": "vp-owner", "value": owner}]},
             "status": "RUNNING",
             "machineType": "machineTypes/e2-standard-2",
             "scheduling": {
@@ -80,8 +80,8 @@ class LifecycleTests(unittest.TestCase):
             dict(
                 owned,
                 labels={
-                    "workload": "allocate-cpu",
-                    "allocate-owner": owner_id(self.cloud),
+                    "workload": "vp-cpu",
+                    "vp-owner": owner_id(self.cloud),
                 },
             ),
             dict(owned, labels=dict(owned["labels"], workload="other")),
@@ -109,7 +109,7 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(query.path, "/aggregated/instances")
         args = parse_qs(query.query)
         self.assertEqual(
-            args["filter"], [f'labels.allocate-owner = "{owner_id(self.cloud)}"']
+            args["filter"], [f'labels.vp-owner = "{owner_id(self.cloud)}"']
         )
         self.assertEqual(args["pageToken"], ["page+2"])
         self.assertIn("metadata/items(key,value)", args["fields"][0])
@@ -210,9 +210,9 @@ class LifecycleTests(unittest.TestCase):
         self.cloud.call.assert_not_called()
 
     def test_reports_expand_targets_once_and_include_bare_cpus(self):
-        gpu = "allocate-gpu-1-2"
-        other = "allocate-gpu-2-2"
-        bare = "allocate-cpu-3-4"
+        gpu = "vp-gpu-1-2"
+        other = "vp-gpu-2-2"
+        bare = "vp-cpu-3-4"
         self.rows.return_value = [
             self.vm,
             *(dict(self.vm, name=n) for n in (bare, gpu, other)),
@@ -241,13 +241,13 @@ class LifecycleTests(unittest.TestCase):
         self.vm["resourceStatus"] = {"scheduling": {"terminationTimestamp": at(3702)}}
         queued = dict(
             self.vm,
-            name="allocate-gpu-1-2",
+            name="vp-gpu-1-2",
             status="PENDING",
             scheduling={"provisioningModel": "FLEX_START"},
         )
         paused = dict(
             self.vm,
-            name="allocate-gpu-2-2",
+            name="vp-gpu-2-2",
             status="TERMINATED",
             lastStopTimestamp=at(708),
             scheduling=dict(self.vm["scheduling"], provisioningModel="STANDARD"),
@@ -261,10 +261,10 @@ class LifecycleTests(unittest.TestCase):
             self.output.getvalue().splitlines(),
             [
                 "cpu  Spot · up to 01:00:00",
-                "allocate-gpu-1-2  Flex-start · queued",
-                "allocate-gpu-2-2  Standard · paused, 00:49:54 left",
+                "vp-gpu-1-2  Flex-start · queued",
+                "vp-gpu-2-2  Standard · paused, 00:49:54 left",
                 "cpu  Spot · up to 01:00:00",
-                "allocate-gpu-1-2  Flex-start · queued",
+                "vp-gpu-1-2  Flex-start · queued",
             ],
         )
         self.cloud.call.assert_not_called()
@@ -355,7 +355,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_ambiguous_or_changed_identity_cannot_release(self):
         with patch.object(leases, "release") as release:
-            self.rows.return_value = [self.vm, dict(self.vm, name="allocate-cpu-2-2")]
+            self.rows.return_value = [self.vm, dict(self.vm, name="vp-cpu-2-2")]
             with self.assertRaisesRegex(RuntimeError, "Multiple"):
                 lc.manage(self.cloud, "release", "cpu")
             self.rows.return_value = [dict(self.vm, id="33")]
@@ -365,15 +365,15 @@ class LifecycleTests(unittest.TestCase):
             self.alias.assert_not_called()
 
     def test_notification_flags_persist_without_saving(self):
-        from dgcloud import preempt
+        from vp import preempt
 
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(Path, "home", return_value=Path(tmp)),
-            patch.object(lc, "local_name", return_value="dgcloud-cpu-1-2"),
+            patch.object(lc, "local_name", return_value="vp-cpu-1-2"),
             patch.object(preempt, "save_here") as save,
         ):
-            root = Path(tmp) / "tools/dgcloud"
+            root = Path(tmp) / "tools/vp"
             root.mkdir(parents=True)
             (root / "launch-project").write_text("demo")
             (root / "launch-bucket").write_text("demo-bucket")
@@ -391,12 +391,12 @@ class LifecycleTests(unittest.TestCase):
 
     def test_save_scope_and_deduplication(self):
         name = self.vm["name"]
-        gpu = dict(self.vm, name="allocate-gpu-1-2")
+        gpu = dict(self.vm, name="vp-gpu-1-2")
         self.rows.return_value = [self.vm, gpu]
         with (
             patch.object(lc, "local_name", return_value=name) as here,
             patch.object(lc, "Cloud", return_value=self.cloud),
-            patch("dgcloud.preempt.save_here", return_value="preview") as local,
+            patch("vp.preempt.save_here", return_value="preview") as local,
             patch.object(lc, "save_one", return_value="saved") as save,
         ):
             lc.save([], dry_run=True)
@@ -493,14 +493,14 @@ class LifecycleTests(unittest.TestCase):
 
     def test_dependent_gpu_prevents_cpu_release(self):
         parent = self.vm["name"]
-        from dgcloud.capacity_advisor import Request
+        from vp.capacity_advisor import Request
 
         with patch.object(
             leases.socket, "gethostname", return_value=parent + ".internal"
         ):
             child = leases.insert_body(
                 Request("gpu", "SPOT", 3600),
-                "allocate-gpu-1-3",
+                "vp-gpu-1-3",
                 "lease2",
                 "zone",
                 "subnet",
@@ -514,7 +514,7 @@ class LifecycleTests(unittest.TestCase):
                 patch.object(lc, "save_before_release") as save,
             ):
                 for target in ("cpu", parent):
-                    with self.assertRaisesRegex(RuntimeError, "allocate-gpu-1-3"):
+                    with self.assertRaisesRegex(RuntimeError, "vp-gpu-1-3"):
                         lc.manage(
                             self.cloud, "release", target, no_save=target == parent
                         )
@@ -524,8 +524,8 @@ class LifecycleTests(unittest.TestCase):
     def test_child_started_during_save_cancels_release(self):
         name = self.vm["name"]
         child = {
-            "name": "allocate-gpu-1-3",
-            "labels": {"allocate-parent": name},
+            "name": "vp-gpu-1-3",
+            "labels": {"vp-parent": name},
         }
 
         def save(*args):
@@ -534,7 +534,7 @@ class LifecycleTests(unittest.TestCase):
         with (
             patch.object(lc, "save_before_release", side_effect=save) as snapshot,
             patch.object(leases, "release") as delete,
-            self.assertRaisesRegex(RuntimeError, "allocate-gpu-1-3"),
+            self.assertRaisesRegex(RuntimeError, "vp-gpu-1-3"),
         ):
             lc.manage(self.cloud, "release", name)
         snapshot.assert_called_once()
@@ -573,7 +573,7 @@ class LifecycleTests(unittest.TestCase):
 class AliasTests(unittest.TestCase):
     def setUp(self):
         self.scope = {"project": "example-project", "account": "user@example.invalid"}
-        self.name = "allocate-cpu-123-456"
+        self.name = "vp-cpu-123-456"
         self.enterContext(
             patch.object(ssh_config.shutil, "which", return_value="/bin/gcloud")
         )
@@ -586,7 +586,7 @@ class AliasTests(unittest.TestCase):
 
     def test_forwarding_survives_alias_refresh_for_both_kinds(self):
         for kind in ("cpu", "gpu"):
-            vm = f"allocate-{kind}-123-456"
+            vm = f"vp-{kind}-123-456"
             options = dict(short=kind, zone="us-west4-b", **self.scope)
             default = ssh_config.alias(vm, "42", **options)
             enabled = ssh_config.alias(vm, "42", **options, forward_agent=True)
@@ -615,7 +615,7 @@ class AliasTests(unittest.TestCase):
         )
         self.assertEqual(
             ssh_config.update(
-                updated, "", "cpu", released="allocate-cpu-9-9", **self.scope
+                updated, "", "cpu", released="vp-cpu-9-9", **self.scope
             ),
             updated,
         )

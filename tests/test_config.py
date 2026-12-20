@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import cloud, config
+from vp import cloud, config
 
 
 class ConfigTests(unittest.TestCase):
@@ -18,11 +18,11 @@ class ConfigTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.enterContext(patch.object(Path, "home", return_value=self.root))
-        self.user = self.root / ".config/dgcloud/config.toml"
+        self.user = self.root / ".config/vp/config.toml"
         self.user.parent.mkdir(parents=True)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.local = self.repo / "dgcloud.toml"
+        self.local = self.repo / "vp.toml"
         self.command = self.enterContext(patch("subprocess.check_output"))
         self.command.return_value = json.dumps(
             {"core": {"project": "active-project", "account": "active@example.org"}}
@@ -51,7 +51,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings.account, "active@example.org")
         self.assertEqual(
             settings.service_account,
-            "allocate-worker@active-project.iam.gserviceaccount.com",
+            "vp-worker@active-project.iam.gserviceaccount.com",
         )
         self.assertEqual(settings.workflow_region, "us-east4")
         self.assertEqual(settings.regions, ())
@@ -96,7 +96,7 @@ duration = "3h"
         s = config.resolve(repository=self.repo, gcp_project="cli-project")
         self.assertEqual(s.project, "cli-project")
         self.assertEqual(
-            s.service_account, "allocate-worker@cli-project.iam.gserviceaccount.com"
+            s.service_account, "vp-worker@cli-project.iam.gserviceaccount.com"
         )
         self.assertEqual(s.account, "operator@example.org")
         self.assertEqual(s.github_account, "test-team")
@@ -281,7 +281,7 @@ account = "test-team"
         )
         second = config.Settings(
             project="second-project",
-            account="allocate-worker@second-project.iam.gserviceaccount.com",
+            account="vp-worker@second-project.iam.gserviceaccount.com",
         )
         self.command.side_effect = ["token-one", "token-two"]
         with patch.object(config, "resolve", return_value=first):
@@ -290,7 +290,7 @@ account = "test-team"
         self.assertIs(a.settings, first)
         self.assertEqual(
             a.workflow,
-            "projects/first-project/locations/us-west1/workflows/allocate-nat-cleanup",
+            "projects/first-project/locations/us-west1/workflows/vp-nat-cleanup",
         )
         for client, invocation in zip((a, b), self.command.call_args_list, strict=True):
             self.assertGreater(invocation.kwargs["timeout"], 0)

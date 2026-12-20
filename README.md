@@ -33,7 +33,7 @@ CPU and GPU leases default to four hours. Override with `--duration` or in your 
 vp gpu --spot --duration 4h
 ```
 
-Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through VP. After an external gcloud switch or an upgrade from Allocate, refresh an existing worker with `vp ssh cpu` or `vp ssh gpu`. To connect from another computer, run `vp ssh cpu` or `vp ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `vp status`. The launch receipt labels this identifier **VM name**.
+Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through VP. After an external gcloud switch, refresh an existing worker with `vp ssh cpu` or `vp ssh gpu`. To connect from another computer, run `vp ssh cpu` or `vp ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `vp status`. The launch receipt labels this identifier **VM name**.
 
 ### Transfer files
 
@@ -60,7 +60,7 @@ Transfers use rsync over SSH, show progress, and leave unrelated destination fil
 
 ### Automatic worker tunnels
 
-In `~/.config/dgcloud/config.toml`, map each profile, project and machine type to its own Secret Manager secret name. Set the account email to bind the profile to its principal.
+In `~/.config/vp/config.toml`, map each profile, project and machine type to its own Secret Manager secret name. Set the account email to bind the profile to its principal.
 
 ```toml
 [work.example-project]
@@ -75,7 +75,7 @@ Configure only existing secrets. The worker receives the selected project’s na
 
 ### Git access over SSH
 
-Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and GPU workers, add the following to `~/.config/dgcloud/config.toml`. Only the launching user's configuration can enable forwarding.
+Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and GPU workers, add the following to `~/.config/vp/config.toml`. Only the launching user's configuration can enable forwarding.
 
 ```toml
 [ssh]
@@ -97,7 +97,7 @@ GPU prices include the G2 cores, memory and one L4. Flex-start estimates use the
 Only CPU placement moves regions above 100 ms to a fallback group after all other regions. Unknown latency carries no penalty. Each group follows the same price ranking.
 
 Setup reuses a private, launch-scoped IAP SSH connection and closes it before
-publishing the shortcut. The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/dgcloud/ssh-rtt-v1` to reset after a network change.
+publishing the shortcut. The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/vp/ssh-rtt-v1` to reset after a network change.
 
 A tilde on an SSH time marks a prediction. VP fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 
@@ -181,7 +181,7 @@ Before you save a vp account, `vp account list` reads named gcloud configuration
 
 Run `vp init` once per unprepared project. Switching changes which workers you see. Switch back to manage earlier leases. Check `vp status` before removing an account. Removal leaves Google authorization in place. A failed switch preserves the previous selection.
 
-The CLI keeps sign-ins under `~/.config/dgcloud/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `vp tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
+The CLI keeps sign-ins under `~/.config/vp/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `vp tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
 
 For automation, `vp init --batch --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `vp doctor gcp --json` for detailed provider diagnostics.
 
@@ -189,8 +189,8 @@ Administrator setup assigns two project roles to the configured worker service a
 
 | Project role | Access |
 | --- | --- |
-| `allocateWorkerInventory` | `compute.instances.list` exposes VM details and metadata across the project. VP filters results by launch owner. |
-| `allocateWorkerPlanning` | `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.machineTypes.get`, `compute.routers.list`, `compute.subnetworks.get` and `compute.advice.capacity` support CPU and GPU previews and Spot comparisons. |
+| `vpWorkerInventory` | `compute.instances.list` exposes VM details and metadata across the project. VP filters results by launch owner. |
+| `vpWorkerPlanning` | `compute.projects.get`, `compute.regions.get`, `compute.regions.list`, `compute.machineTypes.get`, `compute.routers.list`, `compute.subnetworks.get` and `compute.advice.capacity` support CPU and GPU previews and Spot comparisons. |
 
 For existing projects, rerun `vp init` once to add missing roles and bindings. Setup rejects a same-name role with different permissions. Run `vp doctor gcp` on the worker to check inventory and planning access. Launching a VM from a worker requires separate provisioning privileges.
 
@@ -198,7 +198,7 @@ The normal launch path uses the default network and its regional subnets, privat
 
 ## Optional configuration
 
-Use `~/.config/dgcloud/config.toml` for personal defaults. The following sample selects a region and the default network policy.
+Use `~/.config/vp/config.toml` for personal defaults. The following sample selects a region and the default network policy.
 
 ```toml
 [gcp]
@@ -208,7 +208,7 @@ regions = ["us-east4"]
 nat = "ephemeral"
 ```
 
-In a repository, an optional `dgcloud.toml` can choose worker settings.
+In a repository, an optional `vp.toml` can choose worker settings.
 
 ```toml
 [cpu]
@@ -255,7 +255,7 @@ vp tunnel --clear --account work
 
 `--plan` checks version metadata with `secretmanager.versions.get`. It leaves IAM unchanged and cannot verify the credentials inside the secret. `--tunnel SECRET_NAME` overrides the default for one command and uses the latest version in the selected VM project.
 
-`vp tunnel --clear` removes only the local selection. Existing defaults in `~/.config/dgcloud/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. VP never changes permissions in that other project.
+`vp tunnel --clear` removes only the local selection. Existing defaults in `~/.config/vp/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. VP never changes permissions in that other project.
 
 ```toml
 [tunnel]
@@ -272,7 +272,7 @@ CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commande
 
 Builders and fresh verification VMs download the [public image recipe](https://github.com/pvd232/vp/tree/image-recipes) and check its full SHA-256 before writing any scripts. The Mac sends the project manifests and a small verifier over IAP. The default CLI includes the same recipe for offline planning. Identical script contents preserve existing image IDs.
 
-To use another trusted release without reinstalling the CLI, set `DGCLOUD_IMAGE_RECIPE` to the published 64-character SHA-256 for both planning and building. An override downloads the recipe on the Mac for image selection too. Unset it to return to the bundled pin. A failed download or digest mismatch stops the build.
+To use another trusted release without reinstalling the CLI, set `VP_IMAGE_RECIPE` to the published 64-character SHA-256 for both planning and building. An override downloads the recipe on the Mac for image selection too. Unset it to return to the bundled pin. A failed download or digest mismatch stops the build.
 
 To publish a recipe, run the following from the repository root with a separate checkout of the `image-recipes` branch. Review the eight public inputs before publishing. Keep earlier archives available for pinned clients.
 
@@ -280,7 +280,7 @@ To publish a recipe, run the following from the repository root with a separate 
 python3 - /path/to/image-recipes <<'PYTHON'
 import hashlib, sys
 from pathlib import Path
-from VP import project as p
+from vp import project as p
 
 data = p.payload({n: (p.SCRIPTS / n).read_bytes() for n in p.RECIPE + p.TUNNEL_RECIPE})
 target = Path(sys.argv[1]) / (hashlib.sha256(data).hexdigest() + ".tar")
@@ -290,7 +290,7 @@ print(target)
 PYTHON
 ```
 
-Commit and push only that archive on `image-recipes`. Verify the published digest before updating `DEFAULT` in `dgcloud/image_recipe.py` for a new CLI release.
+Commit and push only that archive on `image-recipes`. Verify the published digest before updating `DEFAULT` in `vp/image_recipe.py` for a new CLI release.
 
 
 ## Pick up where you left off
@@ -379,7 +379,7 @@ The [release checker](docs/release-checker.md) compares attempted deletions with
 ### Editable VIPER dependency
 
 For a uv project using `viper-provenance = { path = "../viper", editable = true }`,
-set `viper-revision` under `[tool.dgcloud]` in `pyproject.toml` to a full 40-character
+set `viper-revision` under `[tool.vp]` in `pyproject.toml` to a full 40-character
 Git commit. The launch host fetches that commit from the same GitHub owner's
 `viper` repository. CPU and GPU workers install it at `~/projects/viper` before
 locked sync. Each launch authenticates the selected source and the exact VIPER
@@ -425,7 +425,7 @@ private source bundles and credentials stay on temporary builder/verifier disks.
 For BAMI, run `vp cpu bami` with read access to the configured GCS
 workspace. The worker installs the pinned adjacent VIPER checkout and locked
 Python dependencies. It then installs the Lean release from each repository's
-`lean/lean-toolchain` and builds the Lake targets in `[tool.dgcloud]`
+`lean/lean-toolchain` and builds the Lake targets in `[tool.vp]`
 (`lean-targets` and `viper-lean-targets`). The two release pins must agree.
 
 With `hydrate = false` (the default), the worker starts with its configured inputs and resolves published artifacts on demand. Catalog indexing runs outside readiness; it can fetch evidence for verification. Set `hydrate = true` only to prefetch the full historical cache before connecting.
@@ -434,7 +434,7 @@ pin and a verified cloud copy. VP sizes the boot disk from the workspace
 object inventory, pinned inputs, and concurrent download staging allowance
 before checking placement quotas. The worker checks actual free disk space
 before restoring snapshots or inputs; the launch plan reports the chosen size.
-The `[tool.dgcloud.inputs]` table maps filenames to SHA-256 digests under
+The `[tool.vp.inputs]` table maps filenames to SHA-256 digests under
 the workspace's `inputs/` or `blobs/` prefix. A conflicting local file stops
 setup. New shells export `BAMI_PORTABLE_INPUTS` and `ORIGINAL`.
 

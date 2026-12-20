@@ -9,8 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from dgcloud import ownership, project, recovery, restore, worker
-from dgcloud.cloud import Cloud
+from vp import ownership, project, recovery, restore, worker
+from vp.cloud import Cloud
 from tests.test_worker import WorkerCase, git
 
 
@@ -58,7 +58,7 @@ class Discovery(WorkerCase):
                 owner or self.owner,
                 repo or self.scope,
                 base or self.revision,
-                "allocate-cpu-1-1",
+                "vp-cpu-1-1",
                 self.archive,
             )
         return {
@@ -92,7 +92,7 @@ class Discovery(WorkerCase):
             redirect_stdout(io.StringIO()) as out,
         ):
             restore.run(self.cloud, None, SimpleNamespace(all=True, json=False))
-        self.assertIn("gs://original-bucket/allocate/recovery/", out.getvalue())
+        self.assertIn("gs://original-bucket/vp/recovery/", out.getvalue())
         for item in (self.pages[0][0], self.pages[1][0]):
             self.assertIn(restore.recovery_id(item["name"]), out.getvalue())
         self.assertNotIn(restore.recovery_id(self.pages[1][1]["name"]), out.getvalue())

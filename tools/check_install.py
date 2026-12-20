@@ -16,7 +16,7 @@ PROBE = """
 import argparse, json, sys
 from pathlib import Path
 sys.path[:0] = sys.argv[1:]
-from dgcloud import cli, worker
+from vp import cli, worker
 
 def topics(parser, path=()):
     yield path, parser.prog
@@ -31,22 +31,22 @@ print(json.dumps([cli.__file__, list(topics(parser))]))
 """
 
 REQUIRED = {
-    "dgcloud/autosave.py",
-    "dgcloud/cli.py",
-    "dgcloud/preempt.py",
-    "dgcloud/compute-skus.csv",
-    "dgcloud/nat.yaml",
-    "dgcloud/scripts/build_image.sh",
-    "dgcloud/scripts/build_tools.sh",
-    "dgcloud/scripts/check_image.sh",
-    "dgcloud/scripts/claim_image.sh",
-    "dgcloud/scripts/install_uv.sh",
-    "dgcloud/scripts/sync_environment.sh",
-    "dgcloud/scripts/worker.sh",
-    "dgcloud/tunnel.py",
-    "dgcloud/scripts/tunnel_tools.py",
-    "dgcloud/scripts/check_tunnel.sh",
-    "dgcloud/scripts/desktop-commander.package-lock.json",
+    "vp/autosave.py",
+    "vp/cli.py",
+    "vp/preempt.py",
+    "vp/compute-skus.csv",
+    "vp/nat.yaml",
+    "vp/scripts/build_image.sh",
+    "vp/scripts/build_tools.sh",
+    "vp/scripts/check_image.sh",
+    "vp/scripts/claim_image.sh",
+    "vp/scripts/install_uv.sh",
+    "vp/scripts/sync_environment.sh",
+    "vp/scripts/worker.sh",
+    "vp/tunnel.py",
+    "vp/scripts/tunnel_tools.py",
+    "vp/scripts/check_tunnel.sh",
+    "vp/scripts/desktop-commander.package-lock.json",
 }
 
 
@@ -61,7 +61,7 @@ def check_payload(wheel, archive, destination=None):
         names = [
             item.filename
             for item in dist.infolist()
-            if item.filename.startswith("dgcloud/") and not item.is_dir()
+            if item.filename.startswith("vp/") and not item.is_dir()
         ]
         missing = REQUIRED.difference(names)
         require(not missing, f"Wheel lacks required resources {sorted(missing)}")
@@ -191,7 +191,7 @@ def verify(wheel, root):
     worker = root / "worker"
     archive = work / "worker.tar"
     check_payload(wheel, archive, worker)
-    script = worker / "dgcloud/cli.py"
+    script = worker / "vp/cli.py"
     nested = (sys.executable, "-ISB")
     require(
         run(*nested, script, "--version").stdout.strip() == version,
@@ -215,7 +215,7 @@ if __name__ == "__main__":
     if not wheel.is_file() or wheel.suffix != ".whl":
         parser.error("Supply one built wheel (.whl).")
     try:
-        with tempfile.TemporaryDirectory(prefix="dgcloud-install-") as temp:
+        with tempfile.TemporaryDirectory(prefix="vp-install-") as temp:
             verify(wheel, Path(temp).resolve())
     except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Install check failed. {error}")

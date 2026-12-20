@@ -13,9 +13,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from dgcloud import __version__, cloud, config, network, onboarding, preempt, worker
+from vp import __version__, cloud, config, network, onboarding, preempt, worker
 
-CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
 
 
 class Acceptance(unittest.TestCase):
@@ -47,7 +47,7 @@ class Acceptance(unittest.TestCase):
         """The worker payload delivers the same self-contained CLI as the workstation."""
         with tarfile.open(worker.package(self.root)) as archive:
             archive.extractall(self.root / "worker", filter="data")
-        executable = self.root / "worker/dgcloud/cli.py"
+        executable = self.root / "worker/vp/cli.py"
 
         def invoke(*args):
             return subprocess.check_output(
@@ -82,21 +82,21 @@ class Acceptance(unittest.TestCase):
             self.assertRegex(page, rf"(?m)^  {name}\s")
 
     def test_exclude_unrelated_modules(self):
-        """A nested launch must only ship the declared dgcloud runtime."""
+        """A nested launch must only ship the declared vp runtime."""
         installed = self.root / "site-packages"
         with tarfile.open(worker.package(self.root)) as archive:
             archive.extractall(installed, filter="data")
         private = installed / "unrelated.py"
         private.write_text("unrelated")
-        (installed / "dgcloud/other.py").write_text("unrelated")
+        (installed / "vp/other.py").write_text("unrelated")
         with patch.object(worker, "ROOT", installed):
             with tarfile.open(worker.package(self.root)) as archive:
                 self.assertEqual(archive.getnames(), worker.tools())
                 self.assertNotIn("unrelated.py", archive.getnames())
-                self.assertNotIn("dgcloud/other.py", archive.getnames())
+                self.assertNotIn("vp/other.py", archive.getnames())
                 self.assertNotIn("README.md", archive.getnames())
             # A declared path cannot redirect the archive to another package.
-            resource = installed / "dgcloud/cloud.py"
+            resource = installed / "vp/cloud.py"
             resource.unlink()
             resource.symlink_to(private)
             with self.assertRaisesRegex(ValueError, "unsafe worker resource"):
@@ -146,12 +146,12 @@ class Acceptance(unittest.TestCase):
 
     def test_resolution(self):
         """Carry precedence through authentication and project-scoped requests."""
-        user = self.root / ".config/dgcloud/config.toml"
+        user = self.root / ".config/vp/config.toml"
         user.parent.mkdir(parents=True)
         user.write_text(
             '[gcp]\nproject = "user-project"\naccount = "operator@example.org"\n'
         )
-        (self.repo / "dgcloud.toml").write_text('[gcp]\nproject = "repo-project"\n')
+        (self.repo / "vp.toml").write_text('[gcp]\nproject = "repo-project"\n')
         with patch.object(
             subprocess, "check_output", return_value="test-token"
         ) as command:
@@ -171,7 +171,7 @@ class Acceptance(unittest.TestCase):
         self.assertTrue(client.compute.endswith("/projects/cli-project"))
         self.assertEqual(
             client.service_account,
-            "allocate-worker@cli-project.iam.gserviceaccount.com",
+            "vp-worker@cli-project.iam.gserviceaccount.com",
         )
 
     def test_reject_ambiguous(self):
@@ -202,7 +202,7 @@ class Acceptance(unittest.TestCase):
     def test_onboarding(self):
         """Plan, initialize and recheck a project without mutating cloud resources."""
         cli = runpy.run_path(str(CLI))
-        target = self.root / ".config/dgcloud/config.toml"
+        target = self.root / ".config/vp/config.toml"
 
         def invoke(*words, expected=0):
             """Pass the actual options through the public parser and dispatch."""

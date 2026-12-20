@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from dgcloud import cli, locations, pricing
+from vp import cli, locations, pricing
 
 TABLE = """US\t+404251-0740023\tAmerica/New_York\tEastern
 AU\t-3352+15113\tAustralia/Sydney

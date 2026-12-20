@@ -6,9 +6,9 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
-from dgcloud import buckets, project
-from dgcloud.cloud import ApiError
-from dgcloud.cli import parse_cli
+from vp import buckets, project
+from vp.cloud import ApiError
+from vp.cli import parse_cli
 from tests.test_project import STORE
 
 
@@ -159,7 +159,7 @@ class BucketTests(unittest.TestCase):
                     "condition": {
                         "age": 30,
                         "matchesPrefix": [
-                            f"allocate/recovery/{self.info['labels']['owner']}/"
+                            f"vp/recovery/{self.info['labels']['owner']}/"
                         ],
                     },
                 },

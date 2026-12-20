@@ -1,6 +1,6 @@
 # Distribution and CLI verification
 
-The distribution and executable are both named `vp`. The import package is `dgcloud`. This preview uses the [MIT license](../LICENSE). Install it from the checkout or a built wheel. Index publication requires [independent acceptance](contract.md#review-and-release) and a separate release decision. Check the index name again before publishing.
+The distribution, executable, and Python package are named `vp`. This preview uses the [MIT license](../LICENSE). Install it from the checkout or a built wheel. Index publication requires [independent acceptance](contract.md#review-and-release) and a separate release decision. Check the index name again before publishing.
 
 ## Install a preview
 
@@ -39,10 +39,10 @@ All five requirements share review block AL-PB-06. Run the [source and installat
 | AL-REQ-06B · Carry the worker runtime | [Acceptance.test_extraction](../tests/test_acceptance.py) | `test_exclude_unrelated_modules` |
 | AL-REQ-06C · Infer setup defaults | [FirstRun.test_inferred_setup](../tests/test_first_run.py) | `test_reject_ambiguous_project` |
 | AL-REQ-06D · Report worker state and cost | [Monitor.test_structured_reports](../tests/test_monitor.py) | `test_partial_failure` |
-| AL-REQ-06E · Cover public commands and flags | [DgcloudHelpTests.test_registered_commands_and_help_forms](../tests/test_dgcloud_help.py) | `test_reject_removed_options` |
+| AL-REQ-06E · Cover public commands and flags | [VpHelpTests.test_registered_commands_and_help_forms](../tests/test_vp_help.py) | `test_reject_removed_options` |
 
 [ExampleInvocations](../tests/test_cli_examples.py) executes the help examples with isolated services. The [wheel check](../tools/check_install.py) installs with a temporary home and no package index. It checks help and missing-SDK diagnostics outside the repository. It then compares two generations of worker files with the wheel. Run it on both macOS and Linux. Live cloud access and interruption handling require separate acceptance runs.
 
 ## Version policy
 
-Use `MAJOR.MINOR.PATCH` with an `aN` suffix for alpha previews. Increment the preview number for every published alpha. Before building, update the version in [pyproject.toml](../pyproject.toml) and [the worker package](../dgcloud/__init__.py) together. The standalone worker reads its version without installed distribution metadata. Record the Git revision and SHA-256 digest of each artifact that passes acceptance. Never replace a published version.
+Use `MAJOR.MINOR.PATCH` with an `aN` suffix for alpha previews. Increment the preview number for every published alpha. Before building, update the version in [pyproject.toml](../pyproject.toml) and [the worker package](../vp/__init__.py) together. The standalone worker reads its version without installed distribution metadata. Record the Git revision and SHA-256 digest of each artifact that passes acceptance. Never replace a published version.

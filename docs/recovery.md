@@ -28,7 +28,7 @@ CPU and GPU project workers check the active branch on service start, every five
 
 A worker launched without a checkout uses the default recovery bucket. Each check looks for a single Git checkout directly under `~/projects`. With no checkout the worker waits for the next check. With multiple checkouts it stops the save and logs an ambiguity error. The current branch and its common ancestor with the matching origin branch identify the restore base. If there is no matching remote branch, preserve the checked-out commit separately because it becomes the restore base.
 
-Periodic saves are silent by default. Use `vp save --watch` to enable future worker terminal notifications, `vp save --hush` to silence them and `vp save --status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u dgcloud-autosave.service` or `sudo journalctl -u dgcloud-preemption.service` on the VM for diagnostics.
+Periodic saves are silent by default. Use `vp save --watch` to enable future worker terminal notifications, `vp save --hush` to silence them and `vp save --status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u vp-autosave.service` or `sudo journalctl -u vp-preemption.service` on the VM for diagnostics.
 
 The managed bucket uses a 30-day Cloud Storage lifecycle rule for this owner's recovery prefix. Other objects and existing rules are unchanged. Custom buckets retain their own policies. After a disconnect, run `vp restore --all` on the launch computer. For a custom destination use `vp restore --list` from the checkout.
 
@@ -40,7 +40,7 @@ The archive includes the launch and saved revisions, unpublished commits descend
 
 ### Untracked files
 
-Manual, scheduled, release and Spot saves include eligible untracked files without changing your index. These files restore as untracked, with their executable bit preserved. The [source file rules](../dgcloud/recovery.py) cover common code, notebooks, text, documentation and configuration formats. An isolated temporary Git repository encodes the additions in the existing working-tree patch.
+Manual, scheduled, release and Spot saves include eligible untracked files without changing your index. These files restore as untracked, with their executable bit preserved. The [source file rules](../vp/recovery.py) cover common code, notebooks, text, documentation and configuration formats. An isolated temporary Git repository encodes the additions in the existing working-tree patch.
 
 Git ignore rules apply. VP skips hidden paths, links, binary data, unsupported file types and likely credentials. Credential checks are heuristic. Keep sensitive files outside the checkout or explicitly ignored. VIPER pointers and publication records retain their separate handling. If additions prevent replay or exceed the archive size limit, VP retries the archive with tracked work and pointers alone.
 

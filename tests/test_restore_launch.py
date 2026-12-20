@@ -6,7 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import worker
+from vp import worker
 from tests.test_images import FILES, UPDATED, client, seed
 from tests.test_worker import WorkerCase, git
 
@@ -36,7 +36,7 @@ class RestoreLaunch(WorkerCase):
 
     def test_restores_before_sync(self):
         """Rebuild the saved worktree and install its dependencies on a fresh worker."""
-        from dgcloud import recovery
+        from vp import recovery
 
         source = self._source()
         (self.repo / "file").write_text("worker commit\n")
@@ -60,7 +60,7 @@ class RestoreLaunch(WorkerCase):
         )
         self.assertEqual((home / "installed.lock").read_bytes(), UPDATED["uv.lock"])
         self.assertEqual((home / "attempts").read_text(), "online\n")
-        markers = home / "tools/dgcloud"
+        markers = home / "tools/vp"
         self.assertEqual(
             (markers / "launch-revision").read_text().strip(), source.revision
         )
@@ -75,7 +75,7 @@ class RestoreLaunch(WorkerCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Restore failed", result.stderr)
         self.assertFalse((home / "installed.lock").exists())
-        self.assertFalse((home / "tools/dgcloud/launch-revision").exists())
+        self.assertFalse((home / "tools/vp/launch-revision").exists())
 
     def test_excludes_unselected_archive(self):
         source = self._source()

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-SYNC = Path(__file__).resolve().parents[1] / "dgcloud/scripts/sync_environment.sh"
+SYNC = Path(__file__).resolve().parents[1] / "vp/scripts/sync_environment.sh"
 INSTALL = """
 echo "${UV_OFFLINE:-online}" >> attempts
 echo "Building project..." >&2

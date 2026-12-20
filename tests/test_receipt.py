@@ -5,7 +5,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 
-from dgcloud import accounts, config, receipt
+from vp import accounts, config, receipt
 
 
 class ReceiptTests(unittest.TestCase):

@@ -4,8 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dgcloud import gcp_setup, network
-from dgcloud.cloud import ApiError
+from vp import gcp_setup, network
+from vp.cloud import ApiError
 
 PLANNING = (
     "compute.advice.capacity",
@@ -43,13 +43,13 @@ class Fixture:
     def call(self, path, method="GET", body=None, *, missing=False):
         if (
             path
-            == f"{network.IAM}/projects/{self.project}/roles/allocateWorkerInventory"
+            == f"{network.IAM}/projects/{self.project}/roles/vpWorkerInventory"
             and missing
         ):
             return self.inventory_role
         if (
             path
-            == f"{network.IAM}/projects/{self.project}/roles/allocateWorkerPlanning"
+            == f"{network.IAM}/projects/{self.project}/roles/vpWorkerPlanning"
             and missing
         ):
             return self.planning_role
@@ -130,12 +130,12 @@ class SetupTests(unittest.TestCase):
     def setUp(self):
         self.cloud = Fixture()
         self.grant = {
-            "role": f"projects/{self.cloud.project}/roles/allocateWorkerInventory",
+            "role": f"projects/{self.cloud.project}/roles/vpWorkerInventory",
             "members": ["serviceAccount:" + self.cloud.service_account],
         }
         self.planning = dict(
             self.grant,
-            role=f"projects/{self.cloud.project}/roles/allocateWorkerPlanning",
+            role=f"projects/{self.cloud.project}/roles/vpWorkerPlanning",
         )
         self.policy = self.enterContext(
             patch.object(network, "bindings", return_value=[self.grant, self.planning])
@@ -158,7 +158,7 @@ class SetupTests(unittest.TestCase):
 
         def apply(cloud, *args):
             if args[:3] == ("iam", "roles", "create"):
-                self.assertEqual(args[3], "allocateWorkerInventory")
+                self.assertEqual(args[3], "vpWorkerInventory")
                 self.assertEqual(args[-1], "--permissions=compute.instances.list")
                 cloud.inventory_role = {
                     "includedPermissions": ["compute.instances.list"]
@@ -186,12 +186,12 @@ class SetupTests(unittest.TestCase):
         self.cloud.inventory_role = self.cloud.planning_role = None
         policy = self.policy.return_value = []
         expected = {
-            "allocateWorkerInventory": (
+            "vpWorkerInventory": (
                 self.grant,
                 "inventory_role",
                 ("compute.instances.list",),
             ),
-            "allocateWorkerPlanning": (self.planning, "planning_role", PLANNING),
+            "vpWorkerPlanning": (self.planning, "planning_role", PLANNING),
         }
 
         def apply(cloud, *args):
@@ -228,13 +228,13 @@ class SetupTests(unittest.TestCase):
             r for r in gcp_setup.inspect(self.cloud) if r["name"] == "worker planning"
         )
         self.assertEqual(preview["status"], "error")
-        for name in (*PLANNING, self.cloud.service_account, "allocateWorkerPlanning"):
+        for name in (*PLANNING, self.cloud.service_account, "vpWorkerPlanning"):
             self.assertIn(name, preview["detail"])
         self.command.assert_not_called()
 
         def apply(cloud, *args):
             if args[:3] == ("iam", "roles", "create"):
-                self.assertEqual(args[3], "allocateWorkerPlanning")
+                self.assertEqual(args[3], "vpWorkerPlanning")
                 self.assertEqual(args[-1], "--permissions=" + ",".join(PLANNING))
                 cloud.planning_role = {"includedPermissions": list(PLANNING)}
             else:
@@ -426,7 +426,7 @@ class SetupTests(unittest.TestCase):
         self.cloud.enabled.clear()
         for identity in (
             self.cloud.service_account,
-            "allocate-cleanup@fixture-project.iam.gserviceaccount.com",
+            "vp-cleanup@fixture-project.iam.gserviceaccount.com",
         ):
             self.cloud.account = identity
             self.assertEqual(self.findings(True)["worker"], "error")
@@ -435,7 +435,7 @@ class SetupTests(unittest.TestCase):
     def test_worker_scope_validated_before_any_service_changes(self):
         self.cloud.enabled.clear()
         for email in (
-            "allocate-cleanup@fixture-project.iam.gserviceaccount.com",
+            "vp-cleanup@fixture-project.iam.gserviceaccount.com",
             "worker@other-project.iam.gserviceaccount.com",
         ):
             self.cloud.service_account = email
@@ -465,7 +465,7 @@ class SetupTests(unittest.TestCase):
             self.cloud.writes[0][0].endswith("/cloudbilling.googleapis.com:enable")
         )
 
-    @patch("dgcloud.gcp_setup.time.sleep")
+    @patch("vp.gcp_setup.time.sleep")
     def test_billing_activation_delay(self, sleep):
         self.cloud.enabled.discard("cloudbilling.googleapis.com")
         actual = self.cloud.call
@@ -525,7 +525,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(len(self.cloud.writes), 2)
         self.assertTrue(self.cloud.writes[1][0].endswith("/serviceAccounts"))
 
-    @patch("dgcloud.gcp_setup.time.sleep")
+    @patch("vp.gcp_setup.time.sleep")
     def test_waits_for_named_activation_before_creating_worker(self, sleep):
         api = "iam.googleapis.com"
         self.cloud.enabled.remove(api)

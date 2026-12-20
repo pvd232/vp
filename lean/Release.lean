@@ -64,9 +64,9 @@ def nonblank (v : String) : Bool :=
 
 def workload (name : String) : Option String :=
   match name.splitOn "-" with
-  | ["allocate", kind, stamp, serial] =>
+  | ["vp", kind, stamp, serial] =>
     if (kind == "cpu" || kind == "gpu") && digits stamp && digits serial
-    then some ("allocate-" ++ kind) else none
+    then some ("vp-" ++ kind) else none
   | _ => none
 
 def validRequest (r : Request) : Bool :=

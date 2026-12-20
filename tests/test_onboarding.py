@@ -11,10 +11,10 @@ from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import config, gcp_setup, iap, network, onboarding, viper_setup
-from dgcloud.cloud import ApiError
+from vp import config, gcp_setup, iap, network, onboarding, viper_setup
+from vp.cloud import ApiError
 
-CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
 
 
 class Onboarding(unittest.TestCase):
@@ -120,14 +120,14 @@ class Onboarding(unittest.TestCase):
 
     def test_invalid_configuration_is_json(self):
         (self.home / ".git").mkdir()
-        (self.home / "dgcloud.toml").write_text("[cpu]\nspot=42\n")
+        (self.home / "vp.toml").write_text("[cpu]\nspot=42\n")
         result = self.cli_result("doctor")
         self.assertFalse(result["ok"])
         self.assertIn("spot", result["checks"][0]["detail"])
 
     def test_existing_gateway_skips_workflow(self):
         (self.home / ".git").mkdir()
-        (self.home / "dgcloud.toml").write_text('[network]\nnat="existing"\n')
+        (self.home / "vp.toml").write_text('[network]\nnat="existing"\n')
         with (
             patch.object(iap, "ready", return_value=True),
             patch.object(network, "egress", return_value={"nat": "campus"}) as route,
@@ -200,7 +200,7 @@ class Onboarding(unittest.TestCase):
             nat.assert_not_called()
 
     def test_named_image_does_not_require_checkout(self):
-        name = "allocate-model-cpu-1234567890abcdef"
+        name = "vp-model-cpu-1234567890abcdef"
         with (
             patch.object(self.cli["images"], "run") as run,
             patch.object(

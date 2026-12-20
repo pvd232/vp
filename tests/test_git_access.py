@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud.git_access import github_project, inspect
+from vp.git_access import github_project, inspect
 
 
 class GitAccessTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class GitAccessTests(unittest.TestCase):
             ".permissions.push": "true",
         }
         self.run = self.enterContext(
-            patch("dgcloud.git_access.subprocess.run", side_effect=self.respond)
+            patch("vp.git_access.subprocess.run", side_effect=self.respond)
         )
 
     def respond(self, args, **kwargs):
@@ -169,20 +169,20 @@ class GitAccessTests(unittest.TestCase):
                     )
 
     def test_worker_probe_checks_scoped_transport_and_never_pushes(self):
-        from dgcloud.git_access import _worker_probe
+        from vp.git_access import _worker_probe
 
         def metadata(path):
-            return ("dgcloud-cpu-1-2" if path == "instance/name" else "a" * 64, None)
+            return ("vp-cpu-1-2" if path == "instance/name" else "a" * 64, None)
 
         rows = []
         repo = Path("checkout").resolve()
         with (
-            patch("dgcloud.lifecycle.local_name", return_value="dgcloud-cpu-1-2"),
-            patch("dgcloud.peers.root", return_value=repo),
-            patch("dgcloud.metadata.read", side_effect=metadata),
+            patch("vp.lifecycle.local_name", return_value="vp-cpu-1-2"),
+            patch("vp.peers.root", return_value=repo),
+            patch("vp.metadata.read", side_effect=metadata),
             patch.object(Path, "read_text", return_value="main"),
-            patch("dgcloud.git_sync.Sync") as sync,
-            patch("dgcloud.git_sync._transport", return_value=b"") as transport,
+            patch("vp.git_sync.Sync") as sync,
+            patch("vp.git_sync._transport", return_value=b"") as transport,
         ):
             sync.return_value.slug = "example/project"
             self.assertTrue(_worker_probe(repo, "example/project", "main",
@@ -319,7 +319,7 @@ class GitAccessTests(unittest.TestCase):
                 self.assertIn("repos/Example-Org/model_lib.v2", self.commands()[-1])
 
 
-@patch("dgcloud.git_access._probe")
+@patch("vp.git_access._probe")
 class GithubProjectTests(unittest.TestCase):
     def test_signed_in_owner_wins_without_scanning_other_repositories(self, probe):
         probe.side_effect = [("MyUser", ""), ("MyUser/Viper", ""), ("ssh", "")]

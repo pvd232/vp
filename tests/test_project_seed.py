@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import project, seed, worker
+from vp import project, seed, worker
 
 
 class ProjectSeed(unittest.TestCase):
@@ -17,7 +17,7 @@ class ProjectSeed(unittest.TestCase):
         manifest = (
             b'[project]\nname="demo"\n[tool.uv.sources]\n'
             b'viper-provenance={path="../viper",editable=true}\n'
-            b'[tool.dgcloud]\nviper-revision="' + b"a" * 40 + b'"\n'
+            b'[tool.vp]\nviper-revision="' + b"a" * 40 + b'"\n'
             b'lean-targets=["Target"]\nviper-lean-targets=["probe"]\n'
         )
         files = {
@@ -161,12 +161,12 @@ class ProjectSeed(unittest.TestCase):
         )
         image = {
             "name": name,
-            "family": "allocate-demo-cpu",
+            "family": "vp-demo-cpu",
             "status": "READY",
             "selfLink": "images/" + name,
             "creationTimestamp": "2026-12-19",
             "labels": {
-                "managed-by": "allocate",
+                "managed-by": "vp",
                 "verified": "yes",
                 "tunnel": "yes",
                 "runtime": project.runtime_key(base, files),

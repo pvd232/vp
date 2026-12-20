@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from dgcloud import environment, progress
+from vp import environment, progress
 
 
 class EnvironmentTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class EnvironmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             repo = root / "repo"
-            script = root / "dgcloud/environment.py"
+            script = root / "vp/environment.py"
             script.parent.mkdir()
             script.write_bytes(Path(environment.__file__).read_bytes())
 
@@ -174,7 +174,7 @@ class EnvironmentTests(unittest.TestCase):
 
 def test_recovery_syncs_catalog_once_after_success(tmp_path):
     from unittest.mock import patch, Mock, call
-    from dgcloud import environment
+    from vp import environment
     import sys
 
     command = ["python", "recover"]

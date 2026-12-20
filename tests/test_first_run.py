@@ -10,7 +10,7 @@ from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import cli, config, gcp_setup, onboarding, progress
+from vp import cli, config, gcp_setup, onboarding, progress
 
 
 class FirstRun(unittest.TestCase):
@@ -19,7 +19,7 @@ class FirstRun(unittest.TestCase):
         self.repo = self.home / "project"
         (self.repo / ".git").mkdir(parents=True)
         (self.repo / "src").mkdir()
-        self.user = self.home / ".config/dgcloud/config.toml"
+        self.user = self.home / ".config/vp/config.toml"
         self.enterContext(chdir(self.repo / "src"))
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}))
         self.enterContext(patch("sys.stdin.isatty", return_value=True))
@@ -88,7 +88,7 @@ class FirstRun(unittest.TestCase):
                 self.assertFalse(self.setup.call_args.kwargs["apply"])
                 self.assertFalse(self.route.call_args.args[1])
                 self.assertFalse(self.user.exists())
-                self.assertFalse((self.repo / "dgcloud.toml").exists())
+                self.assertFalse((self.repo / "vp.toml").exists())
 
     def test_prompts_have_the_terminal_and_release_it_on_return(self):
         reporter = progress.Reporter("Checking Google Cloud access")
@@ -243,7 +243,7 @@ class FirstRun(unittest.TestCase):
         self.setup.assert_not_called()
 
     def test_keep_existing_settings(self):
-        path = self.repo / "dgcloud.toml"
+        path = self.repo / "vp.toml"
         path.write_text('[cpu]\nduration = "2h"\n')
         before = path.stat().st_mtime_ns
         text = self.invoke("init", "--gcp", "other-lab")

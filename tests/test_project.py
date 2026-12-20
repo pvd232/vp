@@ -8,19 +8,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import project as p
-from dgcloud.cloud import ApiError
-from dgcloud.leases import insert_body, verify
+from vp import project as p
+from vp.cloud import ApiError
+from vp.leases import insert_body, verify
 
 CLOUD_PROJECT = "lab-project"
 SERVICE_ACCOUNT = "worker@example.org"
-FAMILY = "allocate-demo-cpu"
+FAMILY = "vp-demo-cpu"
 READY = {
     "family": FAMILY,
     "name": FAMILY + "-" + "a" * 16,
     "status": "READY",
     "selfLink": "image",
-    "labels": {"managed-by": "allocate", "verified": "yes"},
+    "labels": {"managed-by": "vp", "verified": "yes"},
 }
 SOURCE = {"id": "1234", "selfLink": "ubuntu"}
 STORE = {
@@ -120,7 +120,7 @@ class ProjectTests(unittest.TestCase):
             {**READY, "deprecated": {"state": "DEPRECATED"}},
             {**READY, "family": "other"},
             {**READY, "status": "PENDING"},
-            {**READY, "labels": {"managed-by": "allocate", "verified": "no"}},
+            {**READY, "labels": {"managed-by": "vp", "verified": "no"}},
             {**READY, "labels": {"verified": "yes"}},
         ):
             c.call.return_value = {
@@ -298,7 +298,7 @@ class ProjectTests(unittest.TestCase):
         req = p.Request("cpu", "STANDARD", 1800, image=p.DEBIAN, build_source="ubuntu")
         vm = insert_body(
             req,
-            "allocate-cpu-123-4",
+            "vp-cpu-123-4",
             "f" * 32,
             "zone",
             "subnet",
@@ -306,7 +306,7 @@ class ProjectTests(unittest.TestCase):
             service_account=SERVICE_ACCOUNT,
         )
         self.assertNotIn("serviceAccounts", vm)
-        self.assertIn("allocate-ssh", vm["tags"]["items"])
+        self.assertIn("vp-ssh", vm["tags"]["items"])
         boot, target = vm["disks"]
         self.assertEqual(boot["initializeParams"]["sourceImage"], p.DEBIAN)
         self.assertTrue(target["autoDelete"])
@@ -319,12 +319,12 @@ class ProjectTests(unittest.TestCase):
             "project": CLOUD_PROJECT,
             "lease": "f" * 32,
             "owner": "a" * 32,
-            "name": "allocate-cpu-123-4",
+            "name": "vp-cpu-123-4",
             "build_source": "ubuntu",
             "id": "1",
             "disk_id": "2",
         }
-        disk = {"name": "allocate-cpu-123-4", "id": "2", "selfLink": "a"}
+        disk = {"name": "vp-cpu-123-4", "id": "2", "selfLink": "a"}
         verify(record, vm, disk, project=CLOUD_PROJECT, owner="a" * 32)
         target["source"] = "someone-else"
         with self.assertRaises(RuntimeError):
@@ -388,7 +388,7 @@ class ProjectTests(unittest.TestCase):
         ]:
             vm = insert_body(
                 req,
-                "allocate-cpu-123-4",
+                "vp-cpu-123-4",
                 "lease",
                 "zone",
                 "subnet",

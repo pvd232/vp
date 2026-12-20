@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import cli, project, seed, worker
-from dgcloud.capacity_advisor import Request
+from vp import cli, project, seed, worker
+from vp.capacity_advisor import Request
 
 
 class CacheLayers(unittest.TestCase):
@@ -24,7 +24,7 @@ class CacheLayers(unittest.TestCase):
                 seed.MARKER: b"{}",
             },
         )
-        url = "projects/lab-project/global/images/allocate-demo-cpu-0123456789abcdef"
+        url = "projects/lab-project/global/images/vp-demo-cpu-0123456789abcdef"
         choice = {
             "link": url,
             "cache_capable": True,

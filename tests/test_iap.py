@@ -10,9 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from dgcloud import iap, network
+from vp import iap, network
 
-CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
 PROJECT = "research-lab"
 WORKER = f"training@{PROJECT}.iam.gserviceaccount.com"
 GRANT = {
@@ -24,7 +24,7 @@ RULE = {
     "direction": "INGRESS",
     "network": f"projects/{PROJECT}/global/networks/default",
     "sourceRanges": ["35.235.240.0/20"],
-    "targetTags": ["allocate-ssh"],
+    "targetTags": ["vp-ssh"],
     "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}],
 }
 
@@ -64,7 +64,7 @@ class WorkerAccess(unittest.TestCase):
         self.assertIn("--member=serviceAccount:" + WORKER, add)
         self.assertIn("--role=roles/iap.tunnelResourceAccessor", add)
         self.assertIn(
-            "--condition=title=allocate-worker-ssh,expression=destination.port == 22",
+            "--condition=title=vp-worker-ssh,expression=destination.port == 22",
             add,
         )
 
@@ -77,14 +77,14 @@ class WorkerAccess(unittest.TestCase):
             self.assertTrue(iap.setup(cloud))
             self.assertTrue(iap.ready(cloud))
         cloud.call.assert_called_with(
-            "/global/firewalls/allocate-iap-ssh", missing=True
+            "/global/firewalls/vp-iap-ssh", missing=True
         )
         calls = [c.args[0] for c in run.call_args_list]
         self.assertEqual(
             [c[2] for c in calls],
             ["get-iam-policy", "get-iam-policy", "firewall-rules", "get-iam-policy"],
         )
-        self.assertIn("--target-tags=allocate-ssh", calls[2])
+        self.assertIn("--target-tags=vp-ssh", calls[2])
         self.assertIn("--source-ranges=35.235.240.0/20", calls[2])
         self.assertIn("--allow=tcp:22", calls[2])
         self.assertIn("--network=default", calls[2])
@@ -138,7 +138,7 @@ class WorkerAccess(unittest.TestCase):
         for greeting in (b"SSH-2.0-OpenSSH_9.6\r\n", b""):
             with (
                 patch(
-                    "dgcloud.preempt.metadata",
+                    "vp.preempt.metadata",
                     side_effect=[("cpu", None), ("zones/us-east4-a", None)],
                 ),
                 patch.object(iap.subprocess, "Popen") as popen,
@@ -195,9 +195,9 @@ class WorkerAccess(unittest.TestCase):
                 patch.object(iap, "verify", side_effect=AssertionError),
                 patch.object(iap, "setup", side_effect=AssertionError),
                 patch.object(network, "setup", side_effect=AssertionError),
-                patch("dgcloud.worker.package"),
-                patch("dgcloud.buckets.ensure") as ensure,
-                patch("dgcloud.worker.select_image", return_value=(None, None, None)),
+                patch("vp.worker.package"),
+                patch("vp.buckets.ensure") as ensure,
+                patch("vp.worker.select_image", return_value=(None, None, None)),
                 patch.dict(
                     launch.__globals__,
                     placement=Mock(return_value={"ranked": [{"source": "standard"}]}),
@@ -213,7 +213,7 @@ class WorkerAccess(unittest.TestCase):
                 self.assertEqual(ensure.call_count, int(not plan))
 
     def test_terminal_denial_does_not_repeat_ssh(self):
-        from dgcloud import project
+        from vp import project
 
         failed = subprocess.CompletedProcess([], 1, stderr=b"4033: not authorized")
         with (

@@ -7,7 +7,7 @@ from copy import deepcopy
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import leases
+from vp import leases
 
 PROJECT = "example-project"
 ACCOUNT = "operator@example.invalid"
@@ -18,7 +18,7 @@ OTHER = "c" * 32
 
 
 def _fixture(kind="cpu", *, repository=None, builder=False):
-    name = f"allocate-{kind}-1700000000-123"
+    name = f"vp-{kind}-1700000000-123"
     zone = "us-east4-a" if kind == "cpu" else "asia-east1-b"
     link = f"projects/{PROJECT}/zones/{zone}/disks/{name}"
     lease = {
@@ -31,7 +31,7 @@ def _fixture(kind="cpu", *, repository=None, builder=False):
         "disk_id": "12",
         "status": "allocated",
     }
-    items = [{"key": "allocate-owner", "value": OWNER}]
+    items = [{"key": "vp-owner", "value": OWNER}]
     attachments = [{"boot": True, "autoDelete": True, "source": link}]
     vm = {
         "name": name,
@@ -39,16 +39,16 @@ def _fixture(kind="cpu", *, repository=None, builder=False):
         "disks": attachments,
         "metadata": {"items": items},
         "labels": {
-            "allocate-owner": OWNER,
-            "allocate-lease": TOKEN,
-            "workload": f"allocate-{kind}",
+            "vp-owner": OWNER,
+            "vp-lease": TOKEN,
+            "workload": f"vp-{kind}",
         },
     }
     disk = {"name": name, "id": "12", "selfLink": link}
     target = None
     if repository:
         lease["repository_id"] = repository
-        items.append({"key": "allocate-repository", "value": repository})
+        items.append({"key": "vp-repository", "value": repository})
     if builder:
         lease.update(build_source="projects/example/global/images/base", target_id="13")
         attachments.append(
@@ -88,7 +88,7 @@ def _fixtures():
     bound = repo["vm"]["metadata"]["items"]
     boot = vm["disks"][0]
     target = builder["vm"]["disks"][1]
-    different = "allocate-cpu-1700000000-456"
+    different = "vp-cpu-1700000000-456"
     for label, case, field, changes in (
         ("foreign-project", cpu, lease, {"project": "other-project"}),
         ("foreign-owner", cpu, lease, {"owner": OTHER}),
@@ -96,9 +96,9 @@ def _fixtures():
         ("foreign-lease", cpu, lease, {"lease": OTHER}),
         ("vm-name", cpu, vm, {"name": different}),
         ("vm-id", cpu, vm, {"id": "90"}),
-        ("owner-label", cpu, labels, {"allocate-owner": OTHER}),
-        ("lease-label", cpu, labels, {"allocate-lease": OTHER}),
-        ("workload", gpu, gpu["vm"]["labels"], {"workload": "allocate-cpu"}),
+        ("owner-label", cpu, labels, {"vp-owner": OTHER}),
+        ("lease-label", cpu, labels, {"vp-lease": OTHER}),
+        ("workload", gpu, gpu["vm"]["labels"], {"workload": "vp-cpu"}),
         ("missing-owner", cpu, vm["metadata"], {"items": []}),
         ("owner-metadata", cpu, owner, {"value": OTHER}),
         ("duplicate-owner", cpu, vm["metadata"], {"items": [owner, owner]}),
@@ -152,7 +152,7 @@ def _fixtures():
     for label, token in (("short", "a" * 31), ("nonhex", "g" * 32)):
         with (
             patch.dict(lease, lease=token),
-            patch.dict(labels, {"allocate-lease": token}),
+            patch.dict(labels, {"vp-lease": token}),
         ):
             yield f"lease-{label}", cpu
 
@@ -174,9 +174,9 @@ def _source(lease, vm, disk, target):
         [
             vm["name"],
             vm.get("id"),
-            *fields(vm["labels"], "allocate-owner allocate-lease workload"),
-            values("allocate-owner"),
-            values("allocate-repository"),
+            *fields(vm["labels"], "vp-owner vp-lease workload"),
+            values("vp-owner"),
+            values("vp-repository"),
             [
                 [
                     a.get("boot", False),

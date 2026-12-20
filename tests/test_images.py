@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import cli, images, project, worker
+from vp import cli, images, project, worker
 
 BASE = {"id": "42"}
 FILES = {
@@ -29,12 +29,12 @@ def seed(files=FILES):
     return {
         "id": name,
         "name": name,
-        "family": "allocate-demo-cpu",
+        "family": "vp-demo-cpu",
         "creationTimestamp": "2026-10-01",
         "selfLink": "images/" + name,
         "status": "READY",
         "labels": {
-            "managed-by": "allocate",
+            "managed-by": "vp",
             "verified": "yes",
             "runtime": project.runtime_key(base, inputs),
         },
@@ -298,7 +298,7 @@ class Images(unittest.TestCase):
             {
                 **img,
                 "labelFingerprint": "f",
-                "labels": {"managed-by": "allocate", "verified": "no"},
+                "labels": {"managed-by": "vp", "verified": "no"},
             },
         ]
         with (

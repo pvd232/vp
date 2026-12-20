@@ -18,14 +18,14 @@ classifiers = [
 ]
 
 [project.scripts]
-vp = "dgcloud.cli:entrypoint"
+vp = "vp.cli:entrypoint"
 
 [project.urls]
 Repository = "https://github.com/pvd232/vp"
 Issues = "https://github.com/pvd232/vp/issues"
 
 [tool.uv.build-backend]
-module-name = "dgcloud"
+module-name = "vp"
 module-root = ""
 source-include = [
     "docs/**",

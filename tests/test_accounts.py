@@ -12,7 +12,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import accounts, cli, config, ssh_config
+from vp import accounts, cli, config, ssh_config
 
 
 class Accounts(unittest.TestCase):
@@ -33,8 +33,8 @@ class Accounts(unittest.TestCase):
         self.enterContext(patch.object(config, "_context", return_value={}))
         self.enterContext(patch("os.umask"))
         self.enterContext(patch("sys.stdin.isatty", return_value=True))
-        self.enterContext(patch("dgcloud.lifecycle.local_name", return_value=None))
-        self.enterContext(patch("dgcloud.onboarding.repository", return_value=None))
+        self.enterContext(patch("vp.lifecycle.local_name", return_value=None))
+        self.enterContext(patch("vp.onboarding.repository", return_value=None))
         self.enterContext(patch("subprocess.run", side_effect=self.provider))
         self.enterContext(
             patch("subprocess.Popen", side_effect=AssertionError("unexpected process"))
@@ -53,10 +53,10 @@ class Accounts(unittest.TestCase):
 
     def test_worker_account_and_project_are_attached_identity(self):
         with (
-            patch("dgcloud.lifecycle.local_name", return_value="dgcloud-cpu-1-2"),
-            patch("dgcloud.metadata.read", side_effect=lambda path: (
+            patch("vp.lifecycle.local_name", return_value="vp-cpu-1-2"),
+            patch("vp.metadata.read", side_effect=lambda path: (
                 "my-project" if path.startswith("project/") else
-                "allocate-worker@my-project.iam.gserviceaccount.com", None
+                "vp-worker@my-project.iam.gserviceaccount.com", None
             )),
             redirect_stdout(io.StringIO()) as output,
         ):
@@ -64,7 +64,7 @@ class Accounts(unittest.TestCase):
             accounts.run("project", "current")
             accounts.run("account", "list")
             accounts.run("project", "list")
-            self.assertIn("* worker allocate-worker@my-project.iam.gserviceaccount.com my-project",
+            self.assertIn("* worker vp-worker@my-project.iam.gserviceaccount.com my-project",
                           output.getvalue())
             self.assertEqual(output.getvalue().splitlines()[1], "my-project")
             for kind, action in (("account", "add"), ("account", "switch"),
@@ -203,7 +203,7 @@ class Accounts(unittest.TestCase):
             if args.kind == "release":
                 raise RuntimeError("intentional failure")
 
-        with patch("dgcloud.cli._run_configured", side_effect=check) as route:
+        with patch("vp.cli._run_configured", side_effect=check) as route:
             for command in (
                 "init --plan",
                 "doctor",
@@ -244,7 +244,7 @@ class Accounts(unittest.TestCase):
             (folder / ("config_" + name)).write_text(
                 f"[core]\naccount = {name}@example.org\nproject = {name}-project\n"
             )
-        with patch("dgcloud.cli._run_configured") as run:
+        with patch("vp.cli._run_configured") as run:
             self.invoke("bucket --account science list")
             self.assertEqual(run.call_args.args[2].account, "science@example.org")
         self.invoke("account --account science")
@@ -274,7 +274,7 @@ class Accounts(unittest.TestCase):
     def test_tunnel_default_override(self):
         self.invoke("account add lab")
         self.invoke("account add home")
-        with patch("dgcloud.cli.Cloud") as cloud:
+        with patch("vp.cli.Cloud") as cloud:
             cloud.return_value.call.return_value = {"state": "ENABLED"}
             self.invoke("tunnel research --account lab")
             cloud.return_value.call.return_value = {"state": "DISABLED"}
@@ -292,8 +292,8 @@ class Accounts(unittest.TestCase):
         self.invoke("account add lab")
         self.invoke("account add home")
         with (
-            patch("dgcloud.cli.Cloud") as cloud,
-            patch("dgcloud.lifecycle.attach_tunnel"),
+            patch("vp.cli.Cloud") as cloud,
+            patch("vp.lifecycle.attach_tunnel"),
         ):
             self.invoke("cpu --tunnel lab-secret --plan --account lab")
             self.assertEqual(cloud.call_args.args[0].label, "lab")
@@ -302,7 +302,7 @@ class Accounts(unittest.TestCase):
     def test_first_init_and_repeat(self):
         with (
             patch("builtins.input", return_value="personal"),
-            patch("dgcloud.onboarding.run", return_value=0) as setup,
+            patch("vp.onboarding.run", return_value=0) as setup,
         ):
             self.invoke("init")
             self.invoke("init")
@@ -357,8 +357,8 @@ class Accounts(unittest.TestCase):
 
             with (
                 self.subTest(command=command),
-                patch("dgcloud.onboarding.repository", return_value=Path.home()),
-                patch("dgcloud.cli._run_configured", side_effect=verify),
+                patch("vp.onboarding.repository", return_value=Path.home()),
+                patch("vp.cli._run_configured", side_effect=verify),
                 self.assertRaisesRegex(RuntimeError, "test failure"),
             ):
                 self.invoke(command)
@@ -398,7 +398,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(config.resolve().project, "two-project")
         with self.assertRaises(config.ContextError):
             config.resolve(gcp_project="other-project")
-        (Path.home() / "dgcloud.toml").write_text('[gcp]\naccount="other@example.org"')
+        (Path.home() / "vp.toml").write_text('[gcp]\naccount="other@example.org"')
         with self.assertRaises(config.ContextError):
             config.resolve(repository=Path.home())
         accounts.adc(config.resolve().profile, "two-project").write_text("{}")
@@ -415,7 +415,7 @@ class Accounts(unittest.TestCase):
             patch("shutil.which", return_value="/bin/gcloud"),
         ):
             block = ssh_config.alias(
-                "allocate-cpu-123-4",
+                "vp-cpu-123-4",
                 "42",
                 short="cpu",
                 project=settings.project,
@@ -459,8 +459,8 @@ class Accounts(unittest.TestCase):
 
     def test_read_only_commands_leave_new_customer_untouched(self):
         with (
-            patch("dgcloud.config._context", return_value={}),
-            patch("dgcloud.onboarding.run"),
+            patch("vp.config._context", return_value={}),
+            patch("vp.onboarding.run"),
         ):
             for cmd in (
                 "init --plan",
@@ -490,14 +490,14 @@ class Accounts(unittest.TestCase):
     def test_setup_reports_access_without_role_instructions(self):
         self.invoke("account add personal")
         with (
-            patch("dgcloud.onboarding.Cloud"),
+            patch("vp.onboarding.Cloud"),
             patch(
-                "dgcloud.onboarding.gcp_setup.initialize",
+                "vp.onboarding.gcp_setup.initialize",
                 return_value=[
                     {"name": "worker", "status": "error", "detail": "403", "fix": "IAM"}
                 ],
             ),
-            patch("dgcloud.onboarding._network", return_value=[]),
+            patch("vp.onboarding._network", return_value=[]),
             redirect_stdout(io.StringIO()) as out,
         ):
             self.assertEqual(self.invoke("init"), 1)
@@ -513,7 +513,7 @@ class Accounts(unittest.TestCase):
                 return_value={"account": self.email, "project": "one-project"},
             ),
             patch("builtins.input", return_value="yes") as ask,
-            patch("dgcloud.onboarding.run", return_value=0) as setup,
+            patch("vp.onboarding.run", return_value=0) as setup,
             redirect_stdout(io.StringIO()) as out,
         ):
             for command in ("init --owner", "init --worker", "init"):
@@ -536,7 +536,7 @@ class Accounts(unittest.TestCase):
                 return_value={"account": self.email, "project": "one-project"},
             ),
             patch("builtins.input", return_value=""),
-            patch("dgcloud.onboarding.run") as setup,
+            patch("vp.onboarding.run") as setup,
         ):
             self.invoke("init --owner")
             setup.assert_not_called()
@@ -552,7 +552,7 @@ class Accounts(unittest.TestCase):
                     for p in ("one-project", "other-project")
                 ],
             ),
-            patch("dgcloud.onboarding.run") as setup,
+            patch("vp.onboarding.run") as setup,
         ):
             self.assertEqual(self.invoke("init --owner"), 1)
             setup.assert_not_called()
@@ -604,7 +604,7 @@ class ShortcutMigration(unittest.TestCase):
             path = Path(tmp) / ".ssh/config"
             ssh_config.sync(
                 "cpu",
-                "dgcloud-cpu-111-22",
+                "vp-cpu-111-22",
                 "1",
                 project="first-project",
                 account="old@example.org",
@@ -617,7 +617,7 @@ class ShortcutMigration(unittest.TestCase):
             with accounts.credentials(settings, temporary=True):
                 ssh_config.sync(
                     "cpu",
-                    "dgcloud-cpu-333-44",
+                    "vp-cpu-333-44",
                     "2",
                     project=settings.project,
                     account=settings.account,
@@ -654,9 +654,9 @@ class ShortcutMigration(unittest.TestCase):
                     "subprocess.run", return_value=subprocess.CompletedProcess([], 0)
                 ),
             ):
-                block = ssh_config.alias("allocate-cpu-123-45", "1", short="cpu", **old)
-                path.write_text(block.replace("vp cpu", "allocate cpu") + other)
-                ssh_config.sync("cpu", "allocate-cpu-456-78", "2", **new)
+                block = ssh_config.alias("vp-cpu-123-45", "1", short="cpu", **old)
+                path.write_text(block + other)
+                ssh_config.sync("cpu", "vp-cpu-456-78", "2", **new)
                 for kind in ("cpu", "gpu"):
                     for label, scope in (("personal", new), ("work", old)):
                         settings = config.Settings(
@@ -667,7 +667,7 @@ class ShortcutMigration(unittest.TestCase):
                         )
                         with accounts.credentials(settings):
                             ssh_config.sync(
-                                kind, f"dgcloud-{kind}-789-10", "3", **scope
+                                kind, f"vp-{kind}-789-10", "3", **scope
                             )
             state = {
                 "accounts": {
@@ -689,5 +689,5 @@ class ShortcutMigration(unittest.TestCase):
                     self.assertIn(
                         "--project=" + state["accounts"][label]["project"], page
                     )
-            self.assertIn("allocate-cpu-123-45", path.read_text())
+            self.assertIn("vp-cpu-123-45", path.read_text())
             self.assertTrue(path.read_text().endswith(other))

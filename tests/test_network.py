@@ -5,19 +5,19 @@ import subprocess
 import unittest
 from unittest.mock import Mock, patch
 
-from dgcloud import network
-from dgcloud.cloud import ApiError
+from vp import network
+from vp.cloud import ApiError
 
 PROJECT = "research-lab"
-WORKFLOW = f"projects/{PROJECT}/locations/europe-west1/workflows/allocate-nat-cleanup"
-WORKER = f"allocate-worker@{PROJECT}.iam.gserviceaccount.com"
-CLEANUP = f"allocate-cleanup@{PROJECT}.iam.gserviceaccount.com"
+WORKFLOW = f"projects/{PROJECT}/locations/europe-west1/workflows/vp-nat-cleanup"
+WORKER = f"vp-worker@{PROJECT}.iam.gserviceaccount.com"
+CLEANUP = f"vp-cleanup@{PROJECT}.iam.gserviceaccount.com"
 REGION = "asia-east1"
 VPC = "project/global/networks/default"
 SUBNET = f"project/regions/{REGION}/subnetworks/default"
 SUB = {"network": VPC, "selfLink": SUBNET}
 ID = "abc12345-1234-4321-8000-abcdef123456"
-NAME = "allocate-" + ID
+NAME = "vp-" + ID
 NAT = {
     "name": NAME,
     "natIpAllocateOption": "AUTO_ONLY",
@@ -170,7 +170,7 @@ class NatSetup(unittest.TestCase):
         )
         self.manager = {
             "state": "ACTIVE",
-            "labels": {"managed_by": "allocate"},
+            "labels": {"managed_by": "vp"},
             "serviceAccount": f"projects/{PROJECT}/serviceAccounts/123456",
             "sourceContents": network.SOURCE.read_text(),
         }
@@ -185,8 +185,8 @@ class NatSetup(unittest.TestCase):
                 "members": ["serviceAccount:" + identity],
             }
             for name, identity in (
-                ("allocateNatCleanup", CLEANUP),
-                ("allocateNatInvoker", WORKER),
+                ("vpNatCleanup", CLEANUP),
+                ("vpNatInvoker", WORKER),
             )
         ]
 
@@ -198,8 +198,8 @@ class NatSetup(unittest.TestCase):
             [
                 f"https://workflows.googleapis.com/v1/{WORKFLOW}",
                 f"https://iam.googleapis.com/v1/projects/{PROJECT}/serviceAccounts/{CLEANUP}",
-                f"https://iam.googleapis.com/v1/projects/{PROJECT}/roles/allocateNatCleanup",
-                f"https://iam.googleapis.com/v1/projects/{PROJECT}/roles/allocateNatInvoker",
+                f"https://iam.googleapis.com/v1/projects/{PROJECT}/roles/vpNatCleanup",
+                f"https://iam.googleapis.com/v1/projects/{PROJECT}/roles/vpNatInvoker",
             ],
         )
         calls = [call.args[0] for call in self.runner.call_args_list]
@@ -207,7 +207,7 @@ class NatSetup(unittest.TestCase):
             self.assertIn("--account=operator@example.org", command)
             self.assertIn(f"--project={PROJECT}", command)
         self.assertEqual(
-            calls[1][1:5], ["iam", "service-accounts", "create", "allocate-cleanup"]
+            calls[1][1:5], ["iam", "service-accounts", "create", "vp-cleanup"]
         )
         self.assertIn("--member=serviceAccount:" + CLEANUP, calls[3])
         self.assertIn(
@@ -216,11 +216,11 @@ class NatSetup(unittest.TestCase):
         )
         self.assertIn("--member=serviceAccount:" + WORKER, calls[5])
         self.assertEqual(
-            calls[-1][1:4], ["workflows", "deploy", "allocate-nat-cleanup"]
+            calls[-1][1:4], ["workflows", "deploy", "vp-nat-cleanup"]
         )
         self.assertIn("--service-account=" + CLEANUP, calls[-1])
         self.assertIn("--location=europe-west1", calls[-1])
-        self.assertIn("--labels=managed_by=allocate", calls[-1])
+        self.assertIn("--labels=managed_by=vp", calls[-1])
         self.assertIn("--source=" + str(network.SOURCE), calls[-1])
 
     def test_readiness_and_repeat_setup_use_only_reads(self):
@@ -247,7 +247,7 @@ class NatSetup(unittest.TestCase):
 
     def test_foreign_workflow_or_worker_identity_stops_before_mutation(self):
         cloud = client(dict(self.manager, labels={}))
-        with self.assertRaisesRegex(ValueError, "outside dgcloud"):
+        with self.assertRaisesRegex(ValueError, "outside vp"):
             network.setup(cloud)
         cloud.account = WORKER
         with self.assertRaisesRegex(ValueError, "Workers cannot"):
@@ -270,7 +270,7 @@ class NatSetup(unittest.TestCase):
         source = network.SOURCE.read_text()
         self.assertIn('project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}', source)
         self.assertIn(
-            'owner: ${"allocate-" + sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")}',
+            'owner: ${"vp-" + sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")}',
             source,
         )
         self.assertNotIn("args.project", source)

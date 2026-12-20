@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dgcloud import deploy_keys, transfer
+from vp import deploy_keys, transfer
 
 
 class Transfers(unittest.TestCase):
@@ -33,10 +33,10 @@ class Transfers(unittest.TestCase):
     def test_plan_does_not_connect(self):
         with (
             patch(
-                "dgcloud.lifecycle.select",
-                return_value={"name": "dgcloud-gpu-1-1", "status": "RUNNING"},
+                "vp.lifecycle.select",
+                return_value={"name": "vp-gpu-1-1", "status": "RUNNING"},
             ),
-            patch("dgcloud.lifecycle.connection") as connect,
+            patch("vp.lifecycle.connection") as connect,
         ):
             transfer.existing(
                 SimpleNamespace(account="user", project="test"),
@@ -48,7 +48,7 @@ class Transfers(unittest.TestCase):
 
     def test_copy_pins_identity_and_disables_agent(self):
         cloud = SimpleNamespace(project="project", account="user")
-        vm = {"name": "dgcloud-gpu-1-2", "id": "123", "zone": "us-west4-a"}
+        vm = {"name": "vp-gpu-1-2", "id": "123", "zone": "us-west4-a"}
 
         def run(cmd, **kwargs):
             wrapper = Path(cmd[cmd.index("-e") + 1]).read_text()
@@ -65,9 +65,9 @@ class Transfers(unittest.TestCase):
             return SimpleNamespace(returncode=0)
 
         with (
-            patch("dgcloud.ssh_config.alias", return_value="Host gpu") as alias,
-            patch("dgcloud.accounts.ssh_name", return_value="gpu"),
-            patch("dgcloud.transfer.subprocess.run", side_effect=run),
+            patch("vp.ssh_config.alias", return_value="Host gpu") as alias,
+            patch("vp.accounts.ssh_name", return_value="gpu"),
+            patch("vp.transfer.subprocess.run", side_effect=run),
         ):
             transfer.copy(cloud, vm, Path("/tmp/data"), ".", True)
             alias.assert_called_once_with(
@@ -83,8 +83,8 @@ class Transfers(unittest.TestCase):
     def test_nested_key_scoped_to_one_owner_project_and_worker(self):
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch("dgcloud.deploy_keys.subprocess.run") as send,
-            patch("dgcloud.leases.save"),
+            patch("vp.deploy_keys.subprocess.run") as send,
+            patch("vp.leases.save"),
         ):
             key = Path(tmp) / "fixture"
             key.write_text("fixture")
@@ -95,7 +95,7 @@ class Transfers(unittest.TestCase):
                 "owner": "owner",
                 "project": "lab",
                 "id": "10",
-                "name": "dgcloud-gpu-2-1",
+                "name": "vp-gpu-2-1",
                 "save_key": "fp",
             }
             host = (lease.copy(), ["ssh"], [])
@@ -111,24 +111,24 @@ class Transfers(unittest.TestCase):
 
     def test_worker_uses_private_route_from_either_end(self):
         rows = [
-            {"name": f"dgcloud-{kind}-1-2", "id": str(i), "status": "RUNNING"}
+            {"name": f"vp-{kind}-1-2", "id": str(i), "status": "RUNNING"}
             for i, kind in enumerate(("cpu", "gpu"))
         ]
         cloud = SimpleNamespace(account="worker", project="test")
         for i in (0, 1):
             with (
-                patch("dgcloud.lifecycle.inventory", return_value=rows),
-                patch("dgcloud.lifecycle.local_name", return_value=rows[i]["name"]),
+                patch("vp.lifecycle.inventory", return_value=rows),
+                patch("vp.lifecycle.local_name", return_value=rows[i]["name"]),
                 patch(
-                    "dgcloud.metadata.read",
+                    "vp.metadata.read",
                     side_effect=[(str(i), None), ("test", None)],
                 ),
-                patch("dgcloud.peers.root", return_value=Path.cwd()),
+                patch("vp.peers.root", return_value=Path.cwd()),
                 patch(
-                    "dgcloud.peers.transport", return_value=(["ssh", "-a"], "10.1.1.1")
+                    "vp.peers.transport", return_value=(["ssh", "-a"], "10.1.1.1")
                 ) as route,
-                patch("dgcloud.transfer.subprocess.run") as run,
-                patch("dgcloud.lifecycle.connection") as iap,
+                patch("vp.transfer.subprocess.run") as run,
+                patch("vp.lifecycle.connection") as iap,
             ):
                 transfer.existing(cloud, "cpu:README.md", "gpu:README.md", False)
                 iap.assert_not_called()
@@ -136,7 +136,7 @@ class Transfers(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0][-1 - i], "10.1.1.1:README.md")
 
     def test_permanent_denial_stops_immediately(self):
-        from dgcloud import project
+        from vp import project
 
         denied = SimpleNamespace(
             returncode=1, stderr=b"Required 'compute.instances.get' permission"
@@ -152,12 +152,12 @@ class Transfers(unittest.TestCase):
             sleep.assert_not_called()
 
     def test_pairing_preserves_temporary_account_in_parallel_queries(self):
-        from dgcloud import accounts, config, peers
+        from vp import accounts, config, peers
         import json
         import os
 
         rows = [
-            {"name": f"dgcloud-{kind}-1-2", "id": str(i + 1), "status": "RUNNING",
+            {"name": f"vp-{kind}-1-2", "id": str(i + 1), "status": "RUNNING",
              "networkInterfaces": [{"networkIP": f"10.0.0.{i + 1}"}]}
             for i, kind in enumerate(("cpu", "gpu"))
         ]
@@ -183,13 +183,13 @@ class Transfers(unittest.TestCase):
             tempfile.TemporaryDirectory() as tmp,
             patch.object(Path, "home", return_value=Path(tmp)),
             patch.dict(os.environ, {}, clear=True),
-            patch("dgcloud.lifecycle.inventory", return_value=rows + [
-                dict(rows[0], name="dgcloud-cpu-3-4", id="3")
+            patch("vp.lifecycle.inventory", return_value=rows + [
+                dict(rows[0], name="vp-cpu-3-4", id="3")
             ]),
-            patch("dgcloud.lifecycle.local_name", return_value=None),
-            patch("dgcloud.ownership.owner_id", return_value="a" * 32),
-            patch("dgcloud.transfer.route_for", side_effect=route),
-            patch("dgcloud.peers.subprocess.run", side_effect=invoke),
+            patch("vp.lifecycle.local_name", return_value=None),
+            patch("vp.ownership.owner_id", return_value="a" * 32),
+            patch("vp.transfer.route_for", side_effect=route),
+            patch("vp.peers.subprocess.run", side_effect=invoke),
             accounts.credentials(settings, temporary=True),
         ):
             with self.assertRaisesRegex(ValueError, "Expected one running peer"):
@@ -202,21 +202,21 @@ class Transfers(unittest.TestCase):
             self.assertTrue(all("CLOUDSDK_ACTIVE_CONFIG_NAME=work" in r for r in routes))
 
     def test_shell_uses_paired_worker_only(self):
-        from dgcloud import peers
+        from vp import peers
 
         rows = [
-            {"name": f"dgcloud-{kind}-1-2", "id": str(i), "status": "RUNNING"}
+            {"name": f"vp-{kind}-1-2", "id": str(i), "status": "RUNNING"}
             for i, kind in enumerate(("cpu", "gpu"))
         ]
         cloud = SimpleNamespace(project="work")
         with (
-            patch("dgcloud.lifecycle.inventory", return_value=rows),
-            patch("dgcloud.lifecycle.local_name", return_value=rows[0]["name"]),
+            patch("vp.lifecycle.inventory", return_value=rows),
+            patch("vp.lifecycle.local_name", return_value=rows[0]["name"]),
             patch(
-                "dgcloud.metadata.read", side_effect=[("0", None), ("work", None)] * 2
+                "vp.metadata.read", side_effect=[("0", None), ("work", None)] * 2
             ),
-            patch("dgcloud.peers.transport", return_value=None) as route,
-            patch("dgcloud.peers.subprocess.call", return_value=0) as run,
+            patch("vp.peers.transport", return_value=None) as route,
+            patch("vp.peers.subprocess.call", return_value=0) as run,
         ):
             with self.assertRaisesRegex(RuntimeError, "vp ssh gpu --pair"):
                 peers.login(cloud, "gpu", None)

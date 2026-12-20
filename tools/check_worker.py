@@ -9,9 +9,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dgcloud import gcp_setup, lifecycle, network, project, worker
-from dgcloud.cloud import ApiError
-from dgcloud.ownership import owner_id
+from vp import gcp_setup, lifecycle, network, project, worker
+from vp.cloud import ApiError
+from vp.ownership import owner_id
 from tests.test_gcp_setup import PLANNING, Fixture
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -33,8 +33,8 @@ def setup():
 def setup_result(reader, role, bound):
     cloud = Fixture()
     names = {
-        "inventory": "allocateWorkerInventory",
-        "planning": "allocateWorkerPlanning",
+        "inventory": "vpWorkerInventory",
+        "planning": "vpWorkerPlanning",
     }
     permissions = PLANNING if reader == "planning" else ("compute.instances.list",)
     grants = {
@@ -97,17 +97,17 @@ def inventory():
         "zone": "zones/us-west4-a",
         "id": "1",
         "labels": {
-            "allocate-owner": owner,
-            "workload": "allocate-cpu",
-            "allocate-lease": "1" * 32,
+            "vp-owner": owner,
+            "workload": "vp-cpu",
+            "vp-lease": "1" * 32,
         },
-        "metadata": {"items": [{"key": "allocate-owner", "value": owner}]},
+        "metadata": {"items": [{"key": "vp-owner", "value": owner}]},
     }
     for earlier in snapshots([False, True]):
         for last in ("empty", "populated", "denied", "partial", "warning"):
             pages, inputs = [], []
             for i, present in enumerate((*earlier, last == "populated")):
-                rows = [f"allocate-cpu-1-{i}"] if present else []
+                rows = [f"vp-cpu-1-{i}"] if present else []
                 page = {
                     "items": {
                         "zone": {"instances": [dict(vm, name=name) for name in rows]}
@@ -143,7 +143,7 @@ def reservations():
     def holder(vm):
         return [vm["name"], vm.get("id")]
 
-    vm = {"name": "worker", "id": "1", "labels": {"allocate-tunnel": "test"}}
+    vm = {"name": "worker", "id": "1", "labels": {"vp-tunnel": "test"}}
     missing = {k: v for k, v in vm.items() if k != "id"}
     for seen in snapshots([vm, dict(vm, id="2"), dict(vm, name="other"), missing]):
         pages = [
@@ -162,14 +162,14 @@ def reservations():
 
 
 def images():
-    family = "allocate-demo-cpu"
+    family = "vp-demo-cpu"
     flags = list(itertools.product([True, False], repeat=2))
     for seen in snapshots(flags):
         items = []
         outcomes = {None: None}
         for i, (verified, tools) in enumerate(seen):
             name = f"{family}-{i:016x}"
-            labels = {"managed-by": "allocate", "verified": "yes" if verified else "no"}
+            labels = {"managed-by": "vp", "verified": "yes" if verified else "no"}
             if tools:
                 labels["tunnel"] = "yes"
             items.append(

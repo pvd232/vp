@@ -8,12 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dgcloud import peers
+from vp import peers
 
 
 def vm(role, n):
     return {
-        "name": f"dgcloud-{role}-1-{n}",
+        "name": f"vp-{role}-1-{n}",
         "status": "RUNNING",
         "id": str(n),
         "networkInterfaces": [{"networkIP": f"10.0.0.{n}"}],
@@ -44,10 +44,10 @@ class PairLaunch(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as home,
             patch.object(Path, "home", return_value=Path(home)),
-            patch("dgcloud.ownership.owner_id", return_value=owner) as identity,
-            patch("dgcloud.lifecycle.inventory", return_value=[cpu]) as rows,
-            patch("dgcloud.lifecycle.local_name", return_value=None) as local,
-            patch("dgcloud.transfer.route_for", return_value=("worker", "Host worker")),
+            patch("vp.ownership.owner_id", return_value=owner) as identity,
+            patch("vp.lifecycle.inventory", return_value=[cpu]) as rows,
+            patch("vp.lifecycle.local_name", return_value=None) as local,
+            patch("vp.transfer.route_for", return_value=("worker", "Host worker")),
             patch.object(peers, "configure", side_effect=configure),
             patch.object(peers.subprocess, "run", side_effect=invoke),
         ):

@@ -5,7 +5,7 @@ import hashlib
 import subprocess
 from unittest.mock import patch
 
-from dgcloud import git_sync, preempt, recovery, restore
+from vp import git_sync, preempt, recovery, restore
 from tests.test_worker import WorkerCase, git
 
 

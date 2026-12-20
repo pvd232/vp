@@ -11,9 +11,9 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from dgcloud import pricing
-from dgcloud.cloud import ApiError, Cloud
-from dgcloud.config import Settings
+from vp import pricing
+from vp.cloud import ApiError, Cloud
+from vp.config import Settings
 
 SETTINGS = Settings(
     project="example-project",
@@ -297,18 +297,18 @@ class PricingTests(unittest.TestCase):
             self.assertEqual(plan.call_args.args[1].machine, "e2-standard-4")
 
     def test_cli_returns_before_allocation(self):
-        cli = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
+        cli = Path(__file__).resolve().parents[1] / "vp/cli.py"
         with (
             patch.object(
                 sys,
                 "argv",
                 [str(cli), "spot", "gpu", "--region", VEGAS, "--refresh", "--json"],
             ),
-            patch("dgcloud.config.resolve", return_value=SETTINGS),
+            patch("vp.config.resolve", return_value=SETTINGS),
             patch("os.umask"),
-            patch("dgcloud.cloud.Cloud") as cloud,
+            patch("vp.cloud.Cloud") as cloud,
             patch.object(pricing, "compare", return_value={}) as query,
-            patch("dgcloud.leases.admit") as launch,
+            patch("vp.leases.admit") as launch,
             redirect_stdout(StringIO()) as output,
         ):
             runpy.run_path(str(cli), run_name="__main__")

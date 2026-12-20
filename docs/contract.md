@@ -10,10 +10,10 @@ The current candidate covers phases 1 through 6. The [onboarding](onboarding.md)
 
 | ID | Required behavior | Implementation |
 | --- | --- | --- |
-| AL-REQ-01 | One command surface for CPU and GPU, with shared planning, receipts, SSH, images, leases and networking. No dependency on any particular checkout or developer account. | [CLI](../dgcloud/cli.py), [worker](../dgcloud/worker.py), [receipt](../dgcloud/receipt.py) |
-| AL-REQ-02 | Use one resolved project and principal per command. CLI options override repository values, user preferences and the active gcloud context. Defaults fill remaining fields. Reject missing or conflicting identities before provisioning. | [Settings](../dgcloud/config.py), [Cloud](../dgcloud/cloud.py) |
-| AL-REQ-03 | Infer checkout and account on first use. Repeating initialization must preserve existing settings. Doctor and plans leave cloud resources unchanged. Administrator setup uses the existing network lifecycle. Existing-only mode refuses a missing gateway. | [Onboarding](../dgcloud/onboarding.py), [Cloud checks](../dgcloud/gcp_setup.py), [IAP](../dgcloud/iap.py), [NAT](../dgcloud/network.py) |
-| AL-REQ-04 | Pin the selected Git branch to its commit. Preserve local edits on the sender. Use the committed manifests for cache selection and the committed VIPER destination for recovery. | [Git](../dgcloud/git_access.py), [images](../dgcloud/project.py), [VIPER](../dgcloud/viper_setup.py), [recovery](../dgcloud/preempt.py) |
+| AL-REQ-01 | One command surface for CPU and GPU, with shared planning, receipts, SSH, images, leases and networking. No dependency on any particular checkout or developer account. | [CLI](../vp/cli.py), [worker](../vp/worker.py), [receipt](../vp/receipt.py) |
+| AL-REQ-02 | Use one resolved project and principal per command. CLI options override repository values, user preferences and the active gcloud context. Defaults fill remaining fields. Reject missing or conflicting identities before provisioning. | [Settings](../vp/config.py), [Cloud](../vp/cloud.py) |
+| AL-REQ-03 | Infer checkout and account on first use. Repeating initialization must preserve existing settings. Doctor and plans leave cloud resources unchanged. Administrator setup uses the existing network lifecycle. Existing-only mode refuses a missing gateway. | [Onboarding](../vp/onboarding.py), [Cloud checks](../vp/gcp_setup.py), [IAP](../vp/iap.py), [NAT](../vp/network.py) |
+| AL-REQ-04 | Pin the selected Git branch to its commit. Preserve local edits on the sender. Use the committed manifests for cache selection and the committed VIPER destination for recovery. | [Git](../vp/git_access.py), [images](../vp/project.py), [VIPER](../vp/viper_setup.py), [recovery](../vp/preempt.py) |
 
 ## Behavior to preserve
 

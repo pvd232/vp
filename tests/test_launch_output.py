@@ -11,9 +11,9 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
-from dgcloud import progress
+from vp import progress
 
-SYNC = Path(__file__).resolve().parents[1] / "dgcloud/scripts/sync_environment.sh"
+SYNC = Path(__file__).resolve().parents[1] / "vp/scripts/sync_environment.sh"
 
 
 class SetupOutput(unittest.TestCase):
@@ -200,7 +200,7 @@ class SetupOutput(unittest.TestCase):
                         "-c",
                         f"echo syncing; exit {status}",
                     ],
-                    env=dict(os.environ, DGCLOUD_VERBOSE="1"),
+                    env=dict(os.environ, VP_VERBOSE="1"),
                     cwd=tmp,
                     check=False,
                     capture_output=True,

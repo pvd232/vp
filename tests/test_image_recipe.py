@@ -7,8 +7,8 @@ import tarfile
 import unittest
 from unittest.mock import Mock, patch
 
-from dgcloud import image_recipe as recipe
-from dgcloud import project
+from vp import image_recipe as recipe
+from vp import project
 from tests.test_images import BASE, FILES
 
 
@@ -16,7 +16,7 @@ class Recipe(unittest.TestCase):
     def setUp(self):
         recipe.fetch.cache_clear()
         self.addCleanup(recipe.fetch.cache_clear)
-        self.enterContext(patch.dict(os.environ, DGCLOUD_IMAGE_RECIPE=recipe.DEFAULT))
+        self.enterContext(patch.dict(os.environ, VP_IMAGE_RECIPE=recipe.DEFAULT))
 
     def test_private_payload_and_recipe_identity(self):
         for tunnel in (False, True):
@@ -40,7 +40,7 @@ class Recipe(unittest.TestCase):
         data = project.payload(inputs)
         pin = hashlib.sha256(data).hexdigest()
         with (
-            patch.dict(os.environ, DGCLOUD_IMAGE_RECIPE=pin),
+            patch.dict(os.environ, VP_IMAGE_RECIPE=pin),
             patch("urllib.request.urlopen", return_value=io.BytesIO(data)) as fetch,
         ):
             new, _, files = project.image_spec(cloud, "demo", FILES)

@@ -5,13 +5,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import deploy_keys, leases
+from vp import deploy_keys, leases
 
 
 class DeployKeys(unittest.TestCase):
     def setUp(self):
         self.lease = {
-            "name": "dgcloud-cpu-10-1",
+            "name": "vp-cpu-10-1",
             "id": "101",
             "owner": "a" * 32,
             "project": "demo",
@@ -55,7 +55,7 @@ class DeployKeys(unittest.TestCase):
 
     def test_expired_worker_requires_absent_disk_and_vm(self):
         deploy_keys.provision(self.host, self.lease, self.origin)
-        current = dict(self.lease, name="dgcloud-gpu-10-2")
+        current = dict(self.lease, name="vp-gpu-10-2")
         cloud = Mock(project="demo")
         cloud.call.return_value = {}
         with patch.object(leases, "resources", side_effect=[(None, {}), (None, None)]):
@@ -66,7 +66,7 @@ class DeployKeys(unittest.TestCase):
 
     def test_keep_parent_key_until_last_child_disappears(self):
         deploy_keys.provision(self.host, self.lease, self.origin)
-        current = dict(self.lease, name="dgcloud-gpu-10-2")
+        current = dict(self.lease, name="vp-gpu-10-2")
         cloud = Mock(project="demo")
         cloud.call.return_value = {
             "items": {"zone": {"instances": [{"name": "child"}]}}

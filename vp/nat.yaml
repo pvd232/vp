@@ -1,0 +1,170 @@
+# Only this execution may remove its unique router. An existing NAT never enters this path.
+main:
+  params: [args]
+  steps:
+    - init:
+        assign:
+          - project: ${sys.get_env("GOOGLE_CLOUD_PROJECT_ID")}
+          - region: ${args.region}
+          - owner: ${"vp-" + sys.get_env("GOOGLE_CLOUD_WORKFLOW_EXECUTION_ID")}
+          - base: ${"https://www.googleapis.com/compute/v1/projects/" + project}
+          - subnet: ${base + "/regions/" + region + "/subnetworks/default"}
+          - network: ${base + "/global/networks/default"}
+          - idle: false
+    - guard:
+        switch:
+          - condition: ${project == "" or not(text.match_regex(region, "^[a-z]+-[a-z]+[0-9]+$"))}
+            raise: "Invalid project or region"
+    - provision:
+        call: googleapis.compute.v1.routers.insert
+        args:
+          project: ${project}
+          region: ${region}
+          body:
+            name: ${owner}
+            description: ${owner}
+            network: ${network}
+            nats:
+              - name: ${owner}
+                natIpAllocateOption: AUTO_ONLY
+                sourceSubnetworkIpRangesToNat: LIST_OF_SUBNETWORKS
+                subnetworks:
+                  - name: ${subnet}
+                    sourceIpRangesToNat: [PRIMARY_IP_RANGE]
+    - identity:
+        call: googleapis.compute.v1.routers.get
+        args:
+          project: ${project}
+          region: ${region}
+          router: ${owner}
+        result: original
+    - startupGrace:
+        call: sys.sleep
+        args:
+          seconds: 90
+    - inspect:
+        try:
+          call: inUse
+          args:
+            base: ${base}
+            subnet: ${subnet}
+          result: busy
+        retry:
+          predicate: ${http.default_retry_predicate}
+          max_retries: 10
+          backoff:
+            initial_delay: 5
+            max_delay: 300
+            multiplier: 2
+    - decide:
+        switch:
+          - condition: ${busy}
+            next: busyWait
+          - condition: ${not(idle)}
+            next: mark
+        next: reread
+    - busyWait:
+        assign:
+          - idle: false
+    - waitForRelease:
+        call: sys.sleep
+        args:
+          seconds: 240
+        next: inspect
+    - mark:
+        assign:
+          - idle: true
+    - confirmIdle:
+        call: sys.sleep
+        args:
+          seconds: 30
+        next: inspect
+    - reread:
+        call: googleapis.compute.v1.routers.get
+        args:
+          project: ${project}
+          region: ${region}
+          router: ${owner}
+        result: current
+    - check:
+        switch:
+          - condition: ${current.id != original.id or current.description != owner or current.network != network}
+            raise: "Router ownership changed"
+          - condition: ${len(current.nats) != 1 or current.nats[0].name != owner or current.nats[0].natIpAllocateOption != "AUTO_ONLY"}
+            raise: "Gateway ownership changed"
+          - condition: ${len(current.nats[0].subnetworks) != 1 or current.nats[0].subnetworks[0].name != subnet}
+            raise: "Subnet coverage changed"
+          - condition: ${len(default(map.get(current,"interfaces"), [])) + len(default(map.get(current,"bgpPeers"), [])) > 0}
+            raise: "Router now serves additional resources"
+    - finalCheck:
+        call: inUse
+        args:
+          base: ${base}
+          subnet: ${subnet}
+        result: attached
+    - retain:
+        switch:
+          - condition: ${attached}
+            next: busyWait
+    - release:
+        call: googleapis.compute.v1.routers.delete
+        args:
+          project: ${project}
+          region: ${region}
+          router: ${owner}
+    - done:
+        return: ${owner}
+
+# Include private VMs launched outside this client. Partial results cannot prove idleness.
+inUse:
+  params: [base, subnet]
+  steps:
+    - begin:
+        assign:
+          - token: ""
+          - noZones: {}
+    - listPage:
+        call: http.get
+        args:
+          url: ${base + "/aggregated/instances"}
+          auth:
+            type: OAuth2
+          query:
+            fields: "items/*/instances(networkInterfaces(subnetwork,accessConfigs)),nextPageToken,unreachables"
+            pageToken: ${token}
+        result: response
+    - incomplete:
+        switch:
+          - condition: ${len(default(map.get(response.body,"unreachables"), [])) > 0}
+            return: true
+    - groups:
+        assign:
+          - zones: ${default(map.get(response.body,"items"), noZones)}
+    - scan:
+        for:
+          value: zone
+          in: ${keys(zones)}
+          steps:
+            - instances:
+                for:
+                  value: instance
+                  in: ${default(map.get(zones[zone],"instances"), [])}
+                  steps:
+                    - interfaces:
+                        for:
+                          value: nic
+                          in: ${instance.networkInterfaces}
+                          steps:
+                            - dependent:
+                                switch:
+                                  - condition: ${map.get(nic,"subnetwork") == subnet and len(default(map.get(nic,"accessConfigs"), [])) == 0}
+                                    return: true
+    - more:
+        assign:
+          - token: ${map.get(response.body,"nextPageToken")}
+    - paginate:
+        switch:
+          - condition: ${token != null and token != ""}
+            next: listPage
+    - empty:
+        return: false

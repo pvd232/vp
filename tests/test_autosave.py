@@ -8,7 +8,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import autosave
+from vp import autosave
 
 
 class Autosave(unittest.TestCase):
@@ -35,7 +35,7 @@ class Autosave(unittest.TestCase):
             [
                 autosave.sys.executable,
                 "-IBu",
-                autosave.ROOT / "dgcloud/preempt.py",
+                autosave.ROOT / "vp/preempt.py",
                 "--checkpoint",
                 "42",
             ],

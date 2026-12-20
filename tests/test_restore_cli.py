@@ -8,9 +8,9 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import config, onboarding, restore
+from vp import config, onboarding, restore
 
-CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
+CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
 
 
 class RestoreCLI(unittest.TestCase):
@@ -22,7 +22,7 @@ class RestoreCLI(unittest.TestCase):
             patch.object(onboarding, "repository", return_value=self.repo)
         )
         self.settings = self.enterContext(patch.object(config, "resolve"))
-        self.client = self.enterContext(patch("dgcloud.cloud.Cloud"))
+        self.client = self.enterContext(patch("vp.cloud.Cloud"))
         self.run_restore = self.enterContext(patch.object(restore, "run"))
         self.cli = runpy.run_path(str(CLI))
 

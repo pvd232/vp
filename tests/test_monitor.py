@@ -6,7 +6,7 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-from dgcloud import lifecycle, pricing
+from vp import lifecycle, pricing
 from tests.test_lifecycle import at
 
 
@@ -14,7 +14,7 @@ class Monitor(unittest.TestCase):
     def setUp(self):
         self.cloud = Mock(account="private@example.invalid", token="private-token")
         self.vm = {
-            "name": "allocate-cpu-1-2",
+            "name": "vp-cpu-1-2",
             "zone": "us-west4-b",
             "status": "RUNNING",
             "creationTimestamp": at(100),
@@ -82,7 +82,7 @@ class Monitor(unittest.TestCase):
     def test_gpu_cost_uses_selected_compute_rate_and_actual_disk(self):
         self.rates["g2-standard-4"] = {"us-west4": {"standard": 0.9, "spot": 0.3}}
         self.vm.update(
-            name="allocate-gpu-1-2",
+            name="vp-gpu-1-2",
             machineType="machineTypes/g2-standard-4",
             disks=[{"boot": True, "diskSizeGb": "120"}],
         )
@@ -99,7 +99,7 @@ class Monitor(unittest.TestCase):
     def test_partial_failure(self):
         other = dict(
             self.vm,
-            name="allocate-gpu-1-3",
+            name="vp-gpu-1-3",
             lastStartTimestamp="private-invalid-timestamp",
         )
         self.inventory.return_value = [other, self.vm]
@@ -138,7 +138,7 @@ class Monitor(unittest.TestCase):
         ):
             for values, reason in common + specific:
                 with self.subTest(action=action.__name__, values=values):
-                    broken = dict(self.vm, name="allocate-gpu-1-3", **values)
+                    broken = dict(self.vm, name="vp-gpu-1-3", **values)
                     self.inventory.return_value = [self.vm, broken]
                     good, failed = self.report(action, *options, exit_code=1)
                     self.assertGreater(good[field], 0)
@@ -162,7 +162,7 @@ class Monitor(unittest.TestCase):
     def test_stopped_and_queued(self):
         queued = dict(
             self.vm,
-            name="allocate-gpu-1-3",
+            name="vp-gpu-1-3",
             status="PENDING",
             scheduling={"provisioningModel": "FLEX_START"},
         )
@@ -183,7 +183,7 @@ class Monitor(unittest.TestCase):
         self.assertEqual(running["billable_seconds"], 60)
 
     def test_incomplete_rates_preserve_other_costs(self):
-        unpriced = dict(self.vm, name="allocate-cpu-2-2", zone="us-east4-a")
+        unpriced = dict(self.vm, name="vp-cpu-2-2", zone="us-east4-a")
         self.inventory.return_value = [self.vm, unpriced]
         good, failed = self.report(lifecycle.cost, None, exit_code=1)
         self.assertGreater(good["cost_usd"], 0)

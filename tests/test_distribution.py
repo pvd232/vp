@@ -10,7 +10,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import __version__, cli, worker
+from vp import __version__, cli, worker
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,7 +20,7 @@ class Distribution(unittest.TestCase):
         """The public tool and its standalone worker report the package version."""
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
         self.assertEqual(project["name"], "vp")
-        self.assertEqual(project["scripts"], {"vp": "dgcloud.cli:entrypoint"})
+        self.assertEqual(project["scripts"], {"vp": "vp.cli:entrypoint"})
         self.assertEqual(project["version"], __version__)
         self.assertEqual(project["license"], "MIT")
         self.assertIn("MIT License", (ROOT / "LICENSE").read_text())
@@ -39,13 +39,13 @@ class Distribution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name).resolve()
             for resource in worker.tools():
-                if resource != "dgcloud/nat.yaml":
+                if resource != "vp/nat.yaml":
                     path = root / resource
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
             with (
                 patch.object(worker, "ROOT", root),
-                self.assertRaisesRegex(ValueError, "dgcloud/nat.yaml"),
+                self.assertRaisesRegex(ValueError, "vp/nat.yaml"),
             ):
                 worker.package(root)
 

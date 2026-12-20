@@ -10,8 +10,8 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
 
-from dgcloud import environment, metadata, project, viper_setup
-from dgcloud.cloud import ApiError
+from vp import environment, metadata, project, viper_setup
+from vp.cloud import ApiError
 
 CONFIG = """# keep this comment
 [storage]
@@ -306,7 +306,7 @@ class SetupTests(unittest.TestCase):
 
     def test_committed_bucket_denied_uses_active_project_without_rewriting(self):
         self.path.write_text(CONFIG)
-        from dgcloud import buckets
+        from vp import buckets
 
         active = buckets.default(self.cloud)
         info = {

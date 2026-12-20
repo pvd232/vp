@@ -6,7 +6,7 @@ import threading
 import unittest
 from types import SimpleNamespace as NS
 
-from dgcloud import environment
+from vp import environment
 
 
 def snapshot(name, *members):

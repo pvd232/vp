@@ -1,4 +1,4 @@
-"""Run the printed examples through dgcloud's entry point with isolated services."""
+"""Run the printed examples through vp's entry point with isolated services."""
 
 import io
 import json
@@ -13,16 +13,16 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import __version__, lifecycle, onboarding, restore
-from dgcloud.config import Settings
-from dgcloud.examples import EXAMPLES
-from dgcloud.worker import Source, tunnel_label
+from vp import __version__, lifecycle, onboarding, restore
+from vp.config import Settings
+from vp.examples import EXAMPLES
+from vp.worker import Source, tunnel_label
 
-CLI = Path(__file__).resolve().parents[1] / "dgcloud/cli.py"
-FAMILY = "allocate-demo-cpu"
+CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
+FAMILY = "vp-demo-cpu"
 VALUES = {
     "SAVE_ID": "70c85efa29ad",
-    "VM_NAME": "allocate-gpu-1700000000-12",
+    "VM_NAME": "vp-gpu-1700000000-12",
     "IMAGE_NAME": FAMILY + "-" + "a" * 16,
 }
 REPO = Path("/projects/demo")
@@ -47,13 +47,13 @@ class ExampleInvocations(unittest.TestCase):
 
         def stub(path, result=None):
             mock = self.enterContext(
-                patch("dgcloud." + path, autospec=True, return_value=result)
+                patch("vp." + path, autospec=True, return_value=result)
             )
             self.effects[path] = mock
             return mock
 
         self.settings = Settings(project="research-lab", account="user@example.org")
-        self.client = self.enterContext(patch("dgcloud.cloud.Cloud", autospec=True))
+        self.client = self.enterContext(patch("vp.cloud.Cloud", autospec=True))
         self.cloud = self.client.return_value
         self.cloud.account = self.settings.account
         self.cloud.service_account = self.settings.service_account
@@ -95,7 +95,7 @@ class ExampleInvocations(unittest.TestCase):
             "lifecycle.inventory",
             [
                 {"name": name, "zone": "us-east4-a", "status": "PENDING"}
-                for name in ("allocate-cpu-1700000000-42", VALUES["VM_NAME"])
+                for name in ("vp-cpu-1700000000-42", VALUES["VM_NAME"])
             ],
         )
         for target in (
@@ -141,7 +141,7 @@ class ExampleInvocations(unittest.TestCase):
             "id": "1",
             "creationTimestamp": "2026-01-01",
             "status": "READY",
-            "labels": {"managed-by": "allocate", "verified": "yes"},
+            "labels": {"managed-by": "vp", "verified": "yes"},
         }
         stub(
             "project.inventory",
@@ -342,7 +342,7 @@ class ExampleInvocations(unittest.TestCase):
                 self.assertIs(install.kwargs["cloud"], self.cloud)
                 self.assertEqual(install.kwargs["verbose"], "--verbose" in words)
                 if source:
-                    from dgcloud import buckets
+                    from vp import buckets
 
                     source = replace(source, bucket=buckets.default(self.cloud))
                 self.assertEqual(install.args[2], source)
@@ -506,7 +506,7 @@ class ExampleInvocations(unittest.TestCase):
                     self.subTest(words=words),
                     patch.object(sys, "argv", [str(CLI), *words]),
                     patch(
-                        "dgcloud.worker.select_image", return_value=(None, "", None)
+                        "vp.worker.select_image", return_value=(None, "", None)
                     ) as select,
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
@@ -528,7 +528,7 @@ class ExampleInvocations(unittest.TestCase):
             patch.object(
                 sys, "argv", [str(CLI), "gpu", "--duration", "1h", "--restore"]
             ),
-            patch("dgcloud.worker.select_image", side_effect=AssertionError),
+            patch("vp.worker.select_image", side_effect=AssertionError),
             redirect_stdout(io.StringIO()) as out,
             self.assertRaisesRegex(SystemExit, "Incompatible save"),
         ):
@@ -567,8 +567,8 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["worker.install"].side_effect = install
         self.effects["leases.release"].side_effect = None
         with (
-            patch("dgcloud.deploy_keys.reap"),
-            patch("dgcloud.deploy_keys.provision", side_effect=grant),
+            patch("vp.deploy_keys.reap"),
+            patch("vp.deploy_keys.provision", side_effect=grant),
             self.assertRaises(SystemExit) as error,
         ):
             self.launch_json("cpu", ".", "--ssh")
@@ -608,7 +608,7 @@ class ExampleInvocations(unittest.TestCase):
                 with (
                     self.subTest(kind=kind, preview=preview),
                     patch(
-                        "dgcloud.git_access.github_project", return_value=url
+                        "vp.git_access.github_project", return_value=url
                     ) as lookup,
                 ):
                     admit = self.effects["leases.admit"]
@@ -650,7 +650,7 @@ class ExampleInvocations(unittest.TestCase):
 
     def test_project_upload_and_preview(self):
         for kind in ("cpu", "gpu"):
-            with patch("dgcloud.transfer.copy", return_value=None) as copy:
+            with patch("vp.transfer.copy", return_value=None) as copy:
                 args = [kind, ".", "--duration", "1h", "--scp", str(CLI)]
                 self.launch_json(*args, "--plan")
                 copy.assert_not_called()
@@ -684,14 +684,14 @@ class ExampleInvocations(unittest.TestCase):
         )
 
     def test_cpu_bucket_denial_uses_private_storage(self):
-        from dgcloud.cloud import ApiError
+        from vp.cloud import ApiError
 
         bucket = "demo-viper-123456789012"
         self.effects["worker.prepare"].return_value = replace(
             self.source, bucket=bucket
         )
         self.cloud.call.side_effect = ApiError(403, "storage.buckets.get denied")
-        from dgcloud import buckets
+        from vp import buckets
 
         selected = buckets.default(self.cloud)
         self.launch_json("cpu", "--plan")
@@ -744,16 +744,16 @@ class ExampleInvocations(unittest.TestCase):
         self.assertNotIn("tunnel", result)
 
     def running_tunnel_worker(self):
-        from dgcloud.ownership import owner_id
+        from vp.ownership import owner_id
 
         owner = owner_id(self.cloud)
         vm = {
-            "name": "allocate-cpu-123-45",
+            "name": "vp-cpu-123-45",
             "id": "42",
             "zone": "us-west4-a",
             "status": "RUNNING",
-            "labels": {"allocate-owner": owner, "keep": "yes"},
-            "metadata": {"items": [{"key": "allocate-owner", "value": owner}]},
+            "labels": {"vp-owner": owner, "keep": "yes"},
+            "metadata": {"items": [{"key": "vp-owner", "value": owner}]},
             "serviceAccounts": [{"email": self.cloud.service_account}],
             "labelFingerprint": "fingerprint",
         }
@@ -765,7 +765,7 @@ class ExampleInvocations(unittest.TestCase):
     def test_tunnel_only_attaches_and_repeats_without_relabeling(self):
         vm = self.running_tunnel_worker()
         ref = "projects/research-lab/secrets/bami-cpu-personal/versions/latest"
-        labels = {**vm["labels"], "allocate-tunnel": tunnel_label(ref)}
+        labels = {**vm["labels"], "vp-tunnel": tunnel_label(ref)}
         attached = dict(vm, labels=labels)
         page = {"items": {"zones/us-west4-a": {"instances": [attached]}}}
         self.cloud.call.side_effect = [
@@ -778,7 +778,7 @@ class ExampleInvocations(unittest.TestCase):
             page,
             self.tunnel_policy(),
         ]
-        with patch("dgcloud.progress.run_setup") as setup:
+        with patch("vp.progress.run_setup") as setup:
             for _ in range(2):
                 with (
                     patch.object(
@@ -794,7 +794,7 @@ class ExampleInvocations(unittest.TestCase):
         self.assertEqual(
             self.cloud.call.call_args_list[3].args,
             (
-                "/zones/us-west4-a/instances/allocate-cpu-123-45/setLabels",
+                "/zones/us-west4-a/instances/vp-cpu-123-45/setLabels",
                 "POST",
                 {"labels": labels, "labelFingerprint": "fingerprint"},
             ),
@@ -816,8 +816,8 @@ class ExampleInvocations(unittest.TestCase):
             "permissions": ["secretmanager.versions.access"]
         }
         for kind, name in (
-            ("cpu", "allocate-cpu-123-45"),
-            ("gpu", "dgcloud-gpu-456-78"),
+            ("cpu", "vp-cpu-123-45"),
+            ("gpu", "vp-gpu-456-78"),
         ):
             self.effects["lifecycle.local_name"].return_value = name
             fields = {
@@ -826,14 +826,14 @@ class ExampleInvocations(unittest.TestCase):
                 "instance/service-accounts/default/email": self.cloud.account,
                 "project/project-id": self.cloud.project,
                 "project/numeric-project-id": "123",
-                "instance/attributes/allocate-owner": "a" * 32,
+                "instance/attributes/vp-owner": "a" * 32,
             }
             with (
                 patch(
-                    "dgcloud.metadata.read",
+                    "vp.metadata.read",
                     side_effect=lambda path, fields=fields: (fields[path], ""),
                 ),
-                patch("dgcloud.progress.run_setup") as setup,
+                patch("vp.progress.run_setup") as setup,
             ):
                 self.cloud.call.reset_mock()
                 self.assertEqual(
@@ -864,7 +864,7 @@ class ExampleInvocations(unittest.TestCase):
                     ],
                 )
                 self.assertEqual(
-                    setup.call_args.kwargs["cwd"], Path.home() / "tools/dgcloud/dgcloud"
+                    setup.call_args.kwargs["cwd"], Path.home() / "tools/vp/vp"
                 )
                 setup.reset_mock()
                 self.cloud.call.return_value = {}
@@ -892,7 +892,7 @@ class ExampleInvocations(unittest.TestCase):
         for rows in (
             [],
             [dict(vm, status="TERMINATED")],
-            [vm, dict(vm, name="dgcloud-cpu-987-65")],
+            [vm, dict(vm, name="vp-cpu-987-65")],
         ):
             self.effects["lifecycle.inventory"].return_value = rows
             with self.assertRaises(SystemExit):
@@ -903,7 +903,7 @@ class ExampleInvocations(unittest.TestCase):
             {"id": "43"},
             {"serviceAccounts": []},
             {"labels": {}},
-            {"labels": {**vm["labels"], "allocate-tunnel": "other"}},
+            {"labels": {**vm["labels"], "vp-tunnel": "other"}},
         ):
             self.cloud.call.return_value = dict(vm, **change)
             with self.assertRaises(SystemExit):
@@ -972,7 +972,7 @@ class ExampleInvocations(unittest.TestCase):
                 )
                 holder = dict(
                     self.effects["leases.admit"].return_value,
-                    labels={"allocate-tunnel": tunnel_label(reference)},
+                    labels={"vp-tunnel": tunnel_label(reference)},
                 )
                 self.cloud.call.side_effect = [
                     {},
@@ -1005,7 +1005,7 @@ class ExampleInvocations(unittest.TestCase):
         reference = f"projects/research-lab/secrets/{secret}/versions/latest"
         holder = dict(
             self.effects["leases.admit"].return_value,
-            labels={"allocate-tunnel": tunnel_label(reference)},
+            labels={"vp-tunnel": tunnel_label(reference)},
         )
         inventory = {"items": {"zones/us-east4-a": {"instances": [holder]}}}
         self.cloud.call.side_effect = [
@@ -1027,13 +1027,13 @@ class ExampleInvocations(unittest.TestCase):
             self.assertIn("--account=user@example.org", command)
             self.assertIn("--project=research-lab", command)
             self.assertIn(
-                "--member=serviceAccount:allocate-worker@research-lab.iam.gserviceaccount.com",
+                "--member=serviceAccount:vp-worker@research-lab.iam.gserviceaccount.com",
                 command,
             )
             self.assertIn("--role=roles/secretmanager.secretAccessor", command)
             return subprocess.CompletedProcess(command, 0, "", "")
 
-        with patch("dgcloud.network.subprocess.run", side_effect=grant) as run:
+        with patch("vp.network.subprocess.run", side_effect=grant) as run:
             for _ in range(2):
                 self.launch_json("cpu", ".", "--tunnel", secret)
             run.assert_called_once()
@@ -1058,7 +1058,7 @@ class ExampleInvocations(unittest.TestCase):
             with (
                 self.subTest(code=code),
                 patch(
-                    "dgcloud.network.subprocess.run",
+                    "vp.network.subprocess.run",
                     return_value=subprocess.CompletedProcess(
                         [], code, "", "ERROR: denied"
                     ),
@@ -1087,7 +1087,7 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["leases.release"].side_effect = None
         label = tunnel_label("projects/research-lab/secrets/research/versions/latest")
         holder = dict(
-            self.effects["leases.admit"].return_value, labels={"allocate-tunnel": label}
+            self.effects["leases.admit"].return_value, labels={"vp-tunnel": label}
         )
         self.cloud.call.side_effect = [
             {},

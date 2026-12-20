@@ -54,7 +54,7 @@ def cases(cpu_region, gpu_region, cpu, gpu):
             yield f"renew {target} --duration 2h --plan"
             yield f"save {target} --plan"
             yield f"scp README.md {target}: --plan"
-            yield f"scp {target}:README.md /tmp/dgcloud-audit-download --plan"
+            yield f"scp {target}:README.md /tmp/vp-audit-download --plan"
     if cpu and gpu:
         yield f"scp {cpu}:README.md {gpu}: --plan"
         yield f"scp {gpu}:README.md {cpu}: --plan"

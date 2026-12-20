@@ -12,8 +12,8 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import config, gcp_setup, leases, project, tunnel, worker
-from dgcloud.scripts import tunnel_tools
+from vp import config, gcp_setup, leases, project, tunnel, worker
+from vp.scripts import tunnel_tools
 from tests.test_images import FILES, client, seed
 
 REFERENCE = "projects/secret-project/secrets/research/versions/latest"
@@ -76,7 +76,7 @@ class Tunnel(unittest.TestCase):
                 gcp_setup.check_tunnel_secret(cloud, REFERENCE)
 
     def test_user_defaults_and_explicit_launch(self):
-        user = self.home / ".config/dgcloud/config.toml"
+        user = self.home / ".config/vp/config.toml"
         user.parent.mkdir(parents=True)
         user.write_text(
             '[gcp]\nproject="worker-project"\n[tunnel]\nproject="secret-project"\nsecret="research"\n'
@@ -90,7 +90,7 @@ class Tunnel(unittest.TestCase):
         )
         self.assertNotIn("secret-project", config.render_for_worker(settings))
         self.assertNotIn("tunnel", config.render_for_worker(settings))
-        (self.home / "dgcloud.toml").write_text('[tunnel]\nsecret="repo"')
+        (self.home / "vp.toml").write_text('[tunnel]\nsecret="repo"')
         with self.assertRaisesRegex(ValueError, "config.toml"):
             config.resolve(repository=self.home, discover=False)
 
@@ -191,7 +191,7 @@ class Tunnel(unittest.TestCase):
         self.assertEqual(label, worker.tunnel_label(REFERENCE.replace("latest", "3")))
         vm = leases.insert_body(
             project.Request("cpu", "STANDARD", 3600),
-            "allocate-cpu-1-2",
+            "vp-cpu-1-2",
             "lease",
             "us-east4-a",
             "subnet",
@@ -199,7 +199,7 @@ class Tunnel(unittest.TestCase):
             owner="test",
             tunnel_label=label,
         )
-        self.assertEqual(vm["labels"]["allocate-tunnel"], label)
+        self.assertEqual(vm["labels"]["vp-tunnel"], label)
         self.assertNotIn(REFERENCE, json.dumps(vm))
         lease = {"name": vm["name"], "id": "42"}
         page = {
@@ -218,13 +218,13 @@ class Tunnel(unittest.TestCase):
 
     def test_tunnel_setup_requires_observed_lease_identity(self):
         label = worker.tunnel_label(REFERENCE)
-        lease = {"name": "allocate-cpu-1-2", "id": "42"}
-        vm = dict(lease, labels={"allocate-tunnel": label})
+        lease = {"name": "vp-cpu-1-2", "id": "42"}
+        vm = dict(lease, labels={"vp-tunnel": label})
         for instances in (
             [],
             [dict(vm, labels={})],
             [dict(vm, id=None)],
-            [dict(vm, name="allocate-cpu-1-3")],
+            [dict(vm, name="vp-cpu-1-3")],
             [dict(vm, id="43"), vm],
         ):
             page = {"items": {"zones/west": {"instances": instances}}}
@@ -318,7 +318,7 @@ class Tunnel(unittest.TestCase):
         for cached in (True, False):
             with (
                 self.subTest(cached=cached),
-                patch.object(tunnel, "ROOT", Path("/home/dev/tools/dgcloud")),
+                patch.object(tunnel, "ROOT", Path("/home/dev/tools/vp")),
                 patch.object(tunnel.pwd, "getpwuid", return_value=Mock(pw_name="dev")),
                 patch.object(tunnel_tools, "claim") as claim,
                 patch.object(tunnel_tools, "install") as install,
@@ -343,12 +343,12 @@ class Tunnel(unittest.TestCase):
                 )
 
     def test_gpu_tunnel_seed_stays_on_private_cache_disk(self):
-        cache = Path("/mnt/dgcloud-cache/opt/allocate-seed/tunnel")
+        cache = Path("/mnt/vp-cache/opt/vp-seed/tunnel")
         with (
             patch.object(tunnel, "TOOLS", self.home / "terminal"),
             patch.object(tunnel_tools, "SEED", str(cache)),
             patch.object(tunnel_tools, "claim") as claim,
-            patch("dgcloud.seed.move_seed") as move,
+            patch("vp.seed.move_seed") as move,
             patch.object(tunnel_tools, "check"),
             patch.object(tunnel_tools, "probe"),
             patch.object(subprocess, "run", return_value=Mock(returncode=0)),
@@ -364,7 +364,7 @@ class Tunnel(unittest.TestCase):
             for ref in [None, REFERENCE]:
                 worker.install(
                     (
-                        {"name": "allocate-cpu-1-2", "model": "STANDARD", "id": "42"},
+                        {"name": "vp-cpu-1-2", "model": "STANDARD", "id": "42"},
                         ["ssh"],
                         [],
                     ),
@@ -376,8 +376,8 @@ class Tunnel(unittest.TestCase):
                     tunnel=ref,
                 )
                 cmd = install.call_args.args[0][-1]
-                self.assertEqual("DGCLOUD_TUNNEL_RESOURCE=" in cmd, bool(ref))
-                self.assertEqual("DGCLOUD_TUNNEL_INSTANCE=42" in cmd, bool(ref))
+                self.assertEqual("VP_TUNNEL_RESOURCE=" in cmd, bool(ref))
+                self.assertEqual("VP_TUNNEL_INSTANCE=42" in cmd, bool(ref))
                 self.assertEqual(REFERENCE in cmd, bool(ref))
         with (
             patch.object(

@@ -7,9 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import leases, lifecycle, metadata, network
-from dgcloud.ownership import owner_id
-from tests.test_dgcloud import CPU, GATEWAY, GPU, Simulated, placement
+from vp import leases, lifecycle, metadata, network
+from vp.ownership import owner_id
+from tests.test_vp import CPU, GATEWAY, GPU, Simulated, placement
 
 
 class Ownership(unittest.TestCase):
@@ -54,9 +54,9 @@ class Ownership(unittest.TestCase):
                 self.assertEqual(vm["zone"], cloud.vm["zone"])
                 self.assertEqual(
                     vm["metadata"]["items"],
-                    [{"key": "allocate-owner", "value": record["owner"]}],
+                    [{"key": "vp-owner", "value": record["owner"]}],
                 )
-                self.assertEqual(vm["labels"]["allocate-owner"], record["owner"])
+                self.assertEqual(vm["labels"]["vp-owner"], record["owner"])
                 self.assertEqual(lifecycle.local(cloud, vm), record)
         leases.release(self.alice, first["name"])
         self.assertEqual(self.alice.removals, 1)
@@ -107,7 +107,7 @@ class Ownership(unittest.TestCase):
     def test_mislabeled_worker_cannot_be_selected_for_ssh_or_save(self):
         name = self.launch(self.alice)["name"]
         vm = self.alice.vm
-        foreign = {"key": "allocate-owner", "value": owner_id(self.bob)}
+        foreign = {"key": "vp-owner", "value": owner_id(self.bob)}
         for attributes in (None, {"items": []}, {"items": [foreign]}):
             with (
                 self.subTest(metadata=attributes),
@@ -134,7 +134,7 @@ class Ownership(unittest.TestCase):
             "instance/service-accounts/default/email": worker.account,
             "project/project-id": worker.project,
             "project/numeric-project-id": "123",
-            "instance/attributes/allocate-owner": owner_id(self.alice),
+            "instance/attributes/vp-owner": owner_id(self.alice),
         }
         with patch.object(
             metadata, "read", side_effect=lambda key: (values[key], None)
@@ -142,8 +142,8 @@ class Ownership(unittest.TestCase):
             for key, wrong in (
                 ("project/project-id", "other-project"),
                 ("instance/service-accounts/default/email", "other@example.invalid"),
-                ("instance/attributes/allocate-owner", ""),
-                ("instance/attributes/allocate-owner", "../outside"),
+                ("instance/attributes/vp-owner", ""),
+                ("instance/attributes/vp-owner", "../outside"),
             ):
                 with patch.dict(values, {key: wrong}), self.assertRaises(RuntimeError):
                     self.launch(worker)
@@ -162,7 +162,7 @@ class Ownership(unittest.TestCase):
             "instance/service-accounts/default/email": worker.account,
             "project/project-id": worker.project,
             "project/numeric-project-id": "123",
-            "instance/attributes/allocate-owner": parent["owner"],
+            "instance/attributes/vp-owner": parent["owner"],
         }
         with (
             patch.object(metadata, "read", side_effect=lambda key: (values[key], None)),
@@ -170,12 +170,12 @@ class Ownership(unittest.TestCase):
         ):
             child = self.launch(worker, GPU)
         self.assertEqual(child["owner"], parent["owner"])
-        self.assertEqual(worker.vm["labels"]["allocate-parent"], parent["name"])
+        self.assertEqual(worker.vm["labels"]["vp-parent"], parent["name"])
         attributes = {
             item["key"]: item["value"] for item in worker.vm["metadata"]["items"]
         }
-        self.assertEqual(attributes["allocate-owner"], parent["owner"])
-        self.assertEqual(attributes["allocate-repository"], child["repository_id"])
+        self.assertEqual(attributes["vp-owner"], parent["owner"])
+        self.assertEqual(attributes["vp-repository"], child["repository_id"])
         self.assertEqual(attributes["install-nvidia-driver"], "True")
 
     def test_release_rejects_duplicate_full_name(self):
@@ -192,7 +192,7 @@ class Ownership(unittest.TestCase):
         record = self.launch(self.alice)
         name = record["name"]
         for target, key, value in (
-            (self.alice.vm["labels"], "allocate-owner", owner_id(self.bob)),
+            (self.alice.vm["labels"], "vp-owner", owner_id(self.bob)),
             (self.alice.vm["metadata"], "items", []),
             (self.alice.vm, "id", "77"),
             (self.alice.disk, "id", "77"),

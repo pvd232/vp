@@ -1,4 +1,4 @@
-"""Validate dgcloud argument names, help examples, and documentation."""
+"""Validate vp argument names, help examples, and documentation."""
 
 import argparse
 import ast
@@ -12,9 +12,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from dgcloud import nomenclature
-from dgcloud.cli import parse_cli
-from dgcloud.examples import EXAMPLES
+from vp import nomenclature
+from vp.cli import parse_cli
+from vp.examples import EXAMPLES
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTERNAL_DOC_OPTIONS = frozenset(
@@ -168,7 +168,7 @@ def audit_text():
     # Include package, test, and tooling docstrings.
     for file in sorted(
         path
-        for directory in ("dgcloud", "tests", "tools")
+        for directory in ("vp", "tests", "tools")
         for path in (ROOT / directory).rglob("*.py")
     ):
         tree = ast.parse(file.read_text(), filename=str(file))

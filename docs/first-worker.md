@@ -32,10 +32,10 @@ Open a trusted Git project. VP sends the committed branch and can run its build 
 <details>
 <summary>I want to try a sample project without a GitHub account</summary>
 
-Start outside any Git checkout. If `allocate-sample` already exists, choose a fresh directory name. The sample identity stays in this repository.
+Start outside any Git checkout. If `vp-sample` already exists, choose a fresh directory name. The sample identity stays in this repository.
 
 ```sh
-mkdir allocate-sample && cd allocate-sample &&
+mkdir vp-sample && cd vp-sample &&
 git init -b main &&
 git config user.name "VP Example" &&
 git config user.email "example@example.invalid" &&
@@ -90,7 +90,7 @@ If you need a project, follow [Create a project](https://docs.cloud.google.com/r
 <details>
 <summary>Setup required, missing permissions or an existing Cloud NAT gateway</summary>
 
-**On a managed project**, send the failing check and project ID to your administrator. If they provide a gateway, put the following in the repository's `dgcloud.toml`, using its actual region. Update existing sections in place.
+**On a managed project**, send the failing check and project ID to your administrator. If they provide a gateway, put the following in the repository's `vp.toml`, using its actual region. Update existing sections in place.
 
 ```toml
 [gcp]
@@ -154,7 +154,7 @@ If the check reports an unverified worker, send the worker identity and [bucket 
 vp cpu --standard --duration 30m
 ```
 
-When you see **CPU worker**, keep the **VM name** (the full `allocate-cpu-…` value) and deadline. Copy the SSH command printed by VP. Its shortcut includes your account name and project ID.
+When you see **CPU worker**, keep the **VM name** (the full `vp-cpu-…` value) and deadline. Copy the SSH command printed by VP. Its shortcut includes your account name and project ID.
 
 If the shortcut fails, run `vp ssh cpu` locally and retry. **Even if SSH fails, follow step 5.**
 

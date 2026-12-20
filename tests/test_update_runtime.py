@@ -9,9 +9,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from dgcloud import leases
-from dgcloud import lifecycle as lc
-from dgcloud.ownership import owner_id
+from vp import leases
+from vp import lifecycle as lc
+from vp.ownership import owner_id
 
 
 def at(t):
@@ -28,18 +28,18 @@ class UpdateRuntimeTests(unittest.TestCase):
         self.cloud = Mock(project="test-project", account="worker@example.invalid")
         owner = owner_id(self.cloud)
         self.vm = {
-            "name": "allocate-cpu-1-2",
+            "name": "vp-cpu-1-2",
             "id": "42",
             "zone": "us-west4-a",
             "status": "RUNNING",
             "lastStartTimestamp": at(1000),
             "machineType": "machineTypes/e2-standard-2",
             "labels": {
-                "allocate-lease": "b" * 32,
-                "allocate-owner": owner,
-                "workload": "allocate-cpu",
+                "vp-lease": "b" * 32,
+                "vp-owner": owner,
+                "workload": "vp-cpu",
             },
-            "metadata": {"items": [{"key": "allocate-owner", "value": owner}]},
+            "metadata": {"items": [{"key": "vp-owner", "value": owner}]},
             "networkInterfaces": [{}],
             "disks": [{"boot": True, "autoDelete": True, "source": "disk-link"}],
             "scheduling": {
@@ -307,7 +307,7 @@ class UpdateRuntimeTests(unittest.TestCase):
         self.assertEqual(record["paused_boot"], 1000)
 
     def test_ambiguous_short_selector_is_rejected(self):
-        self.inventory.return_value = [self.vm, dict(self.vm, name="allocate-cpu-2-2")]
+        self.inventory.return_value = [self.vm, dict(self.vm, name="vp-cpu-2-2")]
         with self.assertRaisesRegex(RuntimeError, "Multiple"):
             lc.update_runtime(self.cloud, "cpu", 5400, plan=True)
         self.assertEqual(self.calls, [])

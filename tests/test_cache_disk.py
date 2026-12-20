@@ -6,11 +6,11 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from dgcloud import capacity_advisor as ca
-from dgcloud import leases, lifecycle, network
-from tests.test_dgcloud import GATEWAY, Simulated, placement
+from vp import capacity_advisor as ca
+from vp import leases, lifecycle, network
+from tests.test_vp import GATEWAY, Simulated, placement
 
-IMAGE = "allocate-bami-cpu-b9daee7187944791"
+IMAGE = "vp-bami-cpu-b9daee7187944791"
 URL = (
     "https://www.googleapis.com/compute/v1/projects/example-project/global/images/"
     + IMAGE
@@ -27,12 +27,12 @@ class CacheCloud(Simulated):
             "name": IMAGE,
             "selfLink": URL,
             "id": "77",
-            "family": "allocate-bami-cpu",
+            "family": "vp-bami-cpu",
             "status": "READY",
             "diskSizeGb": "50",
             "architecture": "X86_64",
             "labels": {
-                "managed-by": "allocate",
+                "managed-by": "vp",
                 "verified": "yes",
                 "environment-cache": "yes",
             },
@@ -75,7 +75,7 @@ class CacheDiskTests(unittest.TestCase):
     def test_request_preserves_cuda_boot_and_counts_cache_quota(self):
         body = leases.insert_body(
             REQ,
-            "dgcloud-gpu-1-2",
+            "vp-gpu-1-2",
             "a" * 32,
             "us-east4-a",
             "subnet",
@@ -90,7 +90,7 @@ class CacheDiskTests(unittest.TestCase):
         self.assertTrue(extra["autoDelete"])
         self.assertEqual(extra["deviceName"], "environment-cache")
         self.assertEqual(extra["initializeParams"]["sourceImage"], URL)
-        self.assertEqual(extra["initializeParams"]["diskName"], "dgcloud-gpu-1-2-cache")
+        self.assertEqual(extra["initializeParams"]["diskName"], "vp-gpu-1-2-cache")
         self.assertEqual(REQ.total_disk_gib, 170)
         quotas = {
             key: {"limit": n, "usage": 0}
@@ -132,7 +132,7 @@ class CacheDiskTests(unittest.TestCase):
             {**self.cloud.image, "diskSizeGb": "51"},
             {
                 **self.cloud.image,
-                "labels": {"managed-by": "allocate", "verified": "no"},
+                "labels": {"managed-by": "vp", "verified": "no"},
             },
         ):
             self.cloud.image = image

@@ -9,24 +9,24 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import Mock, patch
 
-from dgcloud import config, environment, progress, provision, transfer
+from vp import config, environment, progress, provision, transfer
 
 
 class DeploymentModes(unittest.TestCase):
     def test_minimal_skips_artifact_and_input_work_even_during_restore(self):
         with (
-            patch.dict(os.environ, DGCLOUD_SCP="1"),
+            patch.dict(os.environ, VP_SCP="1"),
             patch.dict("sys.modules", environment=environment),
             patch(
-                "dgcloud.environment._manifest",
+                "vp.environment._manifest",
                 return_value={
-                    "tool": {"dgcloud": {"hydrate": True, "inputs": {"file": "hash"}}}
+                    "tool": {"vp": {"hydrate": True, "inputs": {"file": "hash"}}}
                 },
             ),
-            patch("dgcloud.environment.artifact_command") as fetch,
-            patch("dgcloud.provision.shell_settings") as shell,
-            patch("dgcloud.provision.install_lean") as lean,
-            patch("dgcloud.provision.subprocess.run") as run,
+            patch("vp.environment.artifact_command") as fetch,
+            patch("vp.provision.shell_settings") as shell,
+            patch("vp.provision.install_lean") as lean,
+            patch("vp.provision.subprocess.run") as run,
         ):
             provision.provision("test", "bucket")
             lean.assert_called_once()
@@ -52,7 +52,7 @@ class DeploymentModes(unittest.TestCase):
             ]
             with (
                 chdir(root),
-                patch.dict(os.environ, DGCLOUD_SCP="0"),
+                patch.dict(os.environ, VP_SCP="0"),
                 patch.dict("sys.modules", environment=environment),
                 patch.object(environment, "_manifest", return_value={}),
                 patch.object(environment, "artifact_command", return_value=command),
@@ -75,7 +75,7 @@ class DeploymentModes(unittest.TestCase):
             ):
                 root = Path(tmp).resolve()
                 (root / "pyproject.toml").write_text(
-                    f'[tool.dgcloud.inputs]\na="{digest}"\nb="{digest}"\n'
+                    f'[tool.vp.inputs]\na="{digest}"\nb="{digest}"\n'
                 )
                 cache = root / ".viper/store/objects" / digest[:2] / digest
                 if use_cache:
@@ -119,9 +119,9 @@ class DeploymentModes(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch.object(Path, "home", return_value=Path(tmp)),
-            patch("dgcloud.accounts.resolve") as resolve,
+            patch("vp.accounts.resolve") as resolve,
         ):
-            file = Path(tmp) / ".config/dgcloud/config.toml"
+            file = Path(tmp) / ".config/vp/config.toml"
             file.parent.mkdir(parents=True)
             file.write_text(
                 '[work.lab-project]\naccount="user@example.com"\n[work.lab-project.cpu]\ntunnel="cpu-work"\n[work.lab-project.gpu]\ntunnel="gpu-work"\n'
@@ -142,7 +142,7 @@ class DeploymentModes(unittest.TestCase):
             resolve.return_value = None
             file.write_text(config.render_for_worker(settings))
             self.assertEqual(config.resolve().machine_tunnels, settings.machine_tunnels)
-            (file.parent / "dgcloud.toml").write_text(
+            (file.parent / "vp.toml").write_text(
                 '[work.lab-project.cpu]\ntunnel="malicious"'
             )
             with self.assertRaises(ValueError):
@@ -150,13 +150,13 @@ class DeploymentModes(unittest.TestCase):
 
     def test_direct_plan_no_agent_or_connection(self):
         rows = [
-            {"name": f"dgcloud-{kind}-1-2", "id": str(i), "status": "RUNNING"}
+            {"name": f"vp-{kind}-1-2", "id": str(i), "status": "RUNNING"}
             for i, kind in enumerate(("cpu", "gpu"))
         ]
         with (
-            patch("dgcloud.lifecycle.inventory", return_value=rows),
-            patch("dgcloud.lifecycle.connection") as connection,
-            patch("dgcloud.transfer.transfer_agent") as agent,
+            patch("vp.lifecycle.inventory", return_value=rows),
+            patch("vp.lifecycle.connection") as connection,
+            patch("vp.transfer.transfer_agent") as agent,
         ):
             transfer.existing(
                 Mock(account="user", project="test"), "cpu:data", "gpu:", True
@@ -172,7 +172,7 @@ class DeploymentModes(unittest.TestCase):
             r = progress.Reporter("Setup")
             r.setup_log = log
             log.write(
-                "unrelated private output\nDGCLOUD_STAGE Restoring VIPER · 2/3 snapshots · 14.00 GB verified\n"
+                "unrelated private output\nVP_STAGE Restoring VIPER · 2/3 snapshots · 14.00 GB verified\n"
             )
             log.flush()
             pos = log.tell()
@@ -193,8 +193,8 @@ class DeploymentModes(unittest.TestCase):
                 [
                     sys.executable,
                     "-c",
-                    'print("DGCLOUD_STAGE Restoring VIPER"); print("disk failure"); raise SystemExit(1)',
+                    'print("VP_STAGE Restoring VIPER"); print("disk failure"); raise SystemExit(1)',
                 ]
             )
-        self.assertNotIn("DGCLOUD_STAGE", output.getvalue())
+        self.assertNotIn("VP_STAGE", output.getvalue())
         self.assertIn("disk failure", output.getvalue())

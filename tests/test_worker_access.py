@@ -7,7 +7,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from dgcloud import cli, config, gcp_setup, network, onboarding
+from vp import cli, config, gcp_setup, network, onboarding
 
 
 class AccessTests(unittest.TestCase):
