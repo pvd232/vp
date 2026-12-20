@@ -997,7 +997,11 @@ def _run_configured(cli, args, settings, repo, launching):
         ]
         if settings.machine_tunnels:
             rows.extend(
-                (kind.upper(), settings.machine_tunnels.get(kind, "Not configured"))
+                (
+                    kind.upper(),
+                    ", ".join(config.tunnel_names(settings.machine_tunnels[kind]))
+                    if kind in settings.machine_tunnels else "Not configured",
+                )
                 for kind in ("cpu", "gpu")
             )
         else:
@@ -1019,9 +1023,11 @@ def _run_configured(cli, args, settings, repo, launching):
             args.project = str(repo)
         if args.branch and not args.project:
             cli.error("--branch requires a project")
-        args.tunnel = (
-            None if args.no_tunnel else settings.machine_tunnel(args.kind, args.tunnel)
+        tunnels = (
+            () if args.no_tunnel
+            else settings.machine_tunnel_candidates(args.kind, args.tunnel)
         )
+        args.tunnel = tunnels[0] if tunnels else None
         options = getattr(settings, args.kind)
         if args.duration is None:
             limit = options.get("duration", "4h")
@@ -1040,6 +1046,8 @@ def _run_configured(cli, args, settings, repo, launching):
     except subprocess.TimeoutExpired as error:
         return onboarding.configuration_error(error, getattr(args, "json", False))
     if launching:
+        if len(tunnels) > 1:
+            args.tunnel = worker.available_tunnel(cloud, tunnels)
         with tempfile.TemporaryDirectory() as directory:
             return launch(args, cloud, Path(directory))
     if args.kind == "bucket":

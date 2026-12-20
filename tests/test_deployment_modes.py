@@ -211,6 +211,39 @@ class DeploymentModes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 config.resolve(repository=file.parent)
 
+    def test_tunnel_pool_handoff_and_duplicates(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch("vp.accounts.resolve", return_value={
+                "account": "user@example.com", "label": "work", "project": "lab-project",
+            }) as resolve,
+        ):
+            file = Path(tmp) / ".config/vp/config.toml"
+            file.parent.mkdir(parents=True)
+            prefix = (
+                '[work.lab-project]\naccount="user@example.com"\n'
+                '[work.lab-project.cpu]\ntunnel="cpu-work"\n'
+                '[work.lab-project.gpu]\ntunnel='
+            )
+            file.write_text(prefix + '["gpu-work", "gpu-work-2"]\n')
+            settings = config.resolve()
+            refs = settings.machine_tunnel_candidates("gpu", True)
+            self.assertEqual(refs, tuple(
+                f"projects/lab-project/secrets/{name}/versions/latest"
+                for name in ("gpu-work", "gpu-work-2")
+            ))
+            self.assertEqual(settings.machine_tunnel_candidates("gpu", "gpu-work-2"), refs[1:])
+            file.write_text(config.render_for_worker(settings))
+            scope = resolve.return_value
+            resolve.return_value = None
+            self.assertEqual(config.resolve().machine_tunnels, settings.machine_tunnels)
+            resolve.return_value = scope
+            for invalid in ('[]', '["gpu-work", "gpu-work"]', '["cpu-work", "gpu-work"]'):
+                file.write_text(prefix + invalid + "\n")
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    config.resolve()
+
     def test_direct_plan_no_agent_or_connection(self):
         rows = [
             {"name": f"vp-{kind}-1-2", "id": str(i), "status": "RUNNING"}

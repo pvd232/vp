@@ -988,6 +988,37 @@ class ExampleInvocations(unittest.TestCase):
                 )
         self.effects["project.build"].assert_not_called()
 
+    def test_default_gpu_pool_skips_reserved_slot_before_admission(self):
+        self.effects["config.resolve"].return_value = replace(
+            self.settings, machine_tunnels={"gpu": ("gpu-first", "gpu-second")}
+        )
+        first, second = (
+            f"projects/research-lab/secrets/{name}/versions/latest"
+            for name in ("gpu-first", "gpu-second")
+        )
+        self.cloud.call.side_effect = [
+            {"items": {"zones/us-east4-a": {"instances": [
+                {"name": "vp-gpu-1-2", "id": "42", "labels": {
+                    "vp-tunnel": tunnel_label(first)
+                }}
+            ]}}},
+            {},
+        ]
+        self.assertEqual(
+            self.launch_json("gpu", ".", "--tunnel", "--plan")["tunnel"], "planned"
+        )
+        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(self.cloud, second)
+        self.effects["leases.admit"].assert_not_called()
+        self.effects["worker.install"].assert_not_called()
+        self.assertEqual(self.cloud.call.call_count, 2)
+        self.cloud.call.reset_mock()
+        self.effects["gcp_setup.check_tunnel_secret"].reset_mock()
+        self.assertEqual(
+            self.launch_json("gpu", ".", "--tunnel", "gpu-first", "--plan")["tunnel"], "planned"
+        )
+        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(self.cloud, first)
+        self.cloud.call.assert_not_called()
+
     def tunnel_policy(self):
         return {
             "bindings": [

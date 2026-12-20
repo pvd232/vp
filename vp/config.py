@@ -102,10 +102,11 @@ class Settings:
             return f"projects/{project}/secrets/{self.tunnel_secret}/versions/{self.tunnel_version}"
         return None
 
-    def machine_tunnel(self, kind, secret):
+    def machine_tunnel_candidates(self, kind, secret):
+        """Return the ordered project-local choices; an explicit name pins one."""
         if secret is None or secret is True:
-            if name := self.machine_tunnels.get(kind):
-                return self.tunnel_resource(name)
+            if names := self.machine_tunnels.get(kind):
+                return tuple(self.tunnel_resource(name) for name in tunnel_names(names))
             if secret is True and self.machine_tunnels:
                 raise ValueError(
                     f"No {kind.upper()} tunnel is configured for {self.label or self.account} "
@@ -113,7 +114,18 @@ class Settings:
                     f"or pass --tunnel SECRET_NAME for an existing {kind.upper()} tunnel. "
                     "CPU and GPU workers require separate tunnel credentials."
                 )
-        return self.tunnel_resource(secret)
+        resource = self.tunnel_resource(secret)
+        return (resource,) if resource else ()
+
+    def machine_tunnel(self, kind, secret):
+        """Resolve an attach request; a pool requires an explicit existing-worker choice."""
+        candidates = self.machine_tunnel_candidates(kind, secret)
+        if len(candidates) > 1:
+            raise ValueError(
+                "Choose --tunnel SECRET_NAME when attaching an existing worker "
+                "with multiple configured tunnels."
+            )
+        return candidates[0] if candidates else None
 
     def tunnel_resource(self, secret):
         """Resolve a launch request to a Secret Manager version name."""
@@ -138,6 +150,18 @@ class Settings:
         _validate("tunnel.secret", secret, _RULES["tunnel_secret"])
         _validate("tunnel.project", self.project, _RULES["project"])
         return f"projects/{self.project}/secrets/{secret}/versions/latest"
+
+
+def tunnel_names(value):
+    """Validate one secret or a nonempty ordered pool of distinct secrets."""
+    names = (value,) if isinstance(value, str) else value
+    if not isinstance(names, (tuple, list)) or not names:
+        raise ValueError("Expected a tunnel secret name or a nonempty list of names")
+    for name in names:
+        _validate("tunnel", name, _RULES["tunnel_secret"])
+    if len(set(names)) != len(names):
+        raise ValueError("Choose a separate tunnel for each worker slot")
+    return tuple(names)
 
 
 class ContextError(ValueError):
@@ -264,10 +288,11 @@ def _read(path, *, user=False):
                             raise ValueError(
                                 f"Expected {section}.{project}.{kind}.tunnel"
                             )
-                        _validate("tunnel", entry["tunnel"], _RULES["tunnel_secret"])
-                        mapping[kind] = entry["tunnel"]
-                if not mapping or len(set(mapping.values())) != len(mapping):
-                    raise ValueError("Choose a separate tunnel for each worker type")
+                        names = tunnel_names(entry["tunnel"])
+                        mapping[kind] = names if len(names) > 1 else names[0]
+                names = [name for value in mapping.values() for name in tunnel_names(value)]
+                if not names or len(set(names)) != len(names):
+                    raise ValueError("Choose a separate tunnel for each worker slot")
                 values.setdefault("_machines", {})[section, project] = (
                     machines.get("account"),
                     mapping,
@@ -358,8 +383,9 @@ def resolve(
     if principal and principal.lower() != values.get("account", "").lower():
         raise ContextError("The tunnel account differs from the selected profile")
     settings = Settings(**values, machine_tunnels=tunnels)
-    for name in tunnels.values():
-        settings.tunnel_resource(name)
+    for value in tunnels.values():
+        for name in tunnel_names(value):
+            settings.tunnel_resource(name)
     return settings
 
 

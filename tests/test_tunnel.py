@@ -12,9 +12,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from tests.test_images import FILES, client, seed
 from vp import config, gcp_setup, leases, project, tunnel, worker
 from vp.scripts import tunnel_tools
-from tests.test_images import FILES, client, seed
 
 REFERENCE = "projects/secret-project/secrets/research/versions/latest"
 
@@ -58,6 +58,28 @@ class Tunnel(unittest.TestCase):
         self.assertIn("/gpu-secret/", settings.machine_tunnel("gpu", "gpu-secret"))
         with self.assertRaisesRegex(ValueError, "No GPU tunnel.*--ssh"):
             settings.machine_tunnel("gpu", True)
+
+    def test_pool_selects_free_slot_and_fails_closed(self):
+        first, second = REFERENCE, REFERENCE.replace("/research/", "/second/")
+
+        def page(resource, name):
+            return {"items": {"zones/us-east4-a": {"instances": [
+                {"name": name, "id": "42", "labels": {
+                    "vp-tunnel": worker.tunnel_label(resource)
+                }}
+            ]}}}
+
+        occupied = page(first, "vp-gpu-1-2")
+        cloud = Mock(call=Mock(side_effect=[occupied, {}]))
+        self.assertEqual(worker.available_tunnel(cloud, (first, second)), second)
+        self.assertEqual(cloud.call.call_count, 2)
+        cloud = Mock(call=Mock(side_effect=[occupied, page(second, "vp-gpu-3-4")]))
+        with self.assertRaisesRegex(ValueError, "All configured tunnels are reserved"):
+            worker.available_tunnel(cloud, (first, second))
+        cloud = Mock(call=Mock(return_value={"unreachables": ["zones/east"]}))
+        with self.assertRaisesRegex(ValueError, "Incomplete VM inventory"):
+            worker.available_tunnel(cloud, (first, second))
+        cloud.call.assert_called_once()
 
     def test_version_metadata_only(self):
         cloud = Mock()

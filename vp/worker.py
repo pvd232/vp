@@ -320,6 +320,23 @@ def install_tunnel(instance_id, resource, *, host=None, verbose=False):
         )
 
 
+class TunnelReservedError(ValueError):
+    """An otherwise valid tunnel belongs to another worker."""
+
+
+def available_tunnel(cloud, candidates):
+    """Choose the first unreserved slot; propagate inventory failures immediately."""
+    reserved = []
+    for resource in candidates:
+        try:
+            check_tunnel(cloud, tunnel_label(resource))
+        except TunnelReservedError as error:
+            reserved.append(str(error))
+        else:
+            return resource
+    raise ValueError("All configured tunnels are reserved. " + " ".join(reserved))
+
+
 def check_tunnel(cloud, label, *, lease=None):
     """Require a free secret before admission and the leased instance alone at setup."""
     found = False
@@ -327,7 +344,7 @@ def check_tunnel(cloud, label, *, lease=None):
         if vm.get("labels", {}).get("vp-tunnel") != label:
             continue
         if lease is None or not matches_resource(vm, lease["name"], lease.get("id")):
-            raise ValueError(
+            raise TunnelReservedError(
                 f"Tunnel secret reserved by {vm['name']}. Choose a separate tunnel ID and secret."
             )
         found = True

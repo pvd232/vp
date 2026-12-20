@@ -68,10 +68,10 @@ account = "user@example.org"
 [work.example-project.cpu]
 tunnel = "bami-cpu-work"
 [work.example-project.gpu]
-tunnel = "bami-gpu-work"
+tunnel = ["bami-gpu-work", "bami-gpu-work-2"]
 ```
 
-Configure only existing secrets. The worker receives the selected project’s names, so nested launches use the same map. Use `--ssh` to skip it once or `--tunnel SECRET_NAME` to override it. A project checkout cannot supply credentials or tunnel defaults.
+Configure only existing secrets, each with a distinct tunnel ID. A single secret name or an ordered list is valid per worker type. When launching from a pool, VP selects the first unreserved secret before placement. An explicitly named secret is always honored; use `--ssh` to skip the tunnel or `--tunnel SECRET_NAME` to choose a particular slot or attach an existing worker. The worker receives the selected project's names for nested launches. A project checkout cannot supply credentials or tunnel defaults.
 
 ### Git access over SSH
 
