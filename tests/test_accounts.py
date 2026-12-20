@@ -630,6 +630,46 @@ class ShortcutMigration(unittest.TestCase):
             self.assertEqual(accounts.invocation_label.get(), "")
             self.assertEqual(accounts.ssh_name("cpu"), "cpu")
 
+    def test_active_shared_profile_has_qualified_ssh_route(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = config.Settings(label="work", project="lab-project", account="me@example.org")
+            with accounts.credentials(settings):
+                self.assertEqual(accounts.ssh_name("gpu"), "gpu-work-lab-project")
+                self.assertIn("CLOUDSDK_ACTIVE_CONFIG_NAME=work", accounts.sdk_prefix())
+
+    def test_multiple_workers_keep_distinct_routes_and_release_exactly_one(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.dict(os.environ, {}, clear=True),
+            patch.object(ssh_config, "_verify") as verified,
+            patch("shutil.which", return_value="/bin/gcloud"),
+            patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)),
+        ):
+            scope = {"project": "lab-project", "account": "me@example.org", "zone": "us-east1-c"}
+            settings = config.Settings(label="work", profile=accounts.root() / "login-work",
+                                       **{k: scope[k] for k in ("project", "account")})
+            path = Path(tmp) / ".ssh/config"
+            one, two, three = "vp-gpu-1-2", "vp-gpu-3-4", "vp-gpu-5-6"
+            with accounts.credentials(settings):
+                first = ssh_config.sync("gpu", one, "11", **scope)
+                second = ssh_config.sync("gpu", two, "22", **scope, live=lambda: {one, two})
+                self.assertNotEqual(first, second)
+                self.assertEqual(verified.call_args.args[0][-1], second)
+                self.assertIn(f"Host {first}\n", path.read_text())
+                self.assertIn(f"Host {second} gpu\n", path.read_text())
+                self.assertEqual(ssh_config.sync("gpu", one, "11", **scope,
+                                                 live=lambda: {one, two}), first)
+                self.assertEqual(path.read_text().count("HostName compute.11"), 1)
+                ssh_config.sync("gpu", released=one, **scope)
+                self.assertNotIn(one, path.read_text())
+                self.assertIn(f"Host {second} gpu\n", path.read_text())
+                # A preempted worker is cleaned up only from the observed scope.
+                third = ssh_config.sync("gpu", three, "33", **scope, live=lambda: {three})
+                self.assertNotIn(two, path.read_text())
+                self.assertEqual(third, first)
+            self.assertIn(three, path.read_text())
+
     def test_legacy_migration_and_switch(self):
         with (
             tempfile.TemporaryDirectory() as tmp,

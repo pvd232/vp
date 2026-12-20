@@ -175,7 +175,9 @@ class LifecycleTests(unittest.TestCase):
             project=self.cloud.project,
             account=self.cloud.account,
             forward_agent=True,
+            live=unittest.mock.ANY,
         )
+        self.assertEqual(self.alias.call_args.kwargs["live"](), {self.vm["name"]})
 
     def test_wrong_project_lease_prevents_stop_and_release(self):
         self.cloud.project = "other-project"

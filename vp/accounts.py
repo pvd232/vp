@@ -223,28 +223,24 @@ def sign_in(folder):
 
 def sdk_prefix():
     """Preserve the selected login in connection commands run after the CLI exits."""
-    if invocation_label.get() and os.environ.get("CLOUDSDK_ACTIVE_CONFIG_NAME"):
-        return (
-            shlex.join(["env", "CLOUDSDK_ACTIVE_CONFIG_NAME=" + invocation_label.get()])
-            + " "
-        )
-    sdk = os.environ.get("CLOUDSDK_CONFIG")
-    if (
-        not sdk
-        or Path(sdk).parent != root()
-        or not os.environ.get("VP_ACCOUNT_LABEL")
-    ):
+    label = os.environ.get("VP_ACCOUNT_LABEL")
+    if not label:
         return ""
-    return (
-        shlex.join(
-            ["env", "CLOUDSDK_CONFIG=" + sdk, "CLOUDSDK_ACTIVE_CONFIG_NAME=default"]
-        )
-        + " "
-    )
+    sdk = os.environ.get("CLOUDSDK_CONFIG")
+    if sdk and Path(sdk).parent == root():
+        values = ["env", "CLOUDSDK_CONFIG=" + sdk, "CLOUDSDK_ACTIVE_CONFIG_NAME=default"]
+    elif os.environ.get("CLOUDSDK_ACTIVE_CONFIG_NAME") == label:
+        values = ["env"]
+        if sdk:
+            values.append("CLOUDSDK_CONFIG=" + sdk)
+        values.append("CLOUDSDK_ACTIVE_CONFIG_NAME=" + label)
+    else:
+        return ""
+    return shlex.join(values) + " "
 
 
 def ssh_name(short):
-    """Separate simultaneous workers, including those using legacy cpu/gpu aliases."""
+    """Return the account/project-qualified route base."""
     if not sdk_prefix():
         return short
     label = os.environ["VP_ACCOUNT_LABEL"]

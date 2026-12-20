@@ -398,7 +398,11 @@ def connect(cloud, vm, *, announce=True, ready=False):
     if not ready:
         connection(cloud, vm)
     progress.stage(f"Verifying SSH for {short}")
-    sync(
+    # Scope the reconciliation to the same verified launch identity.
+    def live():
+        return {row["name"] for row in inventory(cloud) if row["status"] == "RUNNING"} | {vm["name"]}
+
+    alias = sync(
         short,
         vm["name"],
         str(vm["id"]),
@@ -406,10 +410,11 @@ def connect(cloud, vm, *, announce=True, ready=False):
         account=cloud.account,
         zone=vm["zone"],
         forward_agent=cloud.settings.ssh_forward_agent,
+        live=live,
     )
     if announce:
         print(
-            f"Connect to {vm['name']} with\nssh {accounts.ssh_name(short)}",
+            f"Connect to {vm['name']} with\nssh {alias}",
             file=sys.stderr,
         )
 

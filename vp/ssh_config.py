@@ -52,42 +52,91 @@ def _rename(block, short, host):
     ).replace(f"# END vp {short}\n", f"# END vp {host}\n")
 
 
-def _routes(text, short, active, identity=None, *, previous=None):
-    """Keep the verified long aliases and give only the active one the short name."""
+def _managed_routes(text, short):
+    """Identify verified managed routes by the worker and its project/account."""
     pattern = re.compile(
-        rf"^# BEGIN (vp) ({short}(?:-[a-z0-9_-]+)?)\n"
-        rf"Host \2(?: {short})?\n((?:    [^\n]+\n)+)# END \1 \2\n",
+        rf"^# BEGIN vp ({short}(?:-[a-z0-9_-]+)?)\n"
+        rf"Host \1(?: {short})?\n((?:    [^\n]+\n)+)# END vp \1\n",
         re.MULTILINE,
     )
-    seen = set()
-
-    def route(match):
-        host, body = match[2], match[3]
+    for match in pattern.finditer(text):
+        body = match[2]
         proxy = re.search(
-            rf"^    ProxyCommand .+ compute start-iap-tunnel vp-{short}-[0-9]+-[0-9]+ %p --project=([a-z0-9-]+) --account=([a-zA-Z0-9@_.%+-]+) ",
+            rf"^    ProxyCommand .+ compute start-iap-tunnel (vp-{short}-[0-9]+-[0-9]+) %p --project=([a-z0-9-]+) --account=([a-zA-Z0-9@_.%+-]+) ",
             body,
             re.MULTILINE,
         )
         if not proxy or body.count("ProxyCommand ") != 1:
             raise ValueError(f"Check the {short} proxy in ~/.ssh/config.")
+        identity = (proxy[2], proxy[3].replace("%%", "%"))
+        host = match[1]
         if host == short:
-            host = _shared(short, proxy[1], proxy[2].replace("%%", "%"))
+            host = _shared(short, *identity)
+        yield match, host, proxy[1], identity
+
+
+def _routes(text, short, active, identity=None, *, previous=None):
+    """Keep the verified long aliases and give only the active one the short name."""
+    routes = list(_managed_routes(text, short))
+    seen = set()
+    if active and not any(host == active and (identity is None or scope == identity)
+                          for _, host, _, scope in routes):
+        active = next((host for _, host, _, scope in routes
+                       if host.startswith(active + "-") and scope == identity), None)
+    pieces = []
+    pos = 0
+    for match, host, _, scope in routes:
         if previous is not None and (
-            match[2] == short or match[0].splitlines()[1].endswith(" " + short)
+            match[1] == short or match[0].splitlines()[1].endswith(" " + short)
         ):
             previous.append(host)
         if host in seen:
             raise ValueError(f"Duplicate SSH alias {host}")
         seen.add(host)
-        selected = host == active and (
-            identity is None or identity == (proxy[1], proxy[2].replace("%%", "%"))
-        )
-        extra = " " + short if selected else ""
-        return (
-            f"# BEGIN vp {host}\nHost {host}{extra}\n{body}# END vp {host}\n"
-        )
+        extra = " " + short if host == active and (identity is None or scope == identity) else ""
+        pieces.extend((
+            text[pos:match.start()],
+            f"# BEGIN vp {host}\nHost {host}{extra}\n{match[2]}# END vp {host}\n",
+        ))
+        pos = match.end()
+    return "".join([*pieces, text[pos:]])
 
-    return pattern.sub(route, text)
+
+def _worker_route(text, block, short, base, *, vm, project, account,
+                  released=None, live=None):
+    """Keep each live worker's own slot and remove only routes in this identity."""
+    scope = (project, account)
+    routes = list(_managed_routes(text, short))
+    for _, host, name, identity in routes:
+        if identity != scope:
+            continue
+        if (live is not None and name not in live) or (
+            not vm and (released is None or name == released)
+        ):
+            text = update(text, "", short, project=project, account=account,
+                          released=name, host=host)
+    if not vm:
+        return text, base
+    routes = list(_managed_routes(text, short))
+    existing = None
+    for _, host, name, identity in routes:
+        if name != vm or identity != scope:
+            continue
+        if existing is None and (host == base or host.startswith(base + "-")):
+            existing = host
+        else:
+            # Reconcile a verified exact worker to a single canonical alias.
+            text = update(text, "", short, project=project, account=account,
+                          released=name, host=host)
+    occupied = {host for _, host, _, _ in _managed_routes(text, short)}
+    host = existing or base
+    if not existing:
+        slot = 2
+        while host in occupied:
+            host = f"{base}-{slot}"
+            slot += 1
+    block = _rename(block, base, host)
+    return update(text, block, short, project=project, account=account, host=host), host
 
 
 def select_routes(state):
@@ -280,8 +329,9 @@ def sync(
     zone=None,
     released=None,
     forward_agent=False,
+    live=None,
 ):
-    """Verify a candidate SSH configuration and install it under a directory lock."""
+    """Verify and install a distinct worker route; live() supplies fresh scoped names."""
     block = (
         alias(
             vm,
@@ -316,16 +366,18 @@ def sync(
             rf"(?im)^\s*host[ \t=]+(?:[^\n]*[ \t])?{short}(?:[ \t]|$)", normalized
         ):
             raise ValueError(f"Found an unmanaged {short} alias. Check ~/.ssh/config.")
-        result = update(
-            normalized,
-            block,
-            short,
-            project=project,
-            account=account,
-            released=released,
-            host=host,
+        result, host = _worker_route(
+            normalized, block, short, host, vm=vm, project=project,
+            account=account, released=released, live=live() if live else None,
         )
-        active = host
+        remaining = [
+            route for _, route, _, scope in _managed_routes(result, short)
+            if scope == (project, account)
+        ]
+        active = host if vm else next(
+            (route for route in previous if route in remaining),
+            remaining[0] if remaining else None,
+        )
         if accounts.invocation_label.get():
             # A temporary launch can install a qualified alias without taking
             # ownership of the default profile's cpu/gpu shortcut.
@@ -374,5 +426,6 @@ def sync(
                         "SSH configuration changed during verification. Retry."
                     )
                 os.replace(candidate, path)
+        return host
     finally:
         os.close(directory)

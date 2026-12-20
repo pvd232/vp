@@ -33,7 +33,7 @@ CPU and GPU leases default to four hours. Override with `--duration` or in your 
 vp gpu --spot --duration 4h
 ```
 
-Use the SSH command printed at launch. Each saved account and project has its own shortcut, such as `ssh cpu-personal-research-lab`. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through VP. After an external gcloud switch, refresh an existing worker with `vp ssh cpu` or `vp ssh gpu`. To connect from another computer, run `vp ssh cpu` or `vp ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `vp status`. The launch receipt labels this identifier **VM name**.
+Use the SSH command printed at launch. Each running worker receives its own verified SSH shortcut, such as `ssh gpu-work-research-lab` and `ssh gpu-work-research-lab-2`. Refreshing a different worker preserves the existing running workers’ shortcuts. A fresh inventory removes expired routes for the selected account and project. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through VP. After an external gcloud switch, refresh an existing worker with `vp ssh cpu` or `vp ssh gpu`. To connect from another computer, run `vp ssh cpu` or `vp ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `vp status`. The launch receipt labels this identifier **VM name**.
 
 ### Transfer files
 
