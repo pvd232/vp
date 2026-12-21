@@ -28,7 +28,7 @@ def inventory(cloud):
         cloud,
         "vp-owner",
         owner,
-        "name,id,zone,status,labels,networkInterfaces(networkIP),creationTimestamp,machineType,metadata/items(key,value),"
+        "name,id,zone,status,labels,networkInterfaces(networkIP),creationTimestamp,machineType,guestAccelerators,metadata/items(key,value),"
         "disks(boot,diskSizeGb),lastStartTimestamp,lastStopTimestamp,scheduling,"
         "resourceStatus/scheduling/terminationTimestamp",
     )
@@ -319,7 +319,7 @@ def _storage_size(vm):
 
 def cost(cloud, targets, duration, *, as_json=False):
     """Print compute and persistent disk charges within the requested window."""
-    from .pricing import price_list, rate_model, rate_note, valid_rate
+    from .pricing import price_list, rate_model, shape_key, valid_rate
 
     workers = report_rows(cloud, targets, as_json=as_json)
     now = int(time.time())
@@ -346,7 +346,7 @@ def cost(cloud, targets, duration, *, as_json=False):
         machine = machine.rsplit("/", 1)[-1]
         region = row["zone"].rsplit("-", 1)[0]
         model = rate_model(row["model"])
-        if model not in ("standard", "spot"):
+        if model not in ("standard", "spot", "flex_start"):
             row["error"] = "Unsupported provisioning model."
             continue
         size = _storage_size(vm)
@@ -354,12 +354,34 @@ def cost(cloud, targets, duration, *, as_json=False):
             row["error"] = "Missing persistent disk size."
             continue
         row["rate_model"] = model
+        accelerators = vm.get("guestAccelerators", [])
+        if accelerators:
+            # Integrated accelerators are already included in the machine total.
+            shape = cloud.call(f"/zones/{row['zone']}/machineTypes/{machine}")
+            if not shape.get("accelerators"):
+                if len(accelerators) != 1:
+                    row["error"] = (
+                        "No complete pricing for this accelerator configuration."
+                    )
+                    continue
+                gpu = accelerators[0]
+                machine = shape_key(
+                    machine,
+                    gpu["acceleratorType"].rsplit("/", 1)[-1],
+                    gpu["acceleratorCount"],
+                )
         pending.append((row, (machine, region, model), size))
 
     if pending:
         progress.stage("Looking up compute and disk prices")
         needed = {key for _, key, _ in pending}
-        rates = price_list(cloud, False, needed=needed)["prices"]
+        kinds = {role(row["name"]) for row, _, _ in pending}
+        rates = price_list(
+            cloud,
+            False,
+            needed=needed,
+            kind=next(iter(kinds)) if len(kinds) == 1 else None,
+        )["prices"]
         for row, (machine, region, model), size in pending:
             hourly = rates.get(machine, {}).get(region, {}).get(model)
             monthly = rates.get("pd-balanced", {}).get(region)
@@ -380,10 +402,7 @@ def cost(cloud, targets, duration, *, as_json=False):
                 print(f"{label}  {row['state']}  cost unavailable")
             else:
                 amount = "<$0.0001" if 0 < usd < 0.0001 else f"~${usd:.4f}"
-                print(
-                    f"{label}  {clock(row['elapsed_seconds'])}  {amount}"
-                    + rate_note(row["model"])
-                )
+                print(f"{label}  {clock(row['elapsed_seconds'])}  {amount}")
     return _finish(rows, as_json)
 
 
@@ -398,9 +417,12 @@ def connect(cloud, vm, *, announce=True, ready=False):
     if not ready:
         connection(cloud, vm)
     progress.stage(f"Verifying SSH for {short}")
+
     # Scope the reconciliation to the same verified launch identity.
     def live():
-        return {row["name"] for row in inventory(cloud) if row["status"] == "RUNNING"} | {vm["name"]}
+        return {
+            row["name"] for row in inventory(cloud) if row["status"] == "RUNNING"
+        } | {vm["name"]}
 
     alias = sync(
         short,
@@ -1030,9 +1052,7 @@ def save_before_release(cloud, record, name):
 
 def check_children(name, rows):
     """Keep the parent alive while it holds leases for nested workers."""
-    children = sorted(
-        v["name"] for v in rows if v["labels"].get("vp-parent") == name
-    )
+    children = sorted(v["name"] for v in rows if v["labels"].get("vp-parent") == name)
     if children:
         raise RuntimeError(
             f"Release these workers from {name} first: " + ", ".join(children)

@@ -6,8 +6,8 @@ import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
-from vp import lifecycle, pricing
 from tests.test_lifecycle import at
+from vp import lifecycle, pricing
 
 
 class Monitor(unittest.TestCase):
@@ -35,7 +35,9 @@ class Monitor(unittest.TestCase):
         )
         self.enterContext(patch.object(lifecycle.time, "time", return_value=2500))
         self.rates = {
-            "e2-standard-2": {"us-west4": {"spot": 0.0104, "standard": 0.02}},
+            "e2-standard-2": {
+                "us-west4": {"spot": 0.0104, "standard": 0.02, "flex_start": 0.015}
+            },
             "pd-balanced": {"us-west4": 0.11},
         }
         self.lookup = self.enterContext(
@@ -76,11 +78,16 @@ class Monitor(unittest.TestCase):
         )
         self.assertEqual(self.inventory.call_count, 3)
         self.lookup.assert_called_once_with(
-            self.cloud, False, needed={("e2-standard-2", "us-west4", "spot")}
+            self.cloud,
+            False,
+            needed={("e2-standard-2", "us-west4", "spot")},
+            kind="cpu",
         )
 
     def test_gpu_cost_uses_selected_compute_rate_and_actual_disk(self):
-        self.rates["g2-standard-4"] = {"us-west4": {"standard": 0.9, "spot": 0.3}}
+        self.rates["g2-standard-4"] = {
+            "us-west4": {"standard": 0.9, "spot": 0.3, "flex_start": 0.6}
+        }
         self.vm.update(
             name="vp-gpu-1-2",
             machineType="machineTypes/g2-standard-4",
@@ -88,13 +95,39 @@ class Monitor(unittest.TestCase):
         )
         for model, key, hourly in (
             ("STANDARD", "standard", 0.9),
-            ("FLEX_START", "standard", 0.9),
+            ("FLEX_START", "flex_start", 0.6),
             ("SPOT", "spot", 0.3),
         ):
             self.vm["scheduling"]["provisioningModel"] = model
             (cost,) = self.report(lifecycle.cost, 300, targets=["gpu"])
             self.assertEqual(cost["rate_model"], key)
             self.assertAlmostEqual(cost["cost_usd"], (hourly + 120 * 0.11 / 730) / 12)
+
+    def test_attached_and_integrated_gpu_cost(self):
+        self.vm.update(
+            name="vp-gpu-1-2",
+            machineType="machineTypes/n1-standard-8",
+            guestAccelerators=[
+                {
+                    "acceleratorType": "zones/us-west4-b/acceleratorTypes/nvidia-tesla-t4",
+                    "acceleratorCount": 2,
+                }
+            ],
+        )
+        self.cloud.call.return_value = {"name": "n1-standard-8"}
+        key = pricing.shape_key("n1-standard-8", "nvidia-tesla-t4", 2)
+        self.rates[key] = {"us-west4": {"spot": 0.25}}
+        (cost,) = self.report(lifecycle.cost, 300, targets=["gpu"])
+        self.assertAlmostEqual(cost["cost_usd"], (0.25 + 50 * 0.11 / 730) / 12)
+        self.vm["machineType"] = "machineTypes/g2-standard-4"
+        self.cloud.call.return_value = {
+            "accelerators": [
+                {"guestAcceleratorType": "nvidia-l4", "guestAcceleratorCount": 1}
+            ]
+        }
+        self.rates["g2-standard-4"] = {"us-west4": {"spot": 0.4}}
+        (cost,) = self.report(lifecycle.cost, 300, targets=["gpu"])
+        self.assertAlmostEqual(cost["cost_usd"], (0.4 + 50 * 0.11 / 730) / 12)
 
     def test_partial_failure(self):
         other = dict(
@@ -179,7 +212,7 @@ class Monitor(unittest.TestCase):
         queued.update(status="RUNNING", lastStartTimestamp=at(2490))
         (running,) = self.report(lifecycle.cost, None, targets=["gpu"])
         self.assertEqual(running["model"], "FLEX_START")
-        self.assertEqual(running["rate_model"], "standard")
+        self.assertEqual(running["rate_model"], "flex_start")
         self.assertEqual(running["billable_seconds"], 60)
 
     def test_incomplete_rates_preserve_other_costs(self):

@@ -546,7 +546,6 @@ def tools():
         [
             *(f"vp/{name}.py" for name in _MODULES),
             *(f"vp/scripts/{name}" for name in scripts),
-            "vp/compute-skus.csv",
             "vp/nat.yaml",
         ]
     )

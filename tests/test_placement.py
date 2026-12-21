@@ -162,12 +162,15 @@ class PricedPlacement(unittest.TestCase):
 
     def test_launch_prefers_verified_existing_gateway_without_degrading_capacity(self):
         from dataclasses import replace
+
         original = self.plan.side_effect
+
         def gateway(*args, **kwargs):
             report = original(*args, **kwargs)
             for row in report["ranked"]:
                 row["network"]["create"] = row["region"] != EAST
             return report
+
         self.plan.side_effect = gateway
         req = replace(Request("gpu", "SPOT", 3600), prefer_ready_network=True)
         self.assertEqual(self.order(req)[0], EAST)
@@ -228,24 +231,28 @@ class PricedPlacement(unittest.TestCase):
 
     def test_gpu_plan_prices_and_groups_without_ssh(self):
         with patch.object(latency, "annotate", wraps=latency.annotate) as annotate:
+            for region in self.rates:
+                self.rates[region]["flex_start"] = self.rates[region]["standard"] / 2
             for model in ("STANDARD", "FLEX_START"):
                 with self.subTest(model=model):
                     report = pricing.placement(self.cloud, Request("gpu", model, 28800))
                     rows = report["ranked"]
                     self.assertEqual([r["region"] for r in rows], [EAST, MID, WEST])
                     for row in rows:
-                        self.assertEqual(row["rate_model"], "standard")
+                        self.assertEqual(row["rate_model"], model.lower())
                         self.assertEqual(
                             row["compute_usd_per_hour"],
-                            self.rates[row["region"]]["standard"],
+                            self.rates[row["region"]][model.lower()],
                         )
                     rows.insert(1, dict(rows[0], zone=EAST + "-c", checked_at=42))
                     with redirect_stdout(io.StringIO()) as out:
                         cli.show_plan(report)
                     text = out.getvalue()
                     self.assertIn("1–2  us-east4-{b,c}", text)
-                    self.assertEqual(text.count("0.05000"), 1)
-                    self.assertEqual("(Standard rate)" in text, model == "FLEX_START")
+                    self.assertEqual(
+                        text.count("0.05000" if model == "STANDARD" else "0.02500"), 1
+                    )
+                    self.assertNotIn("(Standard rate)", text)
                     self.assertNotIn("SSH", text)
                     self.assertEqual(len(json.loads(json.dumps(report))["ranked"]), 4)
             self.assertEqual(annotate.call_count, 2)

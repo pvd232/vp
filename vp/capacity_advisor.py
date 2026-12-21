@@ -11,7 +11,6 @@ from . import progress
 from .cloud import ApiError
 from .network import egress
 
-CPU_CORES = {f"e2-standard-{n}": n for n in (2, 4, 8, 16, 32)}
 GPU_MACHINE = "g2-standard-4"
 ADVICE_TTL = 120
 MIN_SPOT_SECONDS = 3600

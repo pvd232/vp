@@ -181,8 +181,6 @@ def show_plan(report, *, github=None):
         first = last + 1
     for line in pricing.columns(data, left={"Zones", "City", "NAT"}):
         print(line)
-    if any(row["USD/h"] for row in data) and pricing.rate_note(report["model"]):
-        print("USD/h" + pricing.rate_note(report["model"]))
     for diagnostic in dict.fromkeys(
         row["source"] for row in report["ranked"]
         if row.get("obtainability") is None and row["source"] not in (

@@ -34,7 +34,6 @@ REQUIRED = {
     "vp/autosave.py",
     "vp/cli.py",
     "vp/preempt.py",
-    "vp/compute-skus.csv",
     "vp/nat.yaml",
     "vp/scripts/build_image.sh",
     "vp/scripts/build_tools.sh",

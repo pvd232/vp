@@ -5,7 +5,7 @@ import runpy
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -31,72 +31,226 @@ def sku(title, nanos, unit="h"):
     return {
         "description": title + " running in Las Vegas",
         "serviceRegions": [VEGAS],
-        "category": {"usageType": "Preemptible" if "Spot" in title else "OnDemand"},
+        "category": {
+            "usageType": "Preemptible" if "Spot" in title else "OnDemand",
+            "resourceGroup": "GPU" if "GPU" in title else "LocalSSD",
+        },
         "pricingInfo": [{"pricingExpression": expr}],
     }
 
 
-CORE = sku("Spot Preemptible E2 Instance Core", 3_380_000)
-RAM = sku("Spot Preemptible E2 Instance Ram", 455_000, "GiBy.h")
+def page(*tables):
+    """Model the provider's embedded regional pricing tables."""
+
+    def cell(text):
+        return [1, 1, None, [None, [None, text]]]
+
+    data = [
+        [
+            [[[cell(title) for title in headers]]],
+            [[[cell(value) for value in row]] for row in rows],
+            f"Region ({region})",
+            [3],
+        ]
+        for region, headers, rows in tables
+    ]
+    return (
+        "AF_initDataCallback({key: 'ds:0', hash: '1', data:" + json.dumps(data) + "});"
+    )
 
 
 class PricingTests(unittest.TestCase):
-    def test_e2_shape_and_custom_excluded(self):
-        data = pricing.totals(
-            [
-                CORE,
-                RAM,
-                sku("E2 Instance Core", 24_567_450),
-                sku("E2 Instance Ram", 3_291_990, "GiBy.h"),
-                sku("Spot Preemptible E2 Custom Instance Core", 3_540_000),
-            ]
+    def test_provider_prices_match_machine_region_and_model(self):
+        headers = [
+            "Machine type",
+            "GPU",
+            "Current Spot pricing (USD)",
+            "Price (USD)",
+            "DWS Flex-start price (USD)",
+            "1 year CUD",
+        ]
+        body = page(
+            (
+                VEGAS,
+                headers,
+                [
+                    [
+                        "a3-highgpu-1g",
+                        "H100",
+                        "$3.50 / 1 hour",
+                        "$10 / 1 hour",
+                        "$4 / 1 hour",
+                        "$1 / 1 hour",
+                    ],
+                    [
+                        "new-accelerator-42",
+                        "New GPU",
+                        "$9 / 1 hour",
+                        "N/A",
+                        "$8 / 1 hour",
+                        "$1 / 1 hour",
+                    ],
+                    [
+                        "g4-standard-48",
+                        "RTX",
+                        "$10 / 1 month",
+                        "N/A",
+                        "-",
+                        "$1 / 1 hour",
+                    ],
+                ],
+            ),
+            (
+                "asia-east1",
+                headers,
+                [
+                    [
+                        "a3-highgpu-1g",
+                        "H100",
+                        "$6 / 1 hour",
+                        "$12 / 1 hour",
+                        "$5 / 1 hour",
+                        "$1 / 1 hour",
+                    ]
+                ],
+            ),
         )
-        self.assertEqual(data[CPU][VEGAS], {"spot": 0.0104, "standard": 0.07547082})
-        self.assertEqual(data["e2-standard-8"][VEGAS]["spot"], 0.0416)
+        rates = pricing.published_rates(body)
+        self.assertEqual(
+            rates["a3-highgpu-1g"][VEGAS],
+            {"spot": 3.5, "standard": 10, "flex_start": 4},
+        )
+        self.assertEqual(rates["a3-highgpu-1g"]["asia-east1"]["spot"], 6)
+        self.assertEqual(
+            rates["new-accelerator-42"][VEGAS], {"spot": 9, "flex_start": 8}
+        )
+        self.assertNotIn("g4-standard-48", rates)
 
-    def test_balanced_disk_monthly_price(self):
+    def test_conflicting_published_prices_are_omitted(self):
+        headers = ["Machine type", "Price (USD)"]
+        rates = pricing.published_rates(
+            page(
+                (VEGAS, headers, [[CPU, "$1 / 1 hour"], [GPU, "$2 / 1 hour"]]),
+                (VEGAS, headers, [[CPU, "$4 / 1 hour"]]),
+            )
+        )
+        self.assertNotIn(CPU, rates)
+        self.assertEqual(rates[GPU][VEGAS]["standard"], 2)
+        with self.assertRaisesRegex(ValueError, "data unavailable"):
+            pricing.published_rates("<html>unavailable</html>")
+
+    def test_catalog_is_paginated_and_unit_checked(self):
         disk = sku("Balanced PD Capacity", 110_000_000, "GiBy.mo")
         disk["description"] = "Balanced PD Capacity in Las Vegas"
-        self.assertEqual(pricing.totals([disk])["pd-balanced"][VEGAS], 0.11)
-
-    def test_g2_requires_l4(self):
-        host = [
-            sku("Spot Preemptible G2 Instance Core", 16_840_000),
-            sku("Spot Preemptible G2 Instance Ram", 1_973_000, "GiBy.h"),
-        ]
-        self.assertFalse(pricing.totals(host)[GPU])
-        l4 = sku("Nvidia L4 GPU attached to Spot Preemptible VMs", 377_600_000)
-        self.assertEqual(pricing.totals([*host, l4])[GPU][VEGAS], {"spot": 0.476528})
-
-    def test_uncertain_rates_are_omitted(self):
-        for rows in (
-            [CORE],
-            [CORE, RAM, sku("Spot Preemptible E2 Instance Core", 1)],
-            [CORE, sku("Spot Preemptible E2 Instance Ram", 3)],
-        ):
-            self.assertFalse(pricing.totals(rows)[CPU])
-
-    def test_pages_cache_expiry_and_refresh(self):
+        t4 = sku("Nvidia Tesla T4 GPU attached to Spot Preemptible VMs", 90_000_000)
         cloud = Mock()
         cloud.call.side_effect = [
-            {"skus": [CORE], "nextPageToken": "next"},
-            {"skus": [RAM]},
-        ] * 3
+            {"skus": [disk], "nextPageToken": "next"},
+            {"skus": [t4, sku("Nvidia L4 GPU", 10, "GiBy.h")]},
+        ]
+        rates = pricing.component_rates(pricing.catalog(cloud))
+        self.assertIn("pageToken=next", cloud.call.call_args.args[0])
+        self.assertEqual(rates["pd-balanced"][VEGAS], 0.11)
+        self.assertEqual(rates["nvidia-t4"][VEGAS]["spot"], 0.09)
+        self.assertNotIn("nvidia-l4", rates)
+
+    def test_attached_gpu_adds_discovered_rate_but_integrated_machine_does_not(self):
+        key = pricing.shape_key("n1-standard-8", "nvidia-tesla-t4", 2)
+        rates = {"n1-standard-8": {VEGAS: {"spot": 0.1}}, GPU: {VEGAS: {"spot": 0.4}}}
+        disk = sku("Balanced PD Capacity", 110_000_000, "GiBy.mo")
+        t4 = sku("Nvidia Tesla T4 GPU attached to Spot Preemptible VMs", 90_000_000)
         with (
-            tempfile.TemporaryDirectory() as d,
-            patch.object(pricing, "CACHE", Path(d) / "rates"),
-            patch.object(pricing.time, "time", return_value=5000) as clock,
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(pricing, "provider_table", return_value=rates) as tables,
+            patch.object(pricing, "catalog", return_value=[disk, t4]) as catalog,
         ):
-            data = pricing.price_list(cloud, False)
-            self.assertIn("pageToken=next", cloud.call.call_args.args[0])
-            self.assertEqual(data["prices"][CPU][VEGAS]["spot"], 0.0104)
-            self.assertEqual(pricing.price_list(cloud, False), data)
-            self.assertEqual(cloud.call.call_count, 2)
-            pricing.price_list(cloud, True)
-            self.assertEqual(cloud.call.call_count, 4)
+            needed = {
+                (key, VEGAS, "spot"),
+                (GPU, VEGAS, "spot"),
+                (pricing.shape_key("n1-standard-8", "new-gpu"), VEGAS, "spot"),
+            }
+            report = pricing.price_list(Mock(), False, needed=needed)["prices"]
+            self.assertAlmostEqual(report[key][VEGAS]["spot"], 0.28)
+            self.assertEqual(report[GPU][VEGAS]["spot"], 0.4)
+            self.assertEqual(report["pd-balanced"][VEGAS], 0.11)
+            self.assertNotIn(pricing.shape_key("n1-standard-8", "new-gpu"), report)
+            catalog.assert_called_once()
+            tables.assert_called_once()
+
+    def test_custom_shape_and_unlisted_slice_use_provider_metadata(self):
+        machine = "new2-custom-6-12288"
+        slice_machine = "new3-maxgpu-4g"
+        shapes = {
+            machine: {"guestCpus": 6, "memoryMb": 12288},
+            slice_machine: {
+                "guestCpus": 140,
+                "memoryMb": 999424,
+                "accelerators": [
+                    {
+                        "guestAcceleratorType": "newvendor-z300",
+                        "guestAcceleratorCount": 4,
+                    }
+                ],
+                "bundledLocalSsds": {"partitionCount": 4},
+            },
+        }
+        skus = [
+            sku("New2 Custom Instance Core", 100_000_000),
+            sku("New2 Custom Instance Ram", 10_000_000, "GiBy.h"),
+            sku("New3 Max Newvendor Z300 (1 gpu slice)", 2_000_000_000),
+        ]
+        skus[-1]["category"]["resourceGroup"] = "GPU"
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(pricing, "provider_table", return_value={}),
+            patch.object(pricing, "catalog", return_value=skus),
+            patch.object(
+                pricing, "machine_shape", side_effect=lambda c, m, r: shapes[m]
+            ) as lookup,
+        ):
+            needed = {(machine, VEGAS, "standard"), (slice_machine, VEGAS, "standard")}
+            rates = pricing.price_list(
+                Mock(), False, needed=needed, disk=False, kind="gpu"
+            )["prices"]
+            self.assertAlmostEqual(rates[machine][VEGAS]["standard"], 0.72)
+            self.assertEqual(rates[slice_machine][VEGAS]["standard"], 8)
+            self.assertEqual(lookup.call_count, 2)
+        components = pricing.component_rates(skus)
+        self.assertIsNone(
+            pricing.component_quote(
+                machine,
+                dict(shapes[machine], bundledLocalSsds={"partitionCount": 1}),
+                VEGAS,
+                "standard",
+                components,
+            )
+        )
+
+    def test_source_cache_refresh_and_provider_error(self):
+        rates = {CPU: {VEGAS: {"spot": 0.1}}, GPU: {VEGAS: {"spot": 0.4}}}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(pricing.time, "time", return_value=5000) as clock,
+            patch.object(pricing, "provider_table", return_value=rates) as tables,
+            patch.object(pricing, "catalog", side_effect=AssertionError),
+        ):
+            client = Mock()
+            args = {"needed": {(CPU, VEGAS, "spot")}, "disk": False}
+            first = pricing.price_list(client, False, **args)
+            self.assertEqual(pricing.price_list(client, False, **args), first)
+            pricing.price_list(client, False, needed={(GPU, VEGAS, "spot")}, disk=False)
+            tables.assert_called_once()
             clock.return_value += 3600
-            pricing.price_list(cloud, False)
-            self.assertEqual(cloud.call.call_count, 6)
+            pricing.price_list(client, False, **args)
+            self.assertEqual(tables.call_count, 2)
+            pricing.price_list(client, True, **args)
+            self.assertEqual(tables.call_count, 3)
+            tables.side_effect = ValueError("Provider message")
+            with self.assertRaisesRegex(ValueError, "^Provider message$"):
+                pricing.price_list(client, True, **args)
 
     def test_billing_quota_project_and_no_retry_storm(self):
         with patch.object(Cloud, "refresh"):
@@ -123,110 +277,6 @@ class PricingTests(unittest.TestCase):
             with self.assertRaisesRegex(ApiError, "quota"):
                 client.call(pricing.CATALOG)
             send.assert_called_once()
-
-    def test_rate_limit_fallback_and_freshness(self):
-        cloud = Mock()
-        cloud.call.side_effect = ApiError(429, '{"error": "raw body"}')
-        cached = {"fetched": 3600, "prices": pricing.totals([CORE, RAM])}
-        with (
-            tempfile.TemporaryDirectory() as d,
-            patch.object(pricing, "CACHE", Path(d) / "rates"),
-            patch.object(pricing.time, "time", return_value=10800) as clock,
-            redirect_stderr(StringIO()) as warnings,
-        ):
-            for invalid in ("", "{}", "broken"):
-                pricing.CACHE.write_text(invalid)
-                with self.assertRaisesRegex(
-                    RuntimeError,
-                    "raw body",
-                ):
-                    pricing.price_list(cloud, False)
-            pricing.CACHE.write_text(json.dumps(cached))
-            self.assertEqual(pricing.price_list(cloud, False), cached)
-            self.assertIn("1970-01-01 01:00 UTC", warnings.getvalue())
-            self.assertIn("raw body", warnings.getvalue())
-            self.assertEqual(json.loads(pricing.CACHE.read_text()), cached)
-            with self.assertRaisesRegex(RuntimeError, "raw body"):
-                pricing.price_list(cloud, True)
-            clock.return_value = cached["fetched"] + 86400
-            with self.assertRaisesRegex(RuntimeError, "raw body"):
-                pricing.price_list(cloud, False)
-            clock.return_value = 10800
-            cloud.call.side_effect = ApiError(403, "permission denied")
-            with self.assertRaisesRegex(ApiError, "permission denied"):
-                pricing.price_list(cloud, False)
-
-    def test_only_requested_rates_and_one_shared_disk(self):
-        components = {
-            "9F88-D0B8-615D": ("h", 3210000),
-            "0A84-E9CF-5229": ("GiBy.h", 432000),
-            "E7D9-CF86-B013": ("h", 16840000),
-            "22F3-4DB2-9B5C": ("GiBy.h", 1973000),
-            "25E8-AAEC-A70B": ("h", 377600000),
-            "4701-2C6F-375F": ("GiBy.mo", 110000000),
-        }
-
-        def get(url):
-            self.assertIn("/v2beta/skus/", url)
-            unit, nanos = components[url.split("/")[-2]]
-            return {
-                "skuPrices": [
-                    {"consumptionModelDescription": "Commitment"},
-                    {
-                        "consumptionModelDescription": "Default",
-                        "rate": {
-                            "tiers": [
-                                {
-                                    "startAmount": {"value": "0"},
-                                    "listPrice": {
-                                        "currencyCode": "USD",
-                                        "nanos": nanos,
-                                    },
-                                }
-                            ],
-                            "unitInfo": {"unit": unit, "unitQuantity": {"value": "1"}},
-                        },
-                    },
-                ]
-            }
-
-        cloud = Mock()
-        cloud.call.side_effect = get
-        with (
-            tempfile.TemporaryDirectory() as d,
-            patch.object(pricing, "CACHE", Path(d) / "all.json"),
-        ):
-            cpu = (CPU, VEGAS, "spot")
-            gpu = (GPU, VEGAS, "spot")
-            report = pricing.price_list(cloud, False, needed={cpu, gpu})
-            self.assertEqual(report["prices"][CPU][VEGAS]["spot"], 0.009876)
-            self.assertEqual(report["prices"][GPU][VEGAS]["spot"], 0.476528)
-            self.assertEqual(report["prices"]["pd-balanced"][VEGAS], 0.11)
-            self.assertFalse(pricing.CACHE.exists())
-            subset = pricing.price_list(cloud, False, needed={cpu})
-            self.assertEqual(subset["prices"][CPU], report["prices"][CPU])
-            self.assertEqual(subset["fetched"], report["fetched"])
-            self.assertEqual(cloud.call.call_count, 6)
-
-    def test_missing_sku_uses_catalog_but_quota_does_not_trigger_a_scan(self):
-        cloud = Mock()
-        with (
-            tempfile.TemporaryDirectory() as d,
-            patch.object(pricing, "CACHE", Path(d) / "all.json"),
-            patch.object(pricing, "catalog", return_value=[CORE, RAM]) as full,
-        ):
-            cloud.call.side_effect = ApiError(429, "quota")
-            with self.assertRaisesRegex(RuntimeError, "quota"):
-                pricing.price_list(cloud, False, needed={(CPU, VEGAS, "spot")})
-            full.assert_not_called()
-            cloud.call.side_effect = ApiError(404, "retired")
-            self.assertEqual(
-                pricing.price_list(cloud, False, needed={(CPU, VEGAS, "spot")})[
-                    "prices"
-                ][CPU][VEGAS]["spot"],
-                0.0104,
-            )
-            full.assert_called_once()
 
     def test_query_reruns_advisor_even_if_prices_unavailable(self):
         cloud = Mock()
@@ -258,7 +308,9 @@ class PricingTests(unittest.TestCase):
 
     def test_spot_comparison_uses_placement_defaults(self):
         cloud = Mock(settings=Settings())
-        cloud.call.return_value = {"items": [{"name":"asia-east1"},{"name":"us-west4"}]}
+        cloud.call.return_value = {
+            "items": [{"name": "asia-east1"}, {"name": "us-west4"}]
+        }
         with (
             patch.object(
                 pricing, "plan", side_effect=lambda *args, **kwargs: {}
@@ -283,7 +335,10 @@ class PricingTests(unittest.TestCase):
             patch.object(
                 pricing,
                 "price_list",
-                return_value={"prices": pricing.totals([CORE, RAM]), "fetched": 1000},
+                return_value={
+                    "prices": {"e2-standard-8": {VEGAS: {"spot": 0.0416}}},
+                    "fetched": 1000,
+                },
             ) as prices,
         ):
             report = pricing.compare(cloud, "cpu")
@@ -295,6 +350,34 @@ class PricingTests(unittest.TestCase):
             )
             pricing.compare(cloud, "cpu", machine_type="e2-standard-4")
             self.assertEqual(plan.call_args.args[1].machine, "e2-standard-4")
+
+    def test_nondefault_gpu_and_attached_gpu_use_same_comparison(self):
+        cloud = Mock(settings=SETTINGS)
+        machine = "new-gpu-7"
+        key = pricing.shape_key(machine, "new-hardware", 3)
+        with (
+            patch.object(pricing, "plan", return_value={"ranked": []}),
+            patch.object(
+                pricing,
+                "price_list",
+                return_value={
+                    "prices": {key: {VEGAS: {"spot": 7.1, "standard": 8.0}}},
+                    "fetched": 1,
+                },
+            ) as prices,
+        ):
+            report = pricing.compare(
+                cloud,
+                "gpu",
+                VEGAS,
+                machine_type=machine,
+                accelerator="new-hardware",
+                accelerator_count=3,
+            )
+            self.assertEqual(
+                report["usd_per_hour"][VEGAS], {"spot": 7.1, "standard": 8.0}
+            )
+            self.assertIn((key, VEGAS, "spot"), prices.call_args.kwargs["needed"])
 
     def test_cli_returns_before_allocation(self):
         cli = Path(__file__).resolve().parents[1] / "vp/cli.py"
@@ -312,63 +395,17 @@ class PricingTests(unittest.TestCase):
             redirect_stdout(StringIO()) as output,
         ):
             runpy.run_path(str(cli), run_name="__main__")
-            query.assert_called_once_with(cloud.return_value, "gpu", VEGAS, True, machine_type=None, accelerator=None, accelerator_count=None)
+            query.assert_called_once_with(
+                cloud.return_value,
+                "gpu",
+                VEGAS,
+                True,
+                machine_type=None,
+                accelerator=None,
+                accelerator_count=None,
+            )
             launch.assert_not_called()
             self.assertEqual(output.getvalue().strip(), "{}")
-
-    def test_alternating_workers_share_cache_without_extending_expiry(self):
-        cpu = (CPU, VEGAS, "spot")
-        gpu = (GPU, "asia-east1", "spot")
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(pricing, "CACHE", Path(tmp) / "all.json"),
-            patch.object(pricing.time, "time", return_value=5000) as now,
-            patch.object(pricing, "sku_price", return_value=10000) as lookup,
-            patch.object(pricing, "catalog", side_effect=AssertionError),
-        ):
-            client = Mock()
-            pricing.price_list(client, False, needed={cpu})
-            now.return_value += 200
-            pricing.price_list(client, False, needed={gpu})
-            report = pricing.price_list(client, False, needed={cpu, gpu})
-            self.assertEqual(lookup.call_count, 7)
-            self.assertEqual(report["fetched"], 5000)
-            now.return_value = 8600
-            pricing.price_list(client, False, needed={cpu, gpu})
-            self.assertEqual(lookup.call_count, 10)
-            now.return_value += 3600
-            lookup.side_effect = ApiError(429, "quota")
-            with redirect_stderr(StringIO()) as warnings:
-                pricing.price_list(client, False, needed={cpu})
-            self.assertIn("Using cached prices", warnings.getvalue())
-            with self.assertRaisesRegex(RuntimeError, "quota"):
-                pricing.price_list(client, True, needed={cpu})
-
-    def test_one_region_comparison_uses_only_compute_components(self):
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(pricing, "CACHE", Path(tmp) / "all.json"),
-            patch.object(pricing, "sku_price", return_value=10000) as lookup,
-            patch.object(pricing, "plan", side_effect=lambda *a, **kw: {}),
-            patch.object(pricing, "catalog", side_effect=AssertionError),
-        ):
-            for machine, expected in (("cpu", 4), ("gpu", 6)):
-                lookup.reset_mock()
-                for refresh, count in [
-                    (False, expected),
-                    (False, expected),
-                    (True, 2 * expected),
-                ]:
-                    report = pricing.compare(
-                        Mock(settings=SETTINGS), machine, VEGAS, refresh
-                    )
-                    self.assertEqual(
-                        set(report["usd_per_hour"][VEGAS]), {"spot", "standard"}
-                    )
-                    self.assertEqual(lookup.call_count, count)
-                self.assertTrue(
-                    all(c.args[1][1] != "GiBy.mo" for c in lookup.call_args_list)
-                )
 
     def test_http_errors_show_only_the_message(self):
         from io import BytesIO
@@ -393,21 +430,3 @@ class PricingTests(unittest.TestCase):
                 self.assertRaisesRegex(ApiError, f"^{expected}$"),
             ):
                 client.call("/regions")
-
-    def test_refresh_beats_an_older_catalog(self):
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(pricing, "CACHE", Path(tmp) / "rates"),
-            patch.object(pricing.time, "time", return_value=5000) as now,
-            patch.object(pricing, "catalog", return_value=[CORE, RAM]) as catalog,
-            patch.object(pricing, "sku_price", return_value=10000) as lookup,
-        ):
-            pricing.price_list(Mock(), False)
-            args = {"needed": {(CPU, VEGAS, "spot")}, "disk": False}
-            self.assertEqual(pricing.price_list(Mock(), False, **args)["fetched"], 5000)
-            lookup.assert_not_called()
-            now.return_value = 5050
-            pricing.price_list(Mock(), True, **args)
-            self.assertEqual(pricing.price_list(Mock(), False, **args)["fetched"], 5050)
-            self.assertEqual(lookup.call_count, 2)
-            catalog.assert_called_once()

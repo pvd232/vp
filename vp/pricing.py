@@ -1,23 +1,24 @@
 """Read-only cost estimates and Spot comparisons using Google's public USD catalog."""
 
-import csv
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import textwrap
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from html import unescape
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from urllib.parse import urlencode
+from urllib.request import Request as UrlRequest
+from urllib.request import urlopen
 
 from . import latency, locations, progress
 from .capacity_advisor import (
-    CPU_CORES,
-    GPU_MACHINE,
     MIN_SPOT_SECONDS,
     Request,
     plan,
@@ -28,24 +29,29 @@ from .cloud import ApiError
 CATALOG = "https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus"
 FRESH_SECONDS = 3600
 FALLBACK_SECONDS = 24 * FRESH_SECONDS
-CACHE = Path.home() / ".cache/vp/compute-usd-v2.json"
-# Component SKUs are billed per vCPU, GiB of RAM and attached L4 respectively.
-SHAPES = {
-    **{
-        machine: {"E2 Instance Core": cores, "E2 Instance Ram": 4 * cores}
-        for machine, cores in CPU_CORES.items()
-    },
-    GPU_MACHINE: {"G2 Instance Core": 4, "G2 Instance Ram": 16, "Nvidia L4 GPU": 1},
-}
+CACHE = Path.home() / ".cache/vp/compute-usd-v4.json"
+PRICING = "https://cloud.google.com/products/compute/pricing/"
+SPOT = "https://cloud.google.com/spot-vms/pricing"
+# Provider pricing pages, rather than a list of shapes or SKU identifiers.
+PAGES = (
+    "accelerator-optimized",
+    "general-purpose",
+    "compute-optimized",
+    "memory-optimized",
+    "storage-optimized",
+    "network-optimized",
+)
 
 
 def catalog(cloud):
-    """Yield compute SKUs across every page of the public USD catalog."""
+    """Yield every page of Google's USD Compute Engine catalog."""
     params = {
         "currencyCode": "USD",
         "pageSize": 5000,
-        "fields": "nextPageToken,skus(description,serviceRegions,category/usageType,"
-        "pricingInfo(pricingExpression(usageUnit,tieredRates/unitPrice)))",
+        "fields": "nextPageToken,skus(description,serviceRegions,category(usageType,resourceGroup),"
+        "pricingInfo(pricingExpression(usageUnit,tieredRates(startUsageAmount,unitPrice))) )".replace(
+            " ", ""
+        ),
     }
     while True:
         page = cloud.call(CATALOG + "?" + urlencode(params))
@@ -53,90 +59,6 @@ def catalog(cloud):
         if not page.get("nextPageToken"):
             return
         params["pageToken"] = page["nextPageToken"]
-
-
-def totals(skus):
-    """Sum complete, unambiguous component sets only. Keep integer nanos until the end."""
-    components = {}
-    for shape in SHAPES.values():
-        for name in shape:
-            spot = (
-                name + " attached to Spot Preemptible VMs"
-                if name == "Nvidia L4 GPU"
-                else "Spot Preemptible " + name
-            )
-            components[name, "OnDemand"] = ("standard", name)
-            components[spot, "Preemptible"] = ("spot", name)
-    rates = {}
-    for sku in skus:
-        title, _, _ = sku["description"].partition(" running in ")
-        match = components.get((title, sku["category"]["usageType"]))
-        if (
-            title.partition(" in ")[0] == "Balanced PD Capacity"
-            and sku["category"]["usageType"] == "OnDemand"
-        ):
-            match = ("disk", "pd-balanced")
-        if not match:
-            continue
-        model, name = match
-        expr = sku["pricingInfo"][-1]["pricingExpression"]
-        tiers = expr["tieredRates"]
-        unit = "GiBy.h" if name.endswith("Ram") else "h"
-        if len(tiers) != 1 or expr["usageUnit"] != (
-            "GiBy.mo" if model == "disk" else unit
-        ):
-            continue
-        price = tiers[0]["unitPrice"]
-        if price.get("currencyCode") != "USD":
-            continue
-        nanos = int(price.get("units", 0)) * 10**9 + price.get("nanos", 0)
-        for region in sku["serviceRegions"]:
-            rates.setdefault((region, model), {}).setdefault(name, set()).add(nanos)
-
-    result = {machine: {} for machine in SHAPES}
-    result["pd-balanced"] = {}
-    for (region, model), prices in rates.items():
-        if model == "disk":
-            amounts = prices["pd-balanced"]
-            if len(amounts) == 1 and min(amounts) > 0:
-                result["pd-balanced"][region] = min(amounts) / 10**9
-            continue
-        for machine, shape in SHAPES.items():
-            if all(
-                len(prices.get(name, ())) == 1 and min(prices[name]) > 0
-                for name in shape
-            ):
-                total = sum(min(prices[name]) * count for name, count in shape.items())
-                result[machine].setdefault(region, {})[model] = total / 10**9
-    return result
-
-
-def sku_price(cloud, item):
-    """Read the public list rate, excluding commitment discounts."""
-    sku, unit = item
-    url = (
-        f"https://cloudbilling.googleapis.com/v2beta/skus/{sku}/price?currencyCode=USD"
-    )
-    response = cloud.call(url)
-    (rate,) = [
-        p["rate"]
-        for p in response["skuPrices"]
-        if p["consumptionModelDescription"] == "Default"
-    ]
-    (tier,) = rate["tiers"]
-    info = rate["unitInfo"]
-    price = tier["listPrice"]
-    if (
-        price["currencyCode"] != "USD"
-        or info["unit"] != unit
-        or info["unitQuantity"]["value"] != "1"
-        or tier["startAmount"]["value"] != "0"
-    ):
-        raise ValueError(f"Unexpected price units for {sku}")
-    nanos = int(price.get("units", 0)) * 10**9 + price.get("nanos", 0)
-    if nanos <= 0:
-        raise ValueError(f"Invalid price for {sku}")
-    return nanos
 
 
 def save_cache(path, data):
@@ -161,153 +83,385 @@ def read_cache(path):
     return {}
 
 
-def worker_prices(cloud, needed, refresh, disk, catalog_cache):
-    """Fetch each requested component once, even for several VMs in one zone."""
-    with Path(__file__).with_name("compute-skus.csv").open() as f:
-        index = {row["region"]: row for row in csv.DictReader(f)}
-    parts = {}
-    for machine, region, model in needed:
-        row = index[region]
-        parts[machine, region, model] = {
-            (row[f"{model} {name}"], "GiBy.h" if name.endswith("Ram") else "h"): count
-            for name, count in SHAPES[machine].items()
-        }
-    keys = {key for components in parts.values() for key in components}
-    if disk:
-        keys.update((index[r]["disk"], "GiBy.mo") for _, r, _ in needed)
-    if any(not sku for sku, _ in keys):
-        return None
-    path = CACHE.with_name("compute-components-usd-v1.json")
-    now = time.time()
-    cache = read_cache(path)
-    valid = {}
-    for sku, unit in keys:
-        entry = cache.get(sku)
+def cell_text(cell):
+    try:
+        value = cell[3][1][1]
+        return unescape(re.sub(r"<[^>]*>", "", value)).strip()
+    except (IndexError, TypeError, KeyError):
+        return ""
+
+
+def published_rates(page):
+    """Read Google's regional hourly machine totals from its pricing tables.
+
+    The page embeds the same tables that its region/duration selectors render.
+    Match columns by their visible headings and regions by their explicit labels;
+    never infer either from their positions in the region selector.
+    """
+    match = re.search(r"AF_initDataCallback\(\{key: 'ds:0', hash: '[^']+', data:", page)
+    if not match:
+        raise ValueError("Google pricing table data unavailable")
+    data, _ = json.JSONDecoder().raw_decode(page[match.end() :])
+    observed = {}
+
+    def visit(node):
+        if not isinstance(node, list):
+            return
         if (
-            isinstance(entry, dict)
-            and entry.get("unit") == unit
-            and type(entry.get("nanos")) is int
-            and entry["nanos"] > 0
-            and type(entry.get("fetched")) in (float, int)
-            and 0 <= now - entry["fetched"] < FALLBACK_SECONDS
+            len(node) >= 4
+            and isinstance(node[2], str)
+            and (region := re.search(r"\(([a-z]+(?:-[a-z]+)*[0-9]+)\)$", node[2]))
+            and isinstance(node[0], list)
+            and isinstance(node[1], list)
         ):
-            valid[sku, unit] = entry
-    missing = sorted(
-        k
-        for k in keys
-        if refresh or k not in valid or now - valid[k]["fetched"] >= FRESH_SECONDS
+            try:
+                headers = [cell_text(c).lower().replace("*", "") for c in node[0][0][0]]
+            except (IndexError, TypeError):
+                headers = []
+            if headers and headers[0] == "machine type":
+                columns = {
+                    "current spot pricing (usd)": "spot",
+                    "price (usd)": "standard",
+                    "default (usd)": "standard",
+                    "dws flex-start price (usd)": "flex_start",
+                }
+                for row in node[1]:
+                    try:
+                        cells = row[0]
+                        machine = cell_text(cells[0])
+                    except (IndexError, TypeError):
+                        continue
+                    if not re.fullmatch(r"[a-z][a-z0-9]*(?:-[a-z0-9]+)+", machine):
+                        continue
+                    for index, heading in enumerate(headers):
+                        model = columns.get(heading)
+                        if not model or index >= len(cells):
+                            continue
+                        price = re.fullmatch(
+                            r"\$([0-9,]+(?:\.[0-9]+)?) / 1 hour",
+                            cell_text(cells[index]),
+                        )
+                        if price:
+                            value = float(price[1].replace(",", ""))
+                            if valid_rate(value):
+                                observed.setdefault(
+                                    (machine, region[1], model), set()
+                                ).add(value)
+                return
+        for child in node:
+            visit(child)
+
+    visit(data)
+    result = {}
+    for (machine, region, model), values in observed.items():
+        if len(values) == 1:
+            result.setdefault(machine, {}).setdefault(region, {})[model] = next(
+                iter(values)
+            )
+    return result
+
+
+def provider_table(cloud, url):
+    """Fetch the public pricing page without sending cloud credentials."""
+    request = UrlRequest(
+        url + "?hl=en&currency=USD", headers={"Accept-Language": "en-US"}
+    )
+    with urlopen(request, context=cloud.context, timeout=45) as response:
+        return published_rates(response.read().decode("utf-8"))
+
+
+def accelerator_key(name):
+    """Normalize provider spelling without mapping accelerator models."""
+    return tuple(
+        word
+        for word in re.findall(r"[a-z0-9]+", name.lower())
+        if word not in ("tesla", "gpu")
+    )
+
+
+def component_rates(skus):
+    """Read unambiguous public attached-GPU and balanced-disk rates."""
+    observed = {}
+    for sku in skus:
+        title = sku["description"].partition(" running in ")[0].partition(" in ")[0]
+        category = sku["category"]
+        usage = category["usageType"]
+        name = title.removeprefix("Spot Preemptible ").removesuffix(
+            " attached to Spot Preemptible VMs"
+        )
+        model = "spot" if title != name else "standard"
+        if usage not in ("OnDemand", "Preemptible") or (
+            model == "standard" and usage != "OnDemand"
+        ):
+            continue
+        if title == "Balanced PD Capacity" and usage == "OnDemand":
+            key, model, unit = "pd-balanced", "disk", "GiBy.mo"
+        elif host := re.fullmatch(
+            r"([a-z0-9]+) (?:(Predefined|Custom) )?Instance (Core|Ram)",
+            name,
+            re.IGNORECASE,
+        ):
+            family, variant, resource = host.groups()
+            key = f"host:{family.lower()}:{(variant or '').lower()}:{resource.lower()}"
+            unit = "h" if resource.lower() == "core" else "GiBy.h"
+        elif category.get("resourceGroup") == "GPU":
+            if slice_ := re.fullmatch(
+                r"(.+) \(([0-9]+) gpu slice\)", name, re.IGNORECASE
+            ):
+                key = f"slice:{'-'.join(accelerator_key(slice_[1]))}:{slice_[2]}"
+            elif name.endswith(" GPU"):
+                key = "-".join(accelerator_key(name))
+            else:
+                continue
+            unit = "h"
+        else:
+            continue
+        expr = sku["pricingInfo"][-1]["pricingExpression"]
+        tiers = expr["tieredRates"]
+        if (
+            len(tiers) != 1
+            or expr["usageUnit"] != unit
+            or float(tiers[0].get("startUsageAmount", 0)) != 0
+        ):
+            continue
+        price = tiers[0]["unitPrice"]
+        if price.get("currencyCode") != "USD":
+            continue
+        nanos = int(price.get("units", 0)) * 10**9 + price.get("nanos", 0)
+        if nanos <= 0:
+            continue
+        for region in sku["serviceRegions"]:
+            observed.setdefault((key, region, model), set()).add(nanos)
+    result = {}
+    for (key, region, model), values in observed.items():
+        if len(values) == 1:
+            value = next(iter(values)) / 10**9
+            if model == "disk":
+                result.setdefault(key, {})[region] = value
+            else:
+                result.setdefault(key, {}).setdefault(region, {})[model] = value
+    return result
+
+
+def machine_shape(cloud, machine, region):
+    """Read the actual machine resources, including custom types omitted from lists."""
+    zones = cloud.call(f"/regions/{region}")["zones"]
+    for url in zones:
+        zone = url.rsplit("/", 1)[-1]
+        shape = cloud.call(f"/zones/{zone}/machineTypes/{machine}", missing=True)
+        if shape:
+            return shape
+    return {}
+
+
+def component_quote(machine, shape, region, model, prices):
+    """Compose exact provider component rates when no machine total is published."""
+
+    def rate(key):
+        return prices.get(key, {}).get(region, {}).get(model)
+
+    family, _, variant = machine.partition("-")
+    custom = "-custom-" in machine or family == "custom"
+    if family == "custom":
+        family = "n1"  # GCP's unprefixed custom machine names belong to N1.
+    gpus = shape.get("accelerators", [])
+    if len(gpus) == 1:
+        gpu = gpus[0]
+        native = "-".join(
+            accelerator_key(gpu["guestAcceleratorType"].rsplit("/", 1)[-1])
+        )
+        series = variant.split("-", 1)[0].removesuffix("gpu")
+        names = {f"{family}-{native}", f"{family}-{series}-{native}"}
+        slices = set()
+        for key in prices:
+            if key.startswith("slice:"):
+                _, name, quantity = key.split(":")
+                value = rate(key)
+                count = gpu["guestAcceleratorCount"]
+                if (
+                    name in names
+                    and valid_rate(value)
+                    and int(quantity) > 0
+                    and count % int(quantity) == 0
+                ):
+                    slices.add(value * count / int(quantity))
+        if len(slices) == 1:
+            return slices.pop()
+        if slices:
+            return None
+    if (
+        shape.get("isSharedCpu")
+        or shape.get("bundledLocalSsds")
+        or shape.get("scratchDisks")
+        or machine.endswith("-ext")
+    ):
+        return None
+    variants = ("custom",) if custom else ("", "predefined")
+    core, ram = (
+        {rate(f"host:{family}:{v}:{resource}") for v in variants} - {None}
+        for resource in ("core", "ram")
     )
     if (
-        catalog_cache
-        and now - catalog_cache["fetched"] < FRESH_SECONDS
-        and (
-            missing
-            or all(
-                entry["fetched"] <= catalog_cache["fetched"] for entry in valid.values()
-            )
-        )
+        len(core) != 1
+        or len(ram) != 1
+        or not shape.get("guestCpus")
+        or not shape.get("memoryMb")
     ):
-        return catalog_cache
-    # Seven pages currently cover the entire catalog.
-    if len(missing) > 7:
         return None
-    if missing:
-        try:
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                rates = list(pool.map(lambda k: sku_price(cloud, k), missing))
-        except ApiError as error:
-            if refresh or error.status != 429 or len(valid) != len(keys):
-                raise
-            print(str(error), file=sys.stderr)
-            warn_stale(min(entry["fetched"] for entry in valid.values()))
-        else:
-            fetched = time.time()
-            for key, rate in zip(missing, rates, strict=True):
-                cache[key[0]] = valid[key] = {
-                    "unit": key[1],
-                    "nanos": rate,
-                    "fetched": fetched,
-                }
-            save_cache(path, cache)
-    values = {key: entry["nanos"] for key, entry in valid.items()}
-    prices = {machine: {} for machine in (*SHAPES, "pd-balanced")}
-    for (machine, region, model), components in parts.items():
-        total = sum(values[key] * count for key, count in components.items())
-        prices[machine].setdefault(region, {})[model] = total / 10**9
-        if disk:
-            prices["pd-balanced"][region] = (
-                values[index[region]["disk"], "GiBy.mo"] / 10**9
-            )
-    return {
-        "prices": prices,
-        "fetched": min(entry["fetched"] for entry in valid.values()),
-    }
-
-
-def cached_prices(path, needed, disk=True):
-    """Return a complete snapshot within the maximum fallback age."""
-    data = read_cache(path)
-    try:
-        prices = data["prices"]
-        if not all(isinstance(prices[m], dict) for m in (*SHAPES, "pd-balanced")):
+    total = core.pop() * shape["guestCpus"] + ram.pop() * shape["memoryMb"] / 1024
+    for gpu in gpus:
+        value = rate(
+            "-".join(accelerator_key(gpu["guestAcceleratorType"].rsplit("/", 1)[-1]))
+        )
+        if not valid_rate(value):
             return None
-        for machine, region, model in needed:
-            if not prices[machine][region][model] or (
-                disk and not prices["pd-balanced"][region]
-            ):
-                return None
-        if 0 <= time.time() - data["fetched"] < FALLBACK_SECONDS:
-            return data
-    except (KeyError, TypeError):
-        pass
-    return None
+        total += value * gpu["guestAcceleratorCount"]
+    return total
 
 
-def warn_stale(fetched):
-    """Identify the age of rates served after a quota response."""
-    stamp = datetime.fromtimestamp(fetched, UTC).strftime("%Y-%m-%d %H:%M UTC")
-    print(
-        f"Cloud Billing rate limit reached. Using cached prices from {stamp}.",
-        file=sys.stderr,
-    )
+def shape_key(machine, accelerator=None, count=1):
+    return (machine, accelerator, count) if accelerator else machine
 
 
-def price_list(cloud, refresh, *, needed=(), disk=True):
-    """Resolve USD rates, preferring targeted SKU queries to a full catalog scan."""
-    cached = None if refresh else cached_prices(CACHE, needed, disk)
-    try:
-        if needed:
+def price_list(cloud, refresh, *, needed, disk=True, kind=None):
+    """Resolve requested shapes against live provider tables and billing SKUs."""
+    cache = read_cache(CACHE)
+    now = time.time()
+    fetched = []
+    changed = False
+
+    def source(key, fetch):
+        nonlocal changed
+        entry = cache.get(key, {})
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("prices"), dict)
+            or type(entry.get("fetched")) not in (float, int)
+        ):
+            entry = {}
+        age = now - entry.get("fetched", 0)
+        if refresh or not 0 <= age < FRESH_SECONDS or "prices" not in entry:
             try:
-                data = worker_prices(cloud, needed, refresh, disk, cached)
-                if data is not None:
-                    return data
+                entry = {"fetched": time.time(), "prices": fetch()}
+                cache[key] = entry
+                changed = True
             except ApiError as error:
-                if error.status not in (403, 404):
+                if (
+                    refresh
+                    or error.status != 429
+                    or not 0 <= age < FALLBACK_SECONDS
+                    or not entry.get("prices")
+                ):
                     raise
-            except (FileNotFoundError, KeyError, ValueError, TypeError):
-                # A new region, retired SKU or changed pricing format needs discovery.
-                pass
-        if cached and time.time() - cached["fetched"] < FRESH_SECONDS:
-            return cached
-        prices = totals(catalog(cloud))
-    except ApiError as error:
-        if error.status != 429:
-            raise
-        if not cached or time.time() - cached["fetched"] >= FALLBACK_SECONDS:
-            raise
-        print(str(error), file=sys.stderr)
-        warn_stale(cached["fetched"])
-        return cached
-    if not any(prices[m] for m in SHAPES):
-        raise ValueError("No complete USD rates found in the Compute Engine catalog")
-    data = {"fetched": time.time(), "prices": prices}
-    save_cache(CACHE, data)
-    return data
+                print(str(error), file=sys.stderr)
+                stamp = datetime.fromtimestamp(entry["fetched"], UTC).strftime(
+                    "%Y-%m-%d %H:%M UTC"
+                )
+                print(f"Using cached prices from {stamp}.", file=sys.stderr)
+        fetched.append(entry["fetched"])
+        return entry["prices"]
+
+    requests = set(needed)
+    machines = {key[0] if isinstance(key, tuple) else key for key, _, _ in requests}
+    rates = {}
+
+    def merge(prices):
+        for machine in machines & prices.keys():
+            for region, models in prices[machine].items():
+                target = rates.setdefault(machine, {}).setdefault(region, {})
+                for model, price in models.items():
+                    target.setdefault(model, price)
+
+    predefined = {
+        machine
+        for machine in machines
+        if "-custom-" not in machine and not machine.startswith("custom-")
+    }
+    if any(
+        model == "spot" and (key[0] if isinstance(key, tuple) else key) in predefined
+        for key, _, model in requests
+    ):
+        merge(source(SPOT, lambda: provider_table(cloud, SPOT)))
+    # A GPU machine's published total already includes its CPU, RAM, GPU and
+    # bundled storage. For attached GPUs, the base machine is priced separately.
+    remaining = {
+        (key[0] if isinstance(key, tuple) else key, region, model)
+        for key, region, model in requests
+        if (key[0] if isinstance(key, tuple) else key) in predefined
+        and model
+        not in rates.get(key[0] if isinstance(key, tuple) else key, {}).get(region, {})
+    }
+    attached = any(isinstance(key, tuple) for key, _, _ in requests)
+    if kind == "gpu" and not attached:
+        pages = (PAGES[0],)
+    elif kind == "cpu" or attached:
+        pages = (PAGES[1], PAGES[0], *PAGES[2:])
+    else:
+        pages = PAGES
+    for page in pages:
+        if not remaining:
+            break
+        url = PRICING + page
+        prices = source(url, lambda url=url: provider_table(cloud, url))
+        merge(prices)
+        remaining = {item for item in remaining if item[0] not in prices}
+    fallback = {
+        (key[0] if isinstance(key, tuple) else key, region, model)
+        for key, region, model in requests
+        if model in ("spot", "standard")
+        and not any(
+            model in item
+            for item in rates.get(
+                key[0] if isinstance(key, tuple) else key, {}
+            ).values()
+        )
+    }
+    components = {}
+    if disk or attached or fallback:
+        components = source(CATALOG, lambda: component_rates(catalog(cloud)))
+    shapes = {}
+    for machine, region, model in fallback:
+        # Only inspect a machine when the live catalog has candidate components.
+        family = machine.split("-", 1)[0]
+        if family == "custom":
+            family = "n1"
+        if not any(
+            k.startswith((f"host:{family}:", f"slice:{family}-")) for k in components
+        ):
+            continue
+        if machine not in shapes:
+            shapes[machine] = next(
+                (
+                    shape
+                    for candidate in sorted({r for m, r, _ in fallback if m == machine})
+                    if (shape := machine_shape(cloud, machine, candidate))
+                ),
+                {},
+            )
+        quote = component_quote(machine, shapes[machine], region, model, components)
+        if valid_rate(quote):
+            rates.setdefault(machine, {}).setdefault(region, {})[model] = quote
+    result = {"pd-balanced": components.get("pd-balanced", {})}
+    for key, region, model in requests:
+        machine = key[0] if isinstance(key, tuple) else key
+        rate = rates.get(machine, {}).get(region, {}).get(model)
+        if isinstance(key, tuple):
+            _, accelerator, count = key
+            gpu = (
+                components.get("-".join(accelerator_key(accelerator)), {})
+                .get(region, {})
+                .get(model)
+            )
+            rate = rate + count * gpu if valid_rate(rate) and valid_rate(gpu) else None
+        if valid_rate(rate):
+            result.setdefault(key, {}).setdefault(region, {})[model] = rate
+    if changed:
+        save_cache(CACHE, cache)
+    return {"fetched": min(fetched, default=now), "prices": result}
 
 
 def rate_model(model):
-    """Use the Standard list rate as the estimate for Flex-start."""
-    return "standard" if model == "FLEX_START" else model.lower()
+    return model.lower()
 
 
 def valid_rate(value):
@@ -315,18 +469,23 @@ def valid_rate(value):
     return type(value) in (float, int) and 0 < value < math.inf
 
 
-def rate_note(model):
-    return " (Standard rate)" if model == "FLEX_START" else ""
-
-
 def hourly_label(row, model):
     """Keep plan and receipt estimates identical."""
     if "compute_usd_per_hour" not in row:
         return ""
-    return f"${row['compute_usd_per_hour']:.5f}/h{rate_note(model)}"
+    return f"${row['compute_usd_per_hour']:.5f}/h"
 
 
-def compare(cloud, kind, region=None, refresh=False, *, machine_type=None, accelerator=None, accelerator_count=None):
+def compare(
+    cloud,
+    kind,
+    region=None,
+    refresh=False,
+    *,
+    machine_type=None,
+    accelerator=None,
+    accelerator_count=None,
+):
     """Compare Spot eligibility and hourly rates for the configured worker shape."""
     progress.stage("Checking Spot regions")
     if kind not in ("cpu", "gpu"):
@@ -342,7 +501,9 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None, accel
         MIN_SPOT_SECONDS,
         machine_type=machine_type,
         accelerator=accelerator,
-        accelerator_count=accelerator_count if accelerator_count is not None else options.get("count", 1),
+        accelerator_count=accelerator_count
+        if accelerator_count is not None
+        else options.get("count", 1),
         nat=cloud.settings.nat,
     )
     regions = search_regions(cloud, kind, region)
@@ -363,19 +524,13 @@ def placement(cloud, req, *, regions=None, refresh=False):
                 latency.annotate(report["ranked"])
             return report
 
-    if req.machine not in SHAPES or req.accelerator:
-        report = plan(cloud, req, regions=regions)
-        report["usd_per_hour"] = {r: {} for r in regions}
-        latency.annotate(report["ranked"])
-        return report
-
+    key = shape_key(req.machine, req.accelerator, req.accelerator_count)
+    models = {"standard", "spot", rate_model(req.model)}
     with ThreadPoolExecutor(max_workers=1) as pool:
-        needed = (
-            {(req.machine, regions[0], model) for model in ("standard", "spot")}
-            if len(regions) == 1
-            else set()
+        needed = {(key, region, model) for region in regions for model in models}
+        prices = pool.submit(
+            price_list, cloud, refresh, needed=needed, disk=False, kind=req.kind
         )
-        prices = pool.submit(price_list, cloud, refresh, needed=needed, disk=False)
         report = plan(cloud, req, regions=regions)
         try:
             progress.stage("Looking up compute prices")
@@ -383,7 +538,7 @@ def placement(cloud, req, *, regions=None, refresh=False):
             report["catalog_fetched_utc"] = datetime.fromtimestamp(
                 data["fetched"], UTC
             ).isoformat(timespec="seconds")
-            rates = data["prices"][req.machine]
+            rates = data["prices"].get(key, {})
             if not isinstance(rates, dict):
                 raise TypeError("Invalid compute rates")
         except (
@@ -526,7 +681,12 @@ def table(report):
         spot, standard = price.get("spot"), price.get("standard")
         savings = f"{1 - spot / standard:.0%}" if spot and standard else "-"
         zones = "  ".join(
-            row["zone"].rsplit("-", 1)[1] + (f" {row['obtainability']:.0%}" if row["obtainability"] is not None else " —")
+            row["zone"].rsplit("-", 1)[1]
+            + (
+                f" {row['obtainability']:.0%}"
+                if row["obtainability"] is not None
+                else " —"
+            )
             for row in report["ranked"]
             if row["region"] == region
         )
@@ -545,4 +705,6 @@ def table(report):
             }
         )
     lines.extend(columns(data, left={"Region", "City", "Obtainable by zone"}))
+    if report.get("pricing_error"):
+        lines.append(report["pricing_error"])
     return "\n".join(lines)
