@@ -125,11 +125,12 @@ class Acceptance(unittest.TestCase):
                 "verbose",
                 "nat",
                 "region",
+                "zone",
                 "duration",
                 "model",
                 "plan",
             }
-            for kind, extra in (("cpu", {"machine"}), ("gpu", {"gpu", "flex_wait"})):
+            for kind, extra in (("cpu", {"machine"}), ("gpu", {"gpu", "count", "machine", "flex_wait"})):
                 _, args = parse([kind])
                 self.assertEqual(set(vars(args)), common | extra)
             for flag in ("--private-tools", "--ssh-only"):

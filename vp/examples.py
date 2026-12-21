@@ -77,6 +77,7 @@ EXAMPLES = {
             "cpu --gcp research-lab --plan",
             "Preview a different Google Cloud project",
         ),
+        ("cpu --zone us-west4-a --plan", "Preview one CPU zone"),
         ("cpu --region us-west4 --plan", "Preview CPU placement in us-west4"),
         (
             "cpu --nat existing --plan --json",
@@ -86,6 +87,10 @@ EXAMPLES = {
     "gpu": [
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
+        ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),
+        ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two attached GPUs on your configured machine"),
+        ("gpu --machine a3-highgpu-1g --region us-central1 --plan", "Preview a Google Cloud GPU machine type"),
+        ("gpu --machine n1-standard-8 --gpu nvidia-tesla-t4", "Preview an attached accelerator"),
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
         (
@@ -99,7 +104,7 @@ EXAMPLES = {
             "Launch the committed main branch",
         ),
         (
-            "gpu --bare --gpu l4 --image cuda --duration 1h",
+            "gpu --bare --image cuda --duration 1h",
             "Launch an L4 with the pinned CUDA image",
         ),
         (
@@ -121,7 +126,9 @@ EXAMPLES = {
         ),
     ],
     "spot": [
-        ("spot gpu", "Compare L4s across the selected regions"),
+        ("spot gpu", "Compare default GPUs across selected regions"),
+        ("spot gpu --machine a3-highgpu-1g", "Check H100 capacity"),
+        ("spot gpu --gpu nvidia-tesla-t4 --count 2", "Check attached GPU capacity for your configured machine"),
         ("spot gpu --region us", "Compare L4s across US regions"),
         ("spot cpu --region us-east4 --refresh", "Fetch fresh CPU prices for us-east4"),
         ("spot gpu --region asia-east1 --json", "Get zone details and hourly rates"),

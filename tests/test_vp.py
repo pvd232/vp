@@ -103,7 +103,7 @@ class VpTests(unittest.TestCase):
         cli = Path(__file__).resolve().parents[1] / "vp/cli.py"
         for options in (
             "cpu --flex",
-            "cpu --region us-east1-a",
+            "cpu --region ../us-east1",
             "cpu --duration 8d",
             "gpu --duration 45m",
             "gpu --duration 8h --spot --wait 10m",
@@ -130,7 +130,7 @@ class VpTests(unittest.TestCase):
         cloud = Mock()
         machine = {
             "name": "g2-standard-4", "zone": "asia-east1-a",
-            "accelerators": [{"guestAcceleratorType": "nvidia-l4", "guestAcceleratorCount": 1}],
+            "accelerators": [{"guestAcceleratorType": "nvidia-l4", "guestAcceleratorCount": 2}],
         }
         cloud.call.side_effect = [
             {"items": {"zones/asia-east1-a": {"machineTypes": [machine]}}, "nextPageToken": "next"},
@@ -149,7 +149,7 @@ class VpTests(unittest.TestCase):
         cloud.call.side_effect = ApiError(403, "list permission unavailable")
         self.assertIsNone(ca.offered_gpu_zones(cloud, GPU))
 
-    def test_batched_offer_does_not_replace_regional_quota_or_advisor(self):
+    def test_batched_offer_uses_provider_inventory_and_advice(self):
         cloud = Mock()
         cloud.call.return_value = {
             "status": "UP", "zones": ["zones/asia-east1-a", "zones/asia-east1-b"],
@@ -162,12 +162,12 @@ class VpTests(unittest.TestCase):
             patch.object(ca, "egress", return_value=GATEWAY),
             patch.object(ca, "forecast", return_value=([("asia-east1-a", .9, 3600)], "test")) as forecast,
         ):
-            result = ca.regional(cloud, GPU, "asia-east1", {}, {"asia-east1-a"})
+            result = ca.regional(cloud, GPU, "asia-east1", {"asia-east1-a"})
         self.assertEqual([row["zone"] for row in result], ["asia-east1-a"])
         cloud.call.assert_called_once_with("/regions/asia-east1")
         forecast.assert_called_once_with(cloud, GPU, "asia-east1", ["asia-east1-a"])
 
-    def test_spot_floor(self):
+    def test_spot_short_forecasts_are_advisory(self):
         rows = [
             shard(),
             shard(uptime="3599.999s"),
@@ -184,7 +184,7 @@ class VpTests(unittest.TestCase):
                     {"recommendations": rows + [split]}, GPU, ["asia-east1-a"]
                 )
             ),
-            [("asia-east1-a", 0.9, 3600)],
+            [("asia-east1-a", 0.9, 3600), ("asia-east1-a", 0.9, 3599.999)],
         )
 
     def test_query_each_spot_zone_and_reject_cross_zone_scores(self):
@@ -196,7 +196,7 @@ class VpTests(unittest.TestCase):
             {"recommendations": [shard(zones[2])]},
         ]
         rows, _ = ca.forecast(cloud, GPU, "asia-east1", zones)
-        self.assertEqual([x[0] for x in rows], [zones[0], zones[2]])
+        self.assertEqual([x[0] for x in rows], zones)
         for call in cloud.call.call_args_list:
             self.assertIn(
                 "/projects/analysis-project/regions/asia-east1/", call.args[0]
@@ -222,7 +222,7 @@ class VpTests(unittest.TestCase):
             ca.forecast(c, GPU, "asia-east1", ["asia-east1-a"])
 
     def test_priority_and_scope(self):
-        def recommend(cloud, req, r, q):
+        def recommend(cloud, req, r):
             return [
                 dict(
                     placement(r + "-a"),
@@ -243,24 +243,16 @@ class VpTests(unittest.TestCase):
             query.reset_mock()
             req = ca.Request("cpu", "STANDARD", 3600, "us-east4")
             report = ca.plan(cloud, req)
-            query.assert_called_once_with(cloud, req, "us-east4", {})
+            query.assert_called_once_with(cloud, req, "us-east4")
             self.assertEqual(report["ranked"][0]["region"], "us-east4")
             cloud.settings.regions = ()
             query.reset_mock()
+            us = {"us-east4", "us-west4", "us-new99"}
+            cloud.call.return_value["items"] = [{"name": r} for r in us | {"asia-east1"}]
             ca.plan(cloud, CPU)
             self.assertEqual(
                 {call.args[2] for call in query.call_args_list},
-                {
-                    "us-central1",
-                    "us-east1",
-                    "us-east4",
-                    "us-east5",
-                    "us-south1",
-                    "us-west1",
-                    "us-west2",
-                    "us-west3",
-                    "us-west4",
-                },
+                us,
             )
             query.reset_mock()
             worldwide = {"us-west4", "asia-east1", "europe-west4", "africa-south1"}
@@ -268,38 +260,30 @@ class VpTests(unittest.TestCase):
             ca.plan(cloud, GPU)
             self.assertEqual({c.args[2] for c in query.call_args_list}, worldwide)
 
-    def test_machine_type_controls_admission_and_quota(self):
-        req = ca.Request("cpu", "STANDARD", 3600, machine_type="e2-standard-8")
-        quotas = {
-            "CPUS": {"limit": 8, "usage": 0},
-            "SSD_TOTAL_GB": {"limit": 100, "usage": 0},
-        }
-        ca.check_quota(req, {}, quotas)
-        quotas["CPUS"]["usage"] = 1
-        with self.assertRaisesRegex(ValueError, "CPUS"):
-            ca.check_quota(req, {}, quotas)
-        with self.assertRaisesRegex(ValueError, "CPUS_ALL_REGIONS"):
-            ca.check_quota(req, {"CPUS_ALL_REGIONS": quotas["CPUS"]}, quotas)
-        body = leases.insert_body(
-            req,
-            "worker",
-            "lease",
-            "zone",
-            SUBNET,
-            owner="a" * 32,
-            service_account="worker@example.invalid",
-        )
-        self.assertTrue(body["machineType"].endswith("/e2-standard-8"))
-        for kind, machine in (
-            ("cpu", "e2-standard-3"),
-            ("gpu", "e2-standard-2"),
-            ("cpu", "g2-standard-4"),
+    def test_machine_and_accelerator_pass_through(self):
+        for machine, accelerator, count in (
+            ("a3-highgpu-8g", None, 1),
+            ("g4-standard-48", None, 1),
+            ("n1-standard-16", "nvidia-tesla-v100", 4),
+            ("future-accelerator-machine", "future-provider-accelerator", 7),
         ):
-            with (
-                self.subTest(kind=kind, machine=machine),
-                self.assertRaises(ValueError),
-            ):
-                ca.Request(kind, "STANDARD", 3600, machine_type=machine)
+            req = ca.Request("gpu", "STANDARD", 3600, machine_type=machine,
+                             accelerator=accelerator, accelerator_count=count)
+            body = leases.insert_body(req, "worker", "lease", "zone", SUBNET,
+                                      owner="a" * 32, service_account="worker@example.invalid")
+            self.assertEqual(body["machineType"], "zones/zone/machineTypes/" + machine)
+            if accelerator:
+                self.assertEqual(body["guestAccelerators"], [{
+                    "acceleratorType": "zones/zone/acceleratorTypes/" + accelerator,
+                    "acceleratorCount": count,
+                }])
+                regional = leases.regional_body(body, ["zone"], {"zone"})
+                self.assertEqual(regional["instanceProperties"]["guestAccelerators"],
+                                 [{"acceleratorType": accelerator, "acceleratorCount": count}])
+            else:
+                self.assertNotIn("guestAccelerators", body)
+        self.assertEqual(ca.Request("cpu", "STANDARD", 3600,
+                                   machine_type="n2-custom-6-12288").machine, "n2-custom-6-12288")
 
     def test_image_setup_has_no_worker_identity(self):
         for args in ({"build_source": "base"}, {"test_image": True}):
@@ -316,11 +300,10 @@ class VpTests(unittest.TestCase):
             self.assertNotIn("serviceAccounts", body)
             self.assertEqual(body["tags"]["items"], [network.SSH_TAG])
 
-    def test_no_forecast_no_spot(self):
+    def test_no_forecast_does_not_gate_spot(self):
         c = Mock()
         c.call.return_value = {}
-        with self.assertRaises(ValueError):
-            ca.forecast(c, GPU, "asia-east1", ["asia-east1-b"])
+        self.assertEqual(ca.forecast(c, GPU, "asia-east1", ["asia-east1-b"])[0], [])
         c.call.side_effect = ApiError(403, "denied")
         with self.assertRaises(ApiError):
             ca.forecast(c, FLEX, "asia-east1", ["asia-east1-b"])
@@ -334,20 +317,19 @@ class VpTests(unittest.TestCase):
             "3600s",
         )
 
-    def test_quota(self):
-        quotas = {
-            key: {"limit": 200, "usage": 0}
-            for key in ("CPUS", "NVIDIA_L4_GPUS", "SSD_TOTAL_GB")
+    def test_quota_is_provider_owned_and_missing_advice_preserves_zones(self):
+        cloud = Mock()
+        cloud.call.return_value = {
+            "zones": ["zones/asia-east1-a", "zones/asia-east1-b"],
+            "quotas": [{"metric": "NVIDIA_L4_GPUS", "limit": 0, "usage": 0}],
         }
-        ca.check_quota(GPU, {}, quotas)
-        with self.assertRaisesRegex(ValueError, "GPUS_ALL_REGIONS"):
-            ca.check_quota(GPU, {"GPUS_ALL_REGIONS": {"limit": 1, "usage": 1}}, quotas)
-        quotas["PREEMPTIBLE_NVIDIA_L4_GPUS"] = {"limit": 1, "usage": 1}
-        with self.assertRaisesRegex(ValueError, "L4"):
-            ca.check_quota(GPU, {}, quotas)
-        del quotas["CPUS"]
-        with self.assertRaisesRegex(ValueError, "CPUS"):
-            ca.check_quota(CPU, {}, quotas)
+        with patch.object(ca, "egress", return_value=GATEWAY), patch.object(
+            ca, "forecast", side_effect=ApiError(400, "Unsupported shape: exact provider text")
+        ):
+            ranked = ca.regional(cloud, GPU, "asia-east1", {"asia-east1-a", "asia-east1-b"})
+        self.assertEqual([row["zone"] for row in ranked], ["asia-east1-a", "asia-east1-b"])
+        self.assertEqual(ranked[0]["source"], "Unsupported shape: exact provider text")
+        self.assertIsNone(ranked[0]["obtainability"])
 
     def test_existing_egress(self):
         self.assertTrue(network.covers(NAT, SUBNET))
@@ -412,7 +394,8 @@ class VpTests(unittest.TestCase):
             self.assertTrue(b["disks"][0]["autoDelete"])
             self.assertEqual(b["scheduling"]["instanceTerminationAction"], "DELETE")
             self.assertEqual("params" in b, req == FLEX)
-            self.assertEqual("guestAccelerators" in b, req.kind == "gpu")
+            self.assertNotIn("guestAccelerators", b)
+            self.assertEqual(any(item["key"] == "install-nvidia-driver" for item in b["metadata"]["items"]), req.kind == "gpu")
 
 
 class LeaseTests(unittest.TestCase):
@@ -432,6 +415,19 @@ class LeaseTests(unittest.TestCase):
             "ranked": [placement("us-east4-a"), placement("us-east4-c")],
             "excluded": {},
         }
+
+    def test_native_gpu_admission_and_provider_error(self):
+        req = ca.Request("gpu", "STANDARD", 3600, machine_type="n1-standard-8",
+                         accelerator="nvidia-tesla-t4", accelerator_count=2)
+        record = leases.admit(self.cloud, req, self.report)
+        self.assertEqual(record["machine"], "n1-standard-8")
+        self.assertEqual(record["accelerators"], [{"type": "nvidia-tesla-t4", "count": 2}])
+        leases.release(self.cloud, record["name"])
+        diagnostic = "Quota 'NVIDIA_T4_GPUS' exceeded. Limit: 0.\nRequest ID: abc."
+        self.cloud.failure = ApiError(403, diagnostic)
+        with self.assertRaises(ApiError) as error:
+            leases.admit(self.cloud, req, self.report)
+        self.assertEqual(str(error.exception), diagnostic)
 
     def test_foreign_placement_and_missing_identity_fail_before_network_mutation(self):
         with patch.object(network, "ensure") as setup:

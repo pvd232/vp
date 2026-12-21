@@ -363,6 +363,9 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
         return None, "", None
     if choice in DEFAULT.values():
         raise ValueError(f"Use --image {DEFAULT[kind]} on a {kind.upper()}")
+    if kind == "gpu" and choice.startswith("projects/"):
+        # Explicit provider image references are independent of the VP cache.
+        return choice, "", None
     choice = choice.removeprefix(f"projects/{cloud.project}/global/images/")
     if choice.startswith(("projects/", "common-cu")):
         owner = "ubuntu-os-cloud" if kind == "cpu" else "deeplearning-platform-release"
@@ -387,7 +390,7 @@ def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
         return image["selfLink"], "", None
     if kind == "gpu":
         if choice != "auto":
-            raise ValueError("Choose cuda or a named Google CUDA image for the L4")
+            raise ValueError("Choose cuda or a named Google Cloud image")
         if source and seed.MARKER in source.manifests:
             slug = project.project_slug(source.manifests)
             details = project.selection(

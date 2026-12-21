@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from . import locations, progress
+from . import progress
 from .cloud import ApiError
 from .network import egress
 
@@ -15,42 +15,34 @@ CPU_CORES = {f"e2-standard-{n}": n for n in (2, 4, 8, 16, 32)}
 GPU_MACHINE = "g2-standard-4"
 ADVICE_TTL = 120
 MIN_SPOT_SECONDS = 3600
-_DEFAULT_REGIONS = {
-    "cpu": (
-        "us-east4",
-        *(r for r in locations.REGIONS if r.startswith("us-") and r != "us-east4"),
-    ),
-    "gpu": tuple(locations.REGIONS),
-}
 
 
 def search_regions(cloud, kind, region=None):
-    """Share live worldwide discovery across launch, refresh and Spot comparison."""
+    """Discover Google Cloud regions; an explicit location overrides defaults."""
     if region and region != "us":
         return (region,)
-    if not region and (kind == "cpu" or cloud.settings.regions):
-        return placement_regions(cloud.settings, kind)
-    page = cloud.call("/regions?maxResults=500")
-    if page.get("nextPageToken"):
-        raise RuntimeError("Incomplete GCP region inventory")
-    regions = sorted(
-        r["name"]
-        for r in page["items"]
-        if region != "us" or r["name"].startswith("us-")
-    )
-    if not regions:
-        raise ValueError("No matching Google Cloud regions")
-    return regions
+    if not region and cloud.settings.regions:
+        return cloud.settings.regions
+    params = {"maxResults": 500}
+    regions, tokens = set(), set()
+    while True:
+        page = cloud.call("/regions?" + urlencode(params))
+        regions.update(item["name"] for item in page.get("items", []))
+        token = page.get("nextPageToken")
+        if not token:
+            break
+        if token in tokens:
+            raise RuntimeError("Repeated GCP region inventory page")
+        tokens.add(token)
+        params["pageToken"] = token
+    if region == "us" or (not region and kind == "cpu"):
+        regions = {r for r in regions if r.startswith("us-")}
+    return tuple(sorted(regions, key=lambda r: (r != "us-east4", r)))
 
 
 def diagnostic_regions(settings):
-    """Check an initial region during setup. Placement evaluates all alternatives."""
-    return settings.regions or _DEFAULT_REGIONS["cpu"][:1]
-
-
-def placement_regions(settings, kind):
-    """Use the configured order, falling back to resource-specific search areas."""
-    return settings.regions or _DEFAULT_REGIONS[kind]
+    """Check an initial region during setup."""
+    return settings.regions or ("us-east4",)
 
 
 @dataclass(frozen=True)
@@ -73,10 +65,18 @@ class Request:
     cache_disk_gib: int = 50
     cache_image_id: str | None = None
     prefer_ready_network: bool = False
+    accelerator: str | None = None
+    accelerator_count: int = 1
+    zone: str | None = None
 
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):
             raise ValueError("Choose cpu or gpu.")
+        for identifier in (self.region, self.zone, self.machine_type, self.accelerator):
+            if identifier is not None and not re.fullmatch(r"[a-zA-Z0-9_-]+", identifier):
+                raise ValueError("Expected a provider resource identifier")
+        if self.zone and self.region:
+            raise ValueError("Specify a region or a zone")
         if self.disk_gib is not None and (
             type(self.disk_gib) is not int or self.disk_gib < 10
         ):
@@ -99,12 +99,6 @@ class Request:
             or not self.cache_image_id.isdecimal()
         ):
             raise ValueError("Invalid environment cache image identity")
-        supported = CPU_CORES if self.kind == "cpu" else (GPU_MACHINE,)
-        if self.machine not in supported:
-            raise ValueError(
-                f"Unsupported {self.kind.upper()} machine type. Choose "
-                + ", ".join(supported)
-            )
 
     @property
     def machine(self):
@@ -126,40 +120,8 @@ class Request:
         )
 
 
-def remaining(quotas, metric):
-    """Return unused units of a reported quota or None if unavailable."""
-    if metric not in quotas:
-        return None
-    limit, usage = (quotas[metric].get(k) for k in ("limit", "usage"))
-    if any(type(n) not in (int, float) or not math.isfinite(n) for n in (limit, usage)):
-        raise ValueError(f"Unknown quota {metric}")
-    return limit - usage
-
-
-def check_quota(req, global_quotas, quotas):
-    """Require sufficient global and regional quota for this exact shape."""
-    # Compute omits some global limits for established projects. Enforce every
-    # reported global cap and require the regional allocation metrics.
-    requirements = {"CPUS": CPU_CORES[req.machine] if req.kind == "cpu" else 4}
-    if req.kind == "gpu":
-        requirements["NVIDIA_L4_GPUS"] = 1
-    for key, needed in requirements.items():
-        total = "CPUS_ALL_REGIONS" if key == "CPUS" else "GPUS_ALL_REGIONS"
-        free = remaining(global_quotas, total)
-        if free is not None and free < needed:
-            raise ValueError(f"Insufficient {total}")
-    requirements["SSD_TOTAL_GB"] = req.total_disk_gib
-    for key, needed in requirements.items():
-        dedicated = "PREEMPTIBLE_" + key
-        if req.model != "STANDARD" and quotas.get(dedicated, {}).get("limit", 0) > 0:
-            key = dedicated
-        free = remaining(quotas, key)
-        if free is None or free < needed:
-            raise ValueError(f"Missing or insufficient {key}")
-
-
 def recommendations(response, req, zones):
-    """Ignore unknown scores, other shapes, split placements and short forecasts."""
+    """Ignore unknown scores, other shapes and split placements."""
     for item in response.get("recommendations", []):
         scores = item.get("scores", {})
         prob = scores.get("obtainability")
@@ -185,7 +147,7 @@ def recommendations(response, req, zones):
             ):
                 continue
             seconds = float(duration[:-1])
-            if not math.isfinite(seconds) or seconds < MIN_SPOT_SECONDS:
+            if not math.isfinite(seconds):
                 continue
         yield zone, prob, seconds
 
@@ -195,6 +157,8 @@ def forecast(cloud, req, region, zones):
     fallback = [(zone, None, None) for zone in zones]
     if req.model == "STANDARD":
         return fallback, "standard"
+    if req.zone:
+        return fallback, "provider admission"
     schedule = {"provisioningModel": req.model}
     if req.model == "FLEX_START":
         schedule["maxRunDuration"] = f"{req.seconds}s"
@@ -206,6 +170,10 @@ def forecast(cloud, req, region, zones):
         "distributionPolicy": {"targetShape": "ANY_SINGLE_ZONE"},
         "size": 1,
     }
+    if req.accelerator:
+        body["instanceProperties"]["guestAccelerators"] = [
+            {"acceleratorType": req.accelerator, "acceleratorCount": req.accelerator_count}
+        ]
     url = f"https://compute.googleapis.com/compute/beta/projects/{cloud.project}/regions/{region}/advice/capacity"
     if req.model == "SPOT":
         # A regional request can return only one zone. Ask about each supported
@@ -230,25 +198,16 @@ def forecast(cloud, req, region, zones):
             matches = list(recommendations(reply, req, [zone]))
             if matches:
                 rows.append(max(matches, key=lambda x: (x[1], x[2])))
-        if not rows:
-            if len(unavailable) == len(zones):
-                raise ValueError("; ".join(unavailable))
-            raise ValueError("No valid Spot forecast meeting the one-hour floor")
-        return rows, "zonal capacity advisor"
+        return rows, "\n".join(unavailable) or "zonal capacity advisor"
     try:
         reply = cloud.call(url, "POST", body)
     except ApiError as error:
         # Beta currently drops maxRunDuration in some regions. Leave admission
         # to the Flex scheduler, never infer a Flex probability from Spot.
-        if error.status == 400 and (
-            "maxRunDuration" in str(error)
-            or "FLEX_START is not supported" in str(error)
-        ):
-            return fallback, "Flex advice unavailable, scheduler admission only"
+        if error.status == 400:
+            return fallback, str(error)
         raise
     rows = list(recommendations(reply, req, zones))
-    if not rows:
-        raise ValueError("No positive Flex advice")
     return rows, "capacity advisor"
 
 
@@ -288,12 +247,7 @@ def offered_gpu_zones(cloud, req):
                     or machine.get("name") != req.machine
                 ):
                     return None
-                if any(
-                    a.get("guestAcceleratorType") == "nvidia-l4"
-                    and a.get("guestAcceleratorCount") == 1
-                    for a in machine.get("accelerators", [])
-                ):
-                    zones.add(zone)
+                zones.add(zone)
         token = page.get("nextPageToken")
         if not token:
             return zones
@@ -303,38 +257,47 @@ def offered_gpu_zones(cloud, req):
         params["pageToken"] = token
 
 
-def regional(cloud, req, region, global_quotas, offered=None):
-    """Filter a region by quota, machine availability and egress policy."""
-    if offered is not None and not any(z.rsplit("-", 1)[0] == region for z in offered):
-        raise ValueError(f"{req.machine} not offered")
+def regional(cloud, req, region, offered=None):
+    """Discover provider locations and rank without making admission decisions."""
     info = cloud.call(f"/regions/{region}")
-    if info["status"] != "UP":
-        raise ValueError("Region unavailable")
-    check_quota(req, global_quotas, {r["metric"]: r for r in info["quotas"]})
-    zones = []
-    for url in sorted(info["zones"]):
-        zone = url.rsplit("/", 1)[-1]
-        if zone.rsplit("-", 1)[0] != region:
-            raise ValueError("Unexpected zone")
-        if offered is not None:
-            if zone in offered:
-                zones.append(zone)
-            continue
-        machine = cloud.call(f"/zones/{zone}/machineTypes/{req.machine}", missing=True)
-        if machine and (
-            req.kind == "cpu"
-            or any(
-                x["guestAcceleratorType"] == "nvidia-l4"
-                and x["guestAcceleratorCount"] == 1
-                for x in machine.get("accelerators", [])
-            )
-        ):
-            zones.append(zone)
+    zones = [url.rsplit("/", 1)[-1] for url in sorted(info["zones"])]
+    if req.zone:
+        if req.zone not in zones:
+            cloud.call(f"/zones/{req.zone}")
+        zones = [req.zone]
+    else:
+        matches = (
+            [zone for zone in zones if zone in offered]
+            if offered is not None else [
+                zone for zone in zones
+                if cloud.call(f"/zones/{zone}/machineTypes/{req.machine}", missing=True)
+            ]
+        )
+        # Attached accelerators have independent provider inventory. If its
+        # endpoint is inaccessible, leave the decision to Compute admission.
+        if req.accelerator:
+            try:
+                attached = [
+                    zone for zone in matches
+                    if cloud.call(f"/zones/{zone}/acceleratorTypes/{req.accelerator}", missing=True)
+                ]
+            except ApiError:
+                attached = matches
+            matches = attached
+        # Explicit regions keep an admission path even for unlisted custom shapes.
+        if matches or not req.region or req.region == "us":
+            zones = matches
     if not zones:
-        raise ValueError(f"{req.machine} not offered")
+        raise ValueError(f"{req.machine} absent from Compute machine inventory")
     network = egress(cloud, region, req.nat)
     checked = time.time()
-    rows, source = forecast(cloud, req, region, zones)
+    try:
+        rows, source = forecast(cloud, req, region, zones)
+    except (ApiError, OSError, ValueError) as error:
+        rows, source = [], str(error)
+    # A forecast is advisory. Unscored zones remain eligible for admission.
+    scored = {z for z, _, _ in rows}
+    rows.extend((zone, None, None) for zone in zones if zone not in scored)
     return [
         {
             "zone": z,
@@ -351,26 +314,29 @@ def regional(cloud, req, region, global_quotas, offered=None):
 
 def plan(cloud, req, *, regions=None):
     """Rank placements using an explicit region or the configured region order."""
-    progress.stage(f"Checking {req.kind.upper()} capacity and quotas")
-    if regions is None:
+    progress.stage(f"Checking {req.kind.upper()} placement")
+    if req.zone:
+        regions = (req.zone.rsplit("-", 1)[0],)
+    elif regions is None:
         regions = search_regions(cloud, req.kind, req.region)
     if not regions:
         raise ValueError("Choose a region with --region or configure regions.")
-    global_quotas = {r["metric"]: r for r in cloud.call("")["quotas"]}
     choices = []
     excluded = {}
     # One filtered list replaces dozens of per-zone requests on worldwide GPU launches.
     offered = offered_gpu_zones(cloud, req) if req.kind == "gpu" and len(regions) > 3 else None
+    if offered == set():
+        offered = None
     with ThreadPoolExecutor(max_workers=10) as pool:
         tasks = {
-            r: pool.submit(regional, cloud, req, r, global_quotas, **({"offered": offered} if offered is not None else {}))
+            r: pool.submit(regional, cloud, req, r, **({"offered": offered} if offered is not None else {}))
             for r in regions
         }
         for region, task in tasks.items():
             try:
                 choices.extend(task.result())
             except (ApiError, ValueError, OSError) as exc:
-                if isinstance(exc, ApiError) and exc.status in (401, 403):
+                if isinstance(exc, ApiError) and (req.region or req.zone or exc.status in (401, 403)):
                     raise
                 excluded[region] = str(exc)
             if len(tasks) > 1:
@@ -388,6 +354,7 @@ def plan(cloud, req, *, regions=None):
     return {
         "project": cloud.project,
         "machine": req.machine,
+        **({"accelerator": req.accelerator, "accelerator_count": req.accelerator_count} if req.accelerator else {}),
         "model": req.model,
         "seconds": req.seconds,
         "flex_wait_seconds": req.flex_wait,

@@ -120,7 +120,7 @@ class PricingTests(unittest.TestCase):
             "urllib.request.urlopen",
             side_effect=HTTPError(pricing.CATALOG, 429, "quota", {}, None),
         ) as send:
-            with self.assertRaisesRegex(ApiError, "rate limit"):
+            with self.assertRaisesRegex(ApiError, "quota"):
                 client.call(pricing.CATALOG)
             send.assert_called_once()
 
@@ -138,18 +138,18 @@ class PricingTests(unittest.TestCase):
                 pricing.CACHE.write_text(invalid)
                 with self.assertRaisesRegex(
                     RuntimeError,
-                    "^Cloud Billing rate limit reached. Try again in a minute.$",
+                    "raw body",
                 ):
                     pricing.price_list(cloud, False)
             pricing.CACHE.write_text(json.dumps(cached))
             self.assertEqual(pricing.price_list(cloud, False), cached)
             self.assertIn("1970-01-01 01:00 UTC", warnings.getvalue())
-            self.assertNotIn("raw body", warnings.getvalue())
+            self.assertIn("raw body", warnings.getvalue())
             self.assertEqual(json.loads(pricing.CACHE.read_text()), cached)
-            with self.assertRaisesRegex(RuntimeError, "rate limit"):
+            with self.assertRaisesRegex(RuntimeError, "raw body"):
                 pricing.price_list(cloud, True)
             clock.return_value = cached["fetched"] + 86400
-            with self.assertRaisesRegex(RuntimeError, "rate limit"):
+            with self.assertRaisesRegex(RuntimeError, "raw body"):
                 pricing.price_list(cloud, False)
             clock.return_value = 10800
             cloud.call.side_effect = ApiError(403, "permission denied")
@@ -216,7 +216,7 @@ class PricingTests(unittest.TestCase):
             patch.object(pricing, "catalog", return_value=[CORE, RAM]) as full,
         ):
             cloud.call.side_effect = ApiError(429, "quota")
-            with self.assertRaisesRegex(RuntimeError, "rate limit"):
+            with self.assertRaisesRegex(RuntimeError, "quota"):
                 pricing.price_list(cloud, False, needed={(CPU, VEGAS, "spot")})
             full.assert_not_called()
             cloud.call.side_effect = ApiError(404, "retired")
@@ -246,7 +246,7 @@ class PricingTests(unittest.TestCase):
         ):
             for kind, region, expected in [
                 ("cpu", None, SETTINGS.regions),
-                ("gpu", "us", [VEGAS]),
+                ("gpu", "us", (VEGAS,)),
                 ("gpu", None, SETTINGS.regions),
                 ("gpu", VEGAS, (VEGAS,)),
             ]:
@@ -270,7 +270,7 @@ class PricingTests(unittest.TestCase):
                 regions = plan.call_args.kwargs["regions"]
                 self.assertEqual(tuple(report["usd_per_hour"]), tuple(regions))
                 self.assertEqual(
-                    regions[0], "us-east4" if kind == "cpu" else "asia-east1"
+                    regions[0], "us-west4" if kind == "cpu" else "asia-east1"
                 )
 
     def test_spot_comparison_uses_configured_shape_and_egress(self):
@@ -312,7 +312,7 @@ class PricingTests(unittest.TestCase):
             redirect_stdout(StringIO()) as output,
         ):
             runpy.run_path(str(cli), run_name="__main__")
-            query.assert_called_once_with(cloud.return_value, "gpu", VEGAS, True)
+            query.assert_called_once_with(cloud.return_value, "gpu", VEGAS, True, machine_type=None, accelerator=None, accelerator_count=None)
             launch.assert_not_called()
             self.assertEqual(output.getvalue().strip(), "{}")
 
@@ -341,7 +341,7 @@ class PricingTests(unittest.TestCase):
             with redirect_stderr(StringIO()) as warnings:
                 pricing.price_list(client, False, needed={cpu})
             self.assertIn("Using cached prices", warnings.getvalue())
-            with self.assertRaisesRegex(RuntimeError, "rate limit"):
+            with self.assertRaisesRegex(RuntimeError, "quota"):
                 pricing.price_list(client, True, needed={cpu})
 
     def test_one_region_comparison_uses_only_compute_components(self):
@@ -380,7 +380,7 @@ class PricingTests(unittest.TestCase):
             {"error": {"message": "Permission\n denied", "details": ["extra"]}}
         ).encode()
         for raw, expected in [
-            (body, "Permission denied"),
+            (body, "Permission\n denied"),
             (b"<html>service unavailable</html>", "Forbidden"),
         ]:
             with (
@@ -390,7 +390,7 @@ class PricingTests(unittest.TestCase):
                         "https://example.invalid", 403, "Forbidden", {}, BytesIO(raw)
                     ),
                 ),
-                self.assertRaisesRegex(ApiError, f"^Google API 403: {expected}$"),
+                self.assertRaisesRegex(ApiError, f"^{expected}$"),
             ):
                 client.call("/regions")
 

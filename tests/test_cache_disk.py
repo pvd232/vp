@@ -92,14 +92,6 @@ class CacheDiskTests(unittest.TestCase):
         self.assertEqual(extra["initializeParams"]["sourceImage"], URL)
         self.assertEqual(extra["initializeParams"]["diskName"], "vp-gpu-1-2-cache")
         self.assertEqual(REQ.total_disk_gib, 170)
-        quotas = {
-            key: {"limit": n, "usage": 0}
-            for key, n in (("CPUS", 4), ("NVIDIA_L4_GPUS", 1), ("SSD_TOTAL_GB", 169))
-        }
-        with self.assertRaisesRegex(ValueError, "SSD_TOTAL_GB"):
-            ca.check_quota(REQ, {}, quotas)
-        quotas["SSD_TOTAL_GB"]["limit"] = 170
-        ca.check_quota(REQ, {}, quotas)
         with self.assertRaisesRegex(ValueError, "image builder"):
             replace(REQ, build_source="base")
         with self.assertRaisesRegex(ValueError, "exact environment"):

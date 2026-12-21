@@ -17,7 +17,9 @@ OPTION_METAVARS = {
     "--duration": "DURATION",
     "--wait": "WAIT_DURATION",
     "--gcp": PROJECT_ID,
-    "--gpu": "GPU_MODEL",
+    "--gpu": "ACCELERATOR",
+    "--count": "COUNT",
+    "--zone": "ZONE",
     "--image": "IMAGE",
     "--instance-id": GCP_INSTANCE_ID,  # internal remote-save transport
     "--machine": "MACHINE",

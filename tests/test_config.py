@@ -77,7 +77,7 @@ account = "test-team"
 machine = "e2-standard-8"
 spot = true
 [gpu]
-accelerator = "l4"
+accelerator = "nvidia-tesla-t4"
 """)
         self.local.write_text("""[gcp]
 project = "repo-project"
@@ -105,7 +105,7 @@ duration = "3h"
             (s.workflow_region, s.nat, s.image), ("asia-east1", "existing", "cuda")
         )
         self.assertEqual(s.cpu, {"machine": "e2-standard-8", "spot": False})
-        self.assertEqual(s.gpu, {"accelerator": "l4", "duration": "3h"})
+        self.assertEqual(s.gpu, {"accelerator": "nvidia-tesla-t4", "duration": "3h"})
         self.command.assert_not_called()
 
     def test_section_names_are_required(self):
@@ -124,13 +124,13 @@ duration = "3h"
                 config.resolve()
         self.command.assert_not_called()
 
-    def test_l4_case_and_gpu_only(self):
-        for accelerator in ("L4", "l4"):
+    def test_provider_accelerator_and_gpu_only(self):
+        for accelerator in ("nvidia-tesla-t4", "nvidia-l4", "future-gpu"):
             with self.subTest(accelerator=accelerator):
                 self.local.write_text(f'[gpu]\naccelerator = "{accelerator}"')
                 settings = config.resolve(repository=self.repo)
                 self.assertEqual(settings.gpu["accelerator"], accelerator)
-        for options in ({"cpu": {"accelerator": "l4"}}, {"gpu": {"accelerator": "t4"}}):
+        for options in ({"cpu": {"accelerator": "l4"}}, {"gpu": {"accelerator": "../t4"}}):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 config.Settings(**options)
 
@@ -168,7 +168,7 @@ project = "repo-project"
 account = "other@example.org"
 service_account = "worker@repo-project.iam.gserviceaccount.com"
 [gpu]
-accelerator = "L4"
+accelerator = "nvidia-l4"
 """)
         nested = config.resolve(repository=self.repo)
         self.assertEqual(nested.account, original.service_account)
@@ -176,7 +176,7 @@ accelerator = "L4"
         self.assertEqual(nested.project, original.project)
         self.assertEqual(nested.regions, original.regions)
         self.assertEqual(nested.nat, original.nat)
-        self.assertEqual(nested.gpu, {"accelerator": "L4"})
+        self.assertEqual(nested.gpu, {"accelerator": "nvidia-l4"})
         with self.assertRaisesRegex(ValueError, "service_account"):
             config.resolve(repository=self.repo, gcp_project="other-project")
         self.command.assert_not_called()
@@ -216,7 +216,7 @@ accelerator = "L4"
             'gcp.project = "../bad"',
             "gcp.account = 4",
             'gcp.service_account = "bad"',
-            'gcp.workflow_region = "us-east4-a"',
+            'gcp.workflow_region = "../us-east4"',
             'gcp.regions = "us-east4"',
             "gcp.regions = [1]",
             "gcp.regions = []",
@@ -224,9 +224,9 @@ accelerator = "L4"
             'environment.image = "../image"',
             'github.account = "team/name"',
             'github.project = "repo-project"',
-            'cpu.accelerator = "L4"',
-            'gpu.accelerator = "a100"',
-            'gpu.accelerator = "nvidia-l4"',
+            'cpu.accelerator = "nvidia-l4"',
+            'gpu.accelerator = "../a100"',
+            'gpu.count = "2"',
             "cpu = []",
             "cpu.spot = 1",
             'gpu.duration = "8"',
@@ -245,7 +245,7 @@ accelerator = "L4"
         for kwargs in (
             {"account": False},
             {"project": "../project"},
-            {"regions": ("us-east4-a",)},
+            {"regions": ("../us-east4",)},
             {"gpu": {"spot": "true"}},
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):

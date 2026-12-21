@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch one disposable private CPU or L4, with independent project and image selection."""
+"""Launch one disposable private CPU or GPU, with independent project and image selection."""
 
 import argparse
 import json
@@ -55,9 +55,9 @@ from vp.pricing import placement
 
 
 def region_name(value):
-    """Validate a Google Cloud region."""
-    if not re.fullmatch("[a-z]+-[a-z]+[0-9]+", value):
-        raise argparse.ArgumentTypeError("Supply a region such as asia-east1")
+    """Accept a provider location identifier as one URL path component."""
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", value):
+        raise argparse.ArgumentTypeError("Expected a location identifier")
     return value
 
 
@@ -107,6 +107,8 @@ def show_plan(report, *, github=None):
         ("Machine", report["machine"]),
         ("Runtime", pricing.compact_time(report["seconds"])),
     ]
+    if report.get("accelerator"):
+        rows.append(("Accelerator", f"{report['accelerator_count']} × {report['accelerator']}"))
     if "boot_disk_gib" in report:
         rows.append(("Boot disk", f"{report['boot_disk_gib']} GiB"))
     if report.get("code_project"):
@@ -181,8 +183,13 @@ def show_plan(report, *, github=None):
         print(line)
     if any(row["USD/h"] for row in data) and pricing.rate_note(report["model"]):
         print("USD/h" + pricing.rate_note(report["model"]))
-    if any(row["source"].startswith("Flex advice") for row in report["ranked"]):
-        print("Flex forecast unavailable for some zones.")
+    for diagnostic in dict.fromkeys(
+        row["source"] for row in report["ranked"]
+        if row.get("obtainability") is None and row["source"] not in (
+            "standard", "provider admission", "zonal capacity advisor", "capacity advisor"
+        )
+    ):
+        print(diagnostic)
     if gateways:
         print()
         if gateways == {"New"}:
@@ -409,7 +416,7 @@ def _parse_command(argv):
             kind,
             help="Launch a CPU worker"
             if kind == "cpu"
-            else "Launch an NVIDIA L4 GPU worker",
+            else "Launch a GPU worker",
         )
         p.add_argument(
             "project_arg",
@@ -480,9 +487,12 @@ def _parse_command(argv):
             choices=("ephemeral", "existing"),
             help="Use ephemeral (default) for automatic cleanup or existing to require a gateway already in place.",
         )
-        p.add_argument(
+        location = p.add_mutually_exclusive_group()
+        location.add_argument("--zone", type=region_name, metavar="ZONE", help="Exact Google Cloud zone")
+        location.add_argument(
             "--region",
-            type=lambda value: value if value == "us" else region_name(value),
+            type=region_name,
+            metavar="REGION",
             help="One region or us. Defaults to US regions ranked by price and SSH latency."
             if kind == "cpu"
             else "One region or us. Defaults to worldwide GPU search.",
@@ -521,20 +531,15 @@ def _parse_command(argv):
             action="store_true",
             help="Preview placement, compute prices, image and networking without creating resources",
         )
+        p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
         if kind == "gpu":
-            p.add_argument(
-                "--gpu",
-                choices=["l4"],
-                default="l4",
-                help="GPU model (l4)",
-            )
+            p.add_argument("--gpu", type=region_name, help="Google Cloud accelerator type for an attached GPU")
+            p.add_argument("--count", type=int, help="Attached GPU count (default 1)")
             p.add_argument(
                 "--wait", dest="flex_wait",
                 type=flex_wait,
                 help="After confirmed stockouts, queue once for up to 90s–2h (default 0s)",
             )
-        else:
-            p.add_argument("--machine", help="CPU machine type, e.g. e2-standard-4")
     p = command(
         "spot",
         help="Compare Spot prices and live capacity without allocating",
@@ -544,9 +549,12 @@ def _parse_command(argv):
     )
     p.add_argument(
         "--region",
-        type=lambda value: value if value == "us" else region_name(value),
+        type=region_name,
         help="One region or us. Defaults to US for CPU and worldwide for GPU",
     )
+    p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
+    p.add_argument("--gpu", type=region_name, help="Google Cloud attached accelerator type")
+    p.add_argument("--count", type=int, help="Attached GPU count (default 1)")
     p.add_argument(
         "--refresh", action="store_true", help="Bypass the one-hour public price cache"
     )
@@ -1041,6 +1049,12 @@ def _run_configured(cli, args, settings, repo, launching):
         args.nat = args.nat or settings.nat
         args.image = args.image or settings.image
         args.machine = getattr(args, "machine", None) or options.get("machine")
+        if args.kind == "gpu":
+            args.gpu = getattr(args, "gpu", None) or options.get("accelerator")
+            count = getattr(args, "count", None)
+            args.count = count if count is not None else options.get("count", 1)
+            if count is not None and not args.gpu:
+                cli.error("--count requires --gpu")
     try:
         cloud = Cloud(settings)
     except subprocess.TimeoutExpired as error:
@@ -1097,11 +1111,11 @@ def _run_configured(cli, args, settings, repo, launching):
     if args.kind == "spot":
         from vp.pricing import compare, table
 
-        report = compare(cloud, args.resource, args.region, args.refresh)
+        report = compare(cloud, args.resource, args.region, args.refresh, machine_type=args.machine, accelerator=args.gpu, accelerator_count=args.count)
         report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         print(json.dumps(report, indent=2) if args.json else table(report))
         if "pricing_error" in report:
-            sys.exit("Price lookup failed. " + report["pricing_error"])
+            print(report["pricing_error"], file=sys.stderr)
         return
     if args.kind == "nat":
         if args.action != "setup":
@@ -1149,6 +1163,9 @@ def launch(args, cloud, directory):
         flex_wait=getattr(args, "flex_wait", None) or 0,
         nat=args.nat,
         machine_type=args.machine,
+        accelerator=getattr(args, "gpu", None),
+        accelerator_count=getattr(args, "count", 1),
+        zone=getattr(args, "zone", None),
         data_region=upload_source["zone"].rsplit("-", 1)[0] if upload_source else None,
         prefer_ready_network=True,
     )
@@ -1307,11 +1324,11 @@ def launch(args, cloud, directory):
             if not report["ranked"]:
                 raise SystemExit(1)
             return
-        if any(x["source"].startswith("Flex advice") for x in report["ranked"]):
-            print(
-                "Flex forecasts unavailable for some regions. Using the Flex scheduler for those zones.",
-                file=sys.stderr,
-            )
+        for diagnostic in dict.fromkeys(
+            x["source"] for x in report["ranked"]
+            if x.get("obtainability") is None and x["source"] not in ("standard", "provider admission", "zonal capacity advisor", "capacity advisor")
+        ):
+            print(diagnostic, file=sys.stderr)
         if source:
             report["repository_id"] = restore.repository_id(
                 source.origin, source.name, source.branch

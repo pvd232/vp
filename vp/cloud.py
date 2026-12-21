@@ -14,20 +14,18 @@ from . import config, progress
 
 
 def error_message(error, fallback="Cloud operation failed"):
-    """Keep provider diagnostics on one line without dumping the response body."""
+    """Return provider messages verbatim, including distinct nested errors."""
     if isinstance(error, dict):
-        if error.get("errors") and isinstance(error["errors"], list):
-            fallback = error_message(error["errors"][0], fallback)
-        error = error.get("message") or error.get("code") or fallback
-    if isinstance(error, str) and error.strip():
-        return " ".join(error.split())[:500]
-    return fallback
+        messages = [error["message"]] if error.get("message") else []
+        messages.extend(error_message(item) for item in error.get("errors", []))
+        return "\n".join(dict.fromkeys(messages)) or str(error.get("code") or fallback)
+    return error if isinstance(error, str) and error.strip() else fallback
 
 
 class ApiError(RuntimeError):
     def __init__(self, status, message):
         self.status = status
-        super().__init__(f"Google API {status}: {message}")
+        super().__init__(message)
 
 
 def instances(cloud, label, value, fields):
@@ -142,23 +140,20 @@ class Cloud:
                     return json.load(response)
             except urllib.error.HTTPError as exc:
                 with exc:
-                    if billing and exc.code == 429:
-                        raise ApiError(
-                            429, "Cloud Billing rate limit reached."
-                        ) from None
                     if exc.code == 404 and missing:
                         return None
                     if exc.code == 401 and not attempt:
                         self.refresh()
                         continue
                     if (
-                        method != "GET"
+                        (billing and exc.code == 429)
+                        or method != "GET"
                         or exc.code not in (429, 500, 502, 503, 504)
                         or attempt == 2
                     ):
                         try:
                             payload = json.load(exc)
-                        except (ValueError, OSError):
+                        except (ValueError, OSError, AttributeError):
                             payload = {}
                         error = (
                             payload.get("error", payload)

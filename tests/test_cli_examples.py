@@ -464,6 +464,9 @@ class ExampleInvocations(unittest.TestCase):
                 words[1],
                 words[words.index("--region") + 1] if "--region" in words else None,
                 "--refresh" in words,
+                machine_type=words[words.index("--machine") + 1] if "--machine" in words else None,
+                accelerator=words[words.index("--gpu") + 1] if "--gpu" in words else None,
+                accelerator_count=int(words[words.index("--count") + 1]) if "--count" in words else None,
             )
         elif command == "scp":
             self.effects["transfer.existing"].assert_called_once_with(

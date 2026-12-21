@@ -218,6 +218,7 @@ def worker_prices(cloud, needed, refresh, disk, catalog_cache):
         except ApiError as error:
             if refresh or error.status != 429 or len(valid) != len(keys):
                 raise
+            print(str(error), file=sys.stderr)
             warn_stale(min(entry["fetched"] for entry in valid.values()))
         else:
             fetched = time.time()
@@ -293,9 +294,8 @@ def price_list(cloud, refresh, *, needed=(), disk=True):
         if error.status != 429:
             raise
         if not cached or time.time() - cached["fetched"] >= FALLBACK_SECONDS:
-            raise RuntimeError(
-                "Cloud Billing rate limit reached. Try again in a minute."
-            ) from None
+            raise
+        print(str(error), file=sys.stderr)
         warn_stale(cached["fetched"])
         return cached
     if not any(prices[m] for m in SHAPES):
@@ -326,18 +326,23 @@ def hourly_label(row, model):
     return f"${row['compute_usd_per_hour']:.5f}/h{rate_note(model)}"
 
 
-def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
+def compare(cloud, kind, region=None, refresh=False, *, machine_type=None, accelerator=None, accelerator_count=None):
     """Compare Spot eligibility and hourly rates for the configured worker shape."""
     progress.stage("Checking Spot regions")
     if kind not in ("cpu", "gpu"):
         raise ValueError("Choose cpu or gpu.")
+    options = getattr(cloud.settings, kind)
     if machine_type is None:
-        machine_type = getattr(cloud.settings, kind).get("machine")
+        machine_type = options.get("machine")
+    if accelerator is None:
+        accelerator = options.get("accelerator")
     req = Request(
         kind,
         "SPOT",
         MIN_SPOT_SECONDS,
         machine_type=machine_type,
+        accelerator=accelerator,
+        accelerator_count=accelerator_count if accelerator_count is not None else options.get("count", 1),
         nat=cloud.settings.nat,
     )
     regions = search_regions(cloud, kind, region)
@@ -346,6 +351,8 @@ def compare(cloud, kind, region=None, refresh=False, *, machine_type=None):
 
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
+    if req.zone:
+        return plan(cloud, req)
     if regions is None:
         regions = search_regions(cloud, req.kind, req.region)
         # A pinned launch has no regional price choice. A Spot comparison
@@ -355,6 +362,12 @@ def placement(cloud, req, *, regions=None, refresh=False):
             if req.kind == "cpu":
                 latency.annotate(report["ranked"])
             return report
+
+    if req.machine not in SHAPES or req.accelerator:
+        report = plan(cloud, req, regions=regions)
+        report["usd_per_hour"] = {r: {} for r in regions}
+        latency.annotate(report["ranked"])
+        return report
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         needed = (
@@ -513,7 +526,7 @@ def table(report):
         spot, standard = price.get("spot"), price.get("standard")
         savings = f"{1 - spot / standard:.0%}" if spot and standard else "-"
         zones = "  ".join(
-            f"{row['zone'].rsplit('-', 1)[1]} {row['obtainability']:.0%}"
+            row["zone"].rsplit("-", 1)[1] + (f" {row['obtainability']:.0%}" if row["obtainability"] is not None else " —")
             for row in report["ranked"]
             if row["region"] == region
         )

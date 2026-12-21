@@ -200,7 +200,7 @@ def _context():
 
 
 _NAME = r"[a-z][a-z0-9-]{0,61}[a-z0-9]|[a-z]"
-_REGION = r"[a-z]+-[a-z]+[0-9]+"
+_REGION = r"[a-zA-Z0-9_-]+"
 _PROJECT = r"[a-z][a-z0-9-]{4,28}[a-z0-9]"
 _RULES = {
     "project": _PROJECT,
@@ -235,7 +235,10 @@ def _options(kind, values):
             if not 600 <= seconds <= 604800:
                 raise ValueError(f"Choose 10m to 7d for {name}")
         elif key == "accelerator" and kind == "gpu":
-            _validate(name, value, r"[Ll]4")
+            _validate(name, value, r"[a-zA-Z0-9_-]+")
+        elif key == "count" and kind == "gpu":
+            if type(value) is not int:
+                raise ValueError(f"Expected an integer for {name}")
         elif key == "machine":
             _validate(name, value, _NAME)
         else:

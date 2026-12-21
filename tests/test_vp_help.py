@@ -145,20 +145,20 @@ class VpHelpTests(unittest.TestCase):
         self.assertEqual(topics, {"gcp", "git", "network", "viper", "image"})
 
     def test_invalid_commands_and_regions(self):
-        """Reject invalid commands and zone names before looking up credentials."""
+        """Reject invalid URL path components before looking up credentials."""
         for args in (
-            ["nat", "inspect", "us-west4-a"],
-            ["cpu", "--region", "us-west4-a"],
-            ["gpu", "--region", "us-west4-a"],
-            ["spot", "gpu", "--region", "us-west4-a", "--json"],
-            ["image", "build", ".", "--region", "us-west4-a", "--plan"],
-            ["image", "update", ".", "--region", "us-west4-a"],
-            ["image", "build", ".", "--region", "us"],
+            ["nat", "inspect", "../us-west4"],
+            ["cpu", "--region", "../us-west4"],
+            ["gpu", "--region", "../us-west4"],
+            ["spot", "gpu", "--region", "../us-west4", "--json"],
+            ["image", "build", ".", "--region", "../us-west4", "--plan"],
+            ["image", "update", ".", "--region", "../us-west4"],
+            ["image", "build", ".", "--region", "../us"],
         ):
             with self.subTest(args=args):
-                self.assertIn("Supply a region", self.invoke(*args, code=2))
+                self.assertIn("Expected a location identifier", self.invoke(*args, code=2))
         parse = runpy.run_path(str(CLI))["parse_cli"]
-        for region in ("us", "us-west4"):
+        for region in ("us", "us-west4", "future-region99"):
             _, args = parse(["spot", "gpu", "--region", region])
             self.assertEqual(args.region, region)
         for name in ("launch-now", "bogus"):

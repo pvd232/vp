@@ -484,26 +484,13 @@ def initialize(cloud, *, apply=False):
 
 
 def _quota(cloud, region):
-    """Report CPU and GPU headroom. Launch planning checks exact shapes."""
-    if region and not re.fullmatch(r"[a-z]+-[a-z]+[0-9]+", region):
-        return "error", "Invalid region"
+    """Report provider quota headroom without gating allocation."""
     info = cloud.call(f"/regions/{region}" if region else "")
-    metrics = (
-        {
-            "CPUS",
-            "E2_CPUS",
-            "NVIDIA_L4_GPUS",
-            "PREEMPTIBLE_CPUS",
-            "PREEMPTIBLE_NVIDIA_L4_GPUS",
-        }
-        if region
-        else {"CPUS_ALL_REGIONS", "GPUS_ALL_REGIONS"}
-    )
-    remaining = {}
-    for quota in info["quotas"]:
-        metric = quota["metric"]
-        if metric in metrics:
-            remaining[metric] = quota["limit"] - quota["usage"]
+    remaining = {
+        quota["metric"]: quota["limit"] - quota["usage"]
+        for quota in info["quotas"]
+        if "CPU" in quota["metric"] or "GPU" in quota["metric"]
+    }
     if not remaining:
         return "warning", "CPU and GPU quota unavailable"
     detail = ", ".join(f"{key} free {value:g}" for key, value in remaining.items())

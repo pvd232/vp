@@ -146,7 +146,9 @@ def emit(kind, lease, direct, *, as_json=False):
     field(nomenclature.VM_NAME_LABEL, lease["name"])
     field("GCP project", lease["project"])
     field("Zone", lease["zone"])
-    field("Machine", lease["machine"] + (" · NVIDIA L4" if kind == "gpu" else ""))
+    field("Machine", lease["machine"])
+    for accelerator in lease.get("accelerators", []):
+        field("Accelerator", f"{accelerator['count']} × {accelerator['type']}")
     field("Model", lease["model"].replace("_", "-").capitalize())
     field("Status", lease["status"])
     field("Runtime limit", lifecycle.clock(lease["seconds"]))

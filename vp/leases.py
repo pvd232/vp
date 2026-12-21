@@ -165,13 +165,14 @@ def insert_body(
                 },
             }
         )
-    if req.kind == "gpu":
+    if req.accelerator:
         body["guestAccelerators"] = [
             {
-                "acceleratorType": f"zones/{zone}/acceleratorTypes/nvidia-l4",
-                "acceleratorCount": 1,
+                "acceleratorType": f"zones/{zone}/acceleratorTypes/{req.accelerator}",
+                "acceleratorCount": req.accelerator_count,
             }
         ]
+    if req.kind == "gpu":
         body["metadata"]["items"].append(
             {"key": "install-nvidia-driver", "value": "True"}
         )
@@ -421,10 +422,11 @@ def regional_body(body, zones, eligible):
         }
         for disk in body["disks"]
     ]
-    properties["guestAccelerators"] = [
-        {**item, "acceleratorType": item["acceleratorType"].rsplit("/", 1)[-1]}
-        for item in body["guestAccelerators"]
-    ]
+    if "guestAccelerators" in body:
+        properties["guestAccelerators"] = [
+            {**item, "acceleratorType": item["acceleratorType"].rsplit("/", 1)[-1]}
+            for item in body["guestAccelerators"]
+        ]
     return {
         "count": "1",
         "minCount": "1",
@@ -493,7 +495,7 @@ def regional_insert(cloud, req, region, candidates, record, attempt, body):
         attempt.update(status="failed", error=terminal["error"])
         record["status"] = "failed"
         save(record)
-        progress.stage("Regional admission rejected · trying ranked zones")
+        print(error_message(terminal["error"]), file=sys.stderr)
         return None
     if len(present) != 1:
         raise RuntimeError(
@@ -564,10 +566,6 @@ def admit(cloud, req, report, *, check_cancel=None):
         if check_cancel:
             check_cancel()
         candidate = next((x for x in report["ranked"] if x["zone"] not in tried), None)
-        if len(tried) >= 9:
-            if not queue_budget:
-                raise RuntimeError("Allocation attempt limit reached")
-            candidate = None
         queue_seconds = 0
         if queue_budget and not candidate and tried:
             # Reuse only a zone with a definitive, verified capacity rejection.
@@ -575,8 +573,7 @@ def admit(cloud, req, report, *, check_cancel=None):
             queue_seconds = queue_budget
         if not candidate:
             reasons = [f"{r} · {why}" for r, why in report["excluded"].items()]
-            if tried:
-                reasons.append("Tried " + ", ".join(sorted(tried)))
+            reasons.extend(error_message(item["error"]) for item in record["attempts"] if "error" in item)
             raise RuntimeError("\n".join(["No eligible placements remain.", *reasons]))
         zone = candidate["zone"]
         scope = "/zones/" + zone
@@ -678,9 +675,8 @@ def admit(cloud, req, report, *, check_cancel=None):
             ):
                 raise RuntimeError(f"Partial cache allocation for {name}. No fallback.")
             if queue_seconds:
-                raise RuntimeError(
-                    f"Flex scheduler exhausted the single {queue_seconds}s queue budget in {zone}."
-                )
+                raise RuntimeError(error_message(terminal["error"]))
+            print(error_message(terminal["error"]), file=sys.stderr)
             continue
         progress.stage(f"Verifying {_vm_label(record)} and boot disk in {zone}")
         vm, disk = resources(cloud, scope, name)
@@ -729,12 +725,14 @@ def admit(cloud, req, report, *, check_cancel=None):
                 )
             ):
                 raise RuntimeError("Granted instance differs from request")
-            if req.kind == "gpu" and not any(
-                a["acceleratorType"].endswith("/nvidia-l4")
-                and a["acceleratorCount"] == 1
+            accelerators = [
+                {"type": a["acceleratorType"].rsplit("/", 1)[-1], "count": a["acceleratorCount"]}
                 for a in vm.get("guestAccelerators", [])
-            ):
-                raise RuntimeError("Expected one L4")
+            ]
+            if req.accelerator and {"type": req.accelerator, "count": req.accelerator_count} not in accelerators:
+                raise RuntimeError("Granted accelerator differs from request")
+            if accelerators:
+                record["accelerators"] = accelerators
             record["boot"] = timestamp(vm["lastStartTimestamp"])
             record["boot_budget"] = req.seconds
             record["deadline"] = deadline(vm)
