@@ -110,20 +110,28 @@ def local(cloud, vm):
     return {}
 
 
+def _target(role_name, vm):
+    """Identify a worker without consulting local leases or its schedule."""
+    state = vm.get("status")
+    row = {
+        "role": role_name,
+        "name": vm["name"],
+        "zone": vm["zone"],
+        "state": "STOPPED" if state == "TERMINATED" else state,
+    }
+    if not isinstance(state, str) or not state:
+        row.update(state=None, error="Missing VM state.")
+    return row
+
+
 def _worker(target, vm):
     """Expose only the fields shared by status, time and cost."""
     schedule = vm.get("scheduling")
     model = schedule.get("provisioningModel") if isinstance(schedule, dict) else None
     state = vm.get("status")
-    row = {
-        "target": target,
-        "name": vm["name"],
-        "zone": vm["zone"],
-        "state": "STOPPED" if state == "TERMINATED" else state,
-        "model": model,
-    }
-    if not isinstance(state, str) or not state:
-        row.update(state=None, error="Missing VM state.")
+    row = _target(target, vm)
+    row["target"] = row.pop("role")
+    row["model"] = model
     if not isinstance(model, str) or not model:
         row["model"] = None
         # A pending request can still be waiting for its first schedule.
@@ -182,6 +190,24 @@ def report_rows(cloud, targets, *, as_json=False):
             label = vm["name"] if len(machines) > 1 or vm["name"] in targets else target
             result.append((target, label, vm))
     return result
+
+
+def list_targets(cloud, *, as_json=False):
+    """Show exact target names even when a role has only one worker."""
+    rows = [
+        (label, _target(target, vm))
+        for target, label, vm in report_rows(cloud, [], as_json=as_json)
+    ]
+    if rows and not as_json:
+        width = max(len(row["name"]) for _, row in rows)
+        zone = max(4, max(len(row["zone"]) for _, row in rows))
+        print(f"{'NAME':<{width}}  ROLE  {'ZONE':<{zone}}  STATE")
+        for _, row in rows:
+            print(
+                f"{row['name']:<{width}}  {row['role']:<4}  "
+                f"{row['zone']:<{zone}}  {row['state'] or '—'}"
+            )
+    return _finish(rows, as_json)
 
 
 def _runtime(cloud, targets, *, as_json, show_local):
@@ -921,13 +947,14 @@ def save_one(cloud, vm, *, dry_run=False, mode=None):
         is True
     ):
         flags = ["-A" if flag == "-a" else flag for flag in flags]
+    if mode is not None and mode not in ("watch", "hush", "status"):
+        raise ValueError("Unknown save action")
+    action = f" {mode}" if mode else ""
     command = (
         f'test "$(hostname -s)" = {name} && '
-        f'exec /usr/bin/python3 -IB "$HOME/tools/vp/vp/cli.py" save --instance-id {ident}'
+        f'exec /usr/bin/python3 -IB "$HOME/tools/vp/vp/cli.py" save{action} --instance-id {ident}'
         + (" --plan" if dry_run else "")
     )
-    if mode:
-        command += " --" + mode
     result = subprocess.run(
         [*ssh, "--verbosity=error", "--command=" + command, *flags],
         stdin=subprocess.DEVNULL,

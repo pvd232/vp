@@ -40,6 +40,8 @@ BAD_TERMS = re.compile(r"\b(?:instance name|worker name)\b", re.IGNORECASE)
 def walk(parser, path=()):
     """Enumerate the entire argparse tree, including nested command aliases."""
     yield path, parser
+    for name, child in parser.operations.items():
+        yield from walk(child, (*path, name))
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, child in action.choices.items():

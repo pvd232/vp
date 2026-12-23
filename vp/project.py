@@ -295,7 +295,7 @@ def ssh_route(cloud, vm):
         f"--account={cloud.account}",
         f"--zone={vm['zone']}",
     ]
-    flags = ["--", "-a", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    flags = ["--", "-a", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]
     return ssh, flags
 
 
@@ -335,7 +335,7 @@ def connection(cloud, vm, *, control_path=None):
     # A long connect timeout just delays observing a boot that became ready.
     # Retain a generous retry window and use the original route for real work.
     probe_flags = [
-        "ConnectTimeout=5" if flag == "ConnectTimeout=10" else flag for flag in flags
+        "ConnectTimeout=5" if flag == "ConnectTimeout=20" else flag for flag in flags
     ]
     deadline = time.monotonic() + 240
     for attempt in range(1, 31):

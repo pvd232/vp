@@ -7,8 +7,8 @@ The CLI uses your account and project’s default bucket or a verified project d
 | Check what a running worker can save | `vp save cpu --plan` |
 | Take a snapshot from that worker | `vp save` |
 | Save and retire from the launch computer | `vp release cpu` |
-| Show the default recovery bucket and your save IDs from any directory | `vp restore --all` |
-| Find saves on the current branch | `vp restore --list` |
+| Show the default recovery bucket and your save IDs from any directory | `vp restore list --all` |
+| Find saves on the current branch | `vp restore list` |
 | Preview changes in a clean local checkout | `vp restore --plan` |
 | Recover a specific save locally | `vp restore 70c85efa29ad` |
 | Resume on new compute | `vp cpu --restore --spot --duration 8h` |
@@ -28,9 +28,9 @@ CPU and GPU project workers check the active branch on service start, every five
 
 A worker launched without a checkout uses the default recovery bucket. Each check looks for a single Git checkout directly under `~/projects`. With no checkout the worker waits for the next check. With multiple checkouts it stops the save and logs an ambiguity error. The current branch and its common ancestor with the matching origin branch identify the restore base. If there is no matching remote branch, preserve the checked-out commit separately because it becomes the restore base.
 
-Periodic saves are silent by default. Use `vp save --watch` to enable future worker terminal notifications, `vp save --hush` to silence them and `vp save --status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u vp-autosave.service` or `sudo journalctl -u vp-preemption.service` on the VM for diagnostics.
+Periodic saves are silent by default. Use `vp save watch` to enable future worker terminal notifications, `vp save hush` to silence them and `vp save status` to check the setting and last verified autosave ID. These commands return immediately. From the launch computer they apply to running workers in your account and project. Add a target to narrow the selection. Emergency results still go to connected terminals. Check `sudo journalctl -u vp-autosave.service` or `sudo journalctl -u vp-preemption.service` on the VM for diagnostics.
 
-The managed bucket uses a 30-day Cloud Storage lifecycle rule for this owner's recovery prefix. Other objects and existing rules are unchanged. Custom buckets retain their own policies. After a disconnect, run `vp restore --all` on the launch computer. For a custom destination use `vp restore --list` from the checkout.
+The managed bucket uses a 30-day Cloud Storage lifecycle rule for this owner's recovery prefix. Other objects and existing rules are unchanged. Custom buckets retain their own policies. After a disconnect, run `vp restore list --all` on the launch computer. For a custom destination use `vp restore list` from the checkout.
 
 On a switched branch the worker checks the origin against launch metadata and uses the common ancestor with the remote branch as the base when available. Otherwise it requires the launch commit as an ancestor. Stashes and other branches are excluded. Manual release still requires the original branch.
 
@@ -50,7 +50,7 @@ Use `vp save --plan` to see the included and skipped counts. A partial save has 
 
 Preserve local stashes and separate worktrees before release. Unmerged branch and tag tips already verified against the original GitHub repository do not block a save; other local refs require separate backups. Resolve merge conflicts before releasing. Git-ignored files such as virtual environments, credentials and build outputs are excluded unless already tracked. Valid VIPER version pointers are included even when ignored. Recovery supports ordinary files and a maximum expanded archive of 64 MiB. Copy larger outputs to artifact storage. Before confirming a save, VP replays its archive using a temporary Git index. It stops if a file replaces a directory or vice versa, line-ending conversions change a dependency manifest, or Git hides edits. Finish work in linked worktrees and remove those worktrees before releasing. Changes to symlinks and projects with submodules require separate handling.
 
-With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore --list` before relying on a specific snapshot.
+With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore list` before relying on a specific snapshot.
 
 ## Access and isolation
 

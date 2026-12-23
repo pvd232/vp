@@ -129,7 +129,7 @@ class Accounts(unittest.TestCase):
         )
         self.assertFalse(accounts.root().exists())
         with patch("subprocess.check_output", return_value="work@example.org\n"):
-            self.invoke("account work")
+            self.invoke("account switch work")
             self.invoke("project current")
             self.assertEqual(config.resolve().project, "work-project")
             with accounts.credentials(config.resolve()):
@@ -139,7 +139,7 @@ class Accounts(unittest.TestCase):
                 )
             self.assertNotIn("CLOUDSDK_ACTIVE_CONFIG_NAME", os.environ)
             with self.assertRaises(ValueError):
-                self.invoke("account personal")
+                self.invoke("account switch personal")
             self.assertEqual(config.resolve().label, "work")
         self.assertEqual((folder / "active_config").read_text(), "personal")
         self.assertFalse((accounts.root() / "selection.json").exists())
@@ -154,7 +154,7 @@ class Accounts(unittest.TestCase):
         source.write_text(original)
         with patch("subprocess.check_output", return_value="researcher@example.org\n"):
             self.invoke("account switch research-42 --account researcher@example.org")
-            self.invoke("account research-42")
+            self.invoke("account switch research-42")
             self.assertEqual(config.resolve().account, "researcher@example.org")
             self.assertEqual(config.resolve().project, "telescope-345")
             before = accounts.selection().read_bytes()
@@ -215,16 +215,16 @@ class Accounts(unittest.TestCase):
                 "time",
                 "cost",
                 "ssh cpu",
-                "save cpu --status",
+                "save status cpu",
                 "stop cpu",
                 "start cpu",
                 "renew cpu --duration 2h",
-                "restore --all",
+                "restore list --all",
                 "bucket list",
                 "image list",
                 "nat list",
-                "--owner --plan",
-                "--worker --plan",
+                "access owner --plan",
+                "access worker --plan",
             ):
                 with self.subTest(command=command):
                     route.reset_mock()
@@ -247,7 +247,7 @@ class Accounts(unittest.TestCase):
         with patch("vp.cli._run_configured") as run:
             self.invoke("bucket --account science list")
             self.assertEqual(run.call_args.args[2].account, "science@example.org")
-        self.invoke("account --account science")
+        self.invoke("account current --account science")
         self.invoke("--account science project current")
         self.assertIn(
             "* science science@example.org science-project", sys.stdout.getvalue()
@@ -276,16 +276,16 @@ class Accounts(unittest.TestCase):
         self.invoke("account add home")
         with patch("vp.cli.Cloud") as cloud:
             cloud.return_value.call.return_value = {"state": "ENABLED"}
-            self.invoke("tunnel research --account lab")
+            self.invoke("tunnel set research --account lab")
             cloud.return_value.call.return_value = {"state": "DISABLED"}
             with self.assertRaisesRegex(ValueError, "DISABLED"):
-                self.invoke("tunnel broken --account lab")
+                self.invoke("tunnel set broken --account lab")
         self.assertIn(
             "/research/", config.resolve(account_label="lab").tunnel_default()
         )
         self.assertEqual(config.resolve().label, "home")
         self.assertIsNone(config.resolve().tunnel_default())
-        self.invoke("tunnel --clear --account lab")
+        self.invoke("tunnel clear --account lab")
         self.assertIsNone(config.resolve(account_label="lab").tunnel_default())
 
     def test_override_for_tunnel_attachment(self):
@@ -336,7 +336,7 @@ class Accounts(unittest.TestCase):
             "ssh cpu",
             "time",
             "cost",
-            "restore --list",
+            "restore list",
         ):
 
             def verify(parser, args, settings, *rest):

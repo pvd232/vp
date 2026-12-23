@@ -387,7 +387,7 @@ class LifecycleTests(unittest.TestCase):
                 ("hush", False),
                 ("status", False),
             ):
-                cli.dispatch(*cli.parse_cli(["save", "--" + flag]))
+                cli.dispatch(*cli.parse_cli(["save", flag]))
                 self.assertEqual((root / "watch-saves").exists(), enabled)
             save.assert_not_called()
 

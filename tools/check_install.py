@@ -20,6 +20,8 @@ from vp import cli, worker
 
 def topics(parser, path=()):
     yield path, parser.prog
+    for name, child in parser.operations.items():
+        yield from topics(child, (*path, name))
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, child in action.choices.items():

@@ -6,10 +6,10 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import Mock, patch
 
-from vp import buckets, project
-from vp.cloud import ApiError
-from vp.cli import parse_cli
 from tests.test_project import STORE
+from vp import buckets, project
+from vp.cli import parse_cli
+from vp.cloud import ApiError
 
 
 class BucketTests(unittest.TestCase):
@@ -135,9 +135,11 @@ class BucketTests(unittest.TestCase):
     def test_worker_refuses_unprepared_default_before_bucket_creation(self):
         self.cloud.account = self.cloud.service_account
         self.cloud.call.side_effect = ApiError(404, "Missing")
-        with patch.object(buckets, "labels", return_value=self.info["labels"]):
-            with self.assertRaisesRegex(RuntimeError, "from the launch account"):
-                buckets.ensure(self.cloud, self.name)
+        with (
+            patch.object(buckets, "labels", return_value=self.info["labels"]),
+            self.assertRaisesRegex(RuntimeError, "from the launch account"),
+        ):
+            buckets.ensure(self.cloud, self.name)
         self.cloud.call.assert_called_once_with(project.STORAGE + "/" + self.name)
 
     def test_expiry_only_changes_own_recovery_prefix(self):
@@ -187,7 +189,7 @@ class BucketTests(unittest.TestCase):
             {},
             None,
         ]
-        self.assertEqual(self.run_cli().strip(), "* gs://" + self.name)
+        self.assertEqual(self.run_cli("list").strip(), "* gs://" + self.name)
         self.assertIn(self.name, self.run_cli("inspect"))
         with self.assertRaisesRegex(ValueError, "unmanaged"):
             self.run_cli("delete", "other-bucket")

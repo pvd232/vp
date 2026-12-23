@@ -19,7 +19,7 @@ EXAMPLES = {
         ("save gpu --plan", "Check what a save would include"),
         ("release gpu", "Save work and delete the GPU and disk"),
         ("release cpu", "Save work and delete the CPU and disk"),
-        ("restore --list", "Find saves for this branch"),
+        ("restore list", "Find saves for this branch"),
         ("cpu --restore", "Resume the latest compatible save"),
         ("--version", "Show the installed version"),
     ],
@@ -54,7 +54,7 @@ EXAMPLES = {
         ("cpu --restore", "Resume the latest compatible save on a new CPU"),
         (
             f"cpu . --restore {nomenclature.SAVE_ID} --plan",
-            "Preview a specific save from vp restore --list",
+            "Preview a specific save from vp restore list",
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
         (
@@ -124,10 +124,8 @@ EXAMPLES = {
             "gpu --flex --wait 10m --duration 4h",
             "Allow one ten-minute capacity wait",
         ),
-    ],
-    "gpus": [
-        ("gpus asia-east1", "List GPU types and zones in Taiwan"),
-        ("gpus us-central1 --json", "Read GPU identifiers and zones as JSON"),
+        ("gpu list asia-east1", "List GPU types and zones in Taiwan"),
+        ("gpu list us-central1 --json", "Read GPU identifiers and zones as JSON"),
     ],
     "spot": [
         ("spot gpu", "Compare default GPUs across selected regions"),
@@ -178,9 +176,9 @@ EXAMPLES = {
         (f"ssh gpu {nomenclature.VM_NAME}", "Choose one GPU from vp status"),
     ],
     "save": [
-        ("save --watch", "Print future periodic saves"),
-        ("save --hush", "Silence future periodic saves"),
-        ("save --status", "Check the latest autosave"),
+        ("save watch", "Print future periodic saves"),
+        ("save hush", "Silence future periodic saves"),
+        ("save status", "Check the latest autosave"),
         ("save", "Save this worker or all running workers from the launch computer"),
         ("save --plan", "Check what would be saved without uploading"),
         ("save gpu --plan", "Preview a GPU save"),
@@ -189,17 +187,17 @@ EXAMPLES = {
     ],
     "restore": [
         (
-            "restore --all",
+            "restore list --all",
             "Show your active recovery bucket and save IDs from any directory",
         ),
-        ("restore --list", "Find save IDs for this branch"),
+        ("restore list", "Find save IDs for this branch"),
         ("restore --plan", "Check the latest compatible save"),
         ("restore", "Resume work in this checkout"),
         (
             f"restore {nomenclature.SAVE_ID}",
-            "Choose a save from vp restore --list",
+            "Choose a save from vp restore list",
         ),
-        ("restore --list --json", "Read save IDs and revisions as JSON"),
+        ("restore list --json", "Read save IDs and revisions as JSON"),
         (
             "restore --gcp research-lab --plan",
             "Check a save in another project",
@@ -240,11 +238,11 @@ EXAMPLES = {
         ),
     ],
     "tunnel": [
-        ("tunnel", "Show this profile’s default secret name"),
-        ("tunnel cpu-tunnel", "Verify and save a Secret Manager name"),
-        ("tunnel --clear", "Clear only the local default"),
+        ("tunnel list", "Show this profile’s default secret name"),
+        ("tunnel set cpu-tunnel", "Verify and save a Secret Manager name"),
+        ("tunnel clear", "Clear only the local default"),
     ],
-    "bucket": [("bucket", "List your buckets in this project")],
+    "bucket": [("bucket list", "List your buckets in this project")],
     "bucket list": [
         ("bucket list --json", "List the active and managed buckets as JSON")
     ],
@@ -262,8 +260,8 @@ EXAMPLES = {
         ("bucket delete BUCKET_NAME --json", "Remove an empty managed bucket"),
     ],
     "image": [
-        ("image", "List managed CPU images"),
-        ("image --json", "Get the inventory as JSON"),
+        ("image list", "List managed CPU images"),
+        ("image list --json", "Get the inventory as JSON"),
         ("image inspect .", "Explain which image this branch would use"),
         ("image build . --plan", "Preview a build without creating VMs"),
         ("image verify .", "Verify a cache on a temporary native CUDA GPU"),
@@ -294,7 +292,7 @@ EXAMPLES = {
             "Preview a CPU image with Desktop Commander",
         ),
         ("image build . --region us-west4", "Build and verify using temporary VMs"),
-        ("image update . --branch main", "Refresh the cache for main"),
+        ("image build . --branch main", "Refresh the cache for main"),
     ],
     "image verify": [
         ("image verify . --cpu --branch main", "Verify a committed CPU environment"),
@@ -322,8 +320,8 @@ EXAMPLES = {
         ),
     ],
     "nat": [
-        ("nat", "List gateways and private VM counts"),
-        ("nat --json", "Get the gateway inventory as JSON"),
+        ("nat list", "List gateways and private VM counts"),
+        ("nat list --json", "Get the gateway inventory as JSON"),
         ("nat inspect asia-east1", "See which VMs keep the gateway alive"),
         ("cpu --plan", "Preview temporary NAT placement"),
         ("nat setup --plan", "Check the cleanup workflow"),
@@ -369,11 +367,44 @@ for group, rows in {
     for command, note in rows:
         EXAMPLES.setdefault(" ".join(command.split()[:2]), []).append((command, note))
 
-EXAMPLES["account"].append(("account work", "Switch to work in VP only"))
+EXAMPLES["cpu"].append(("cpu list asia-east1 --json", "List CPU machine types by zone"))
+EXAMPLES["region"] = [("region list --json", "List cloud regions")]
+EXAMPLES["zone"] = [("zone list asia-east1 --json", "List zones in Taiwan")]
+EXAMPLES["target"] = [("target list", "Show all worker names"), ("target list --json", "Read worker names as JSON")]
+EXAMPLES["access"] = [
+    ("access list --gcp research-lab --json", "Check the direct Owner grant"),
+    ("access worker --gcp research-lab --plan --json", "Preview removing Owner"),
+    ("access owner --gcp research-lab --plan --json", "Preview granting Owner"),
+]
+EXAMPLES["restore"].append(("restore list --all --json --gcp research-lab", "Read recovery history"))
+for topic in ("gpu", "cpu", "region", "zone", "target", "access", "restore", "tunnel", "save"):
+    for command, note in EXAMPLES[topic]:
+        words = command.split()
+        if words[0] == topic and words[1:2] and words[1] in {
+            "list", "owner", "worker", "clear", "set", "watch", "hush", "status"
+        }:
+            EXAMPLES.setdefault(" ".join(words[:2]), []).append((command, note))
+
 
 
 class VpParser(argparse.ArgumentParser):
     """Require canonical metavariables on every parser and nested command."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        self.operations = {}
+        super().__init__(*args, **kwargs)
+
+    def operation(self, name, description):
+        """Reserve a leading verb on a command that also accepts a default operand."""
+        child = VpParser(prog=f"{self.prog} {name}", description=description)
+        self.operations[name] = child
+        return child
+
+    def parse_known_args(self, args=None, namespace=None):
+        if args and args[0] in self.operations:
+            return self.operations[args[0]].parse_args(args[1:], namespace), []
+        return super().parse_known_args(args, namespace)
 
     def add_argument(self, *names, **kwargs):
         expected = nomenclature.argument_metavar(self.prog, names)

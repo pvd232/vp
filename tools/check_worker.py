@@ -9,10 +9,10 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from tests.test_gcp_setup import PLANNING, Fixture
 from vp import gcp_setup, lifecycle, network, project, worker
 from vp.cloud import ApiError
 from vp.ownership import owner_id
-from tests.test_gcp_setup import PLANNING, Fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 

@@ -137,7 +137,7 @@ class Settings:
                 return resource
             raise ValueError(
                 f"No tunnel default for {self.label or self.account} in {self.project}. "
-                "Run vp tunnel SECRET_NAME or pass --tunnel SECRET_NAME. "
+                "Run vp tunnel set SECRET_NAME or pass --tunnel SECRET_NAME. "
                 "Use the Google Secret Manager name. The OpenAI tunnel ID belongs inside the secret."
             )
         if isinstance(secret, str) and (
@@ -145,7 +145,7 @@ class Settings:
         ):
             raise ValueError(
                 "--tunnel expects a Google Secret Manager name. Store the OpenAI tunnel ID "
-                "and API key inside the secret. Run vp tunnel to see the default."
+                "and API key inside the secret. Run vp tunnel list to see the default."
             )
         _validate("tunnel.secret", secret, _RULES["tunnel_secret"])
         _validate("tunnel.project", self.project, _RULES["project"])

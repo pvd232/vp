@@ -11,8 +11,8 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from vp import preempt, recovery, restore
 from tests.test_worker import WorkerCase, git
+from vp import preempt, recovery, restore
 
 
 class Preemption(WorkerCase):

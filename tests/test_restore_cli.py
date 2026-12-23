@@ -34,7 +34,7 @@ class RestoreCLI(unittest.TestCase):
         """An inferred checkout and the configured project apply to every mode."""
         for words, selector in (
             ([], "latest"),
-            (["--list", "--json"], "latest"),
+            (["list", "--json"], "latest"),
             (["01987abc4321", "--plan", "--json"], "01987abc4321"),
         ):
             with self.subTest(words=words):
@@ -48,7 +48,7 @@ class RestoreCLI(unittest.TestCase):
                 self.assertIs(client, self.client.return_value)
                 self.assertEqual(repo, self.repo)
                 self.assertEqual(args.selector, selector)
-                self.assertEqual(args.list, "--list" in words)
+                self.assertEqual(args.list, "list" in words)
                 self.assertEqual(args.plan, "--plan" in words)
                 self.assertEqual(args.json, "--json" in words)
 
@@ -66,7 +66,7 @@ class RestoreCLI(unittest.TestCase):
 
     def test_all_outside_checkout(self):
         self.repository.return_value = None
-        self.invoke("restore", "--all")
+        self.invoke("restore", "list", "--all")
         self.assertTrue(self.run_restore.call_args.args[2].all)
         self.assertIsNone(self.run_restore.call_args.args[1])
 
@@ -82,5 +82,5 @@ class RestoreCLI(unittest.TestCase):
         self.assert_usage_error("restore")
 
     def test_reject_contradictory_list_options(self):
-        self.assert_usage_error("restore", "--list", "01987abc4321")
-        self.assert_usage_error("restore", "--list", "--plan")
+        self.assert_usage_error("restore", "list", "01987abc4321")
+        self.assert_usage_error("restore", "list", "--plan")

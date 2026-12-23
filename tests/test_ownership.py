@@ -7,9 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.test_vp import CPU, GATEWAY, GPU, Simulated, placement
 from vp import leases, lifecycle, metadata, network
 from vp.ownership import owner_id
-from tests.test_vp import CPU, GATEWAY, GPU, Simulated, placement
 
 
 class Ownership(unittest.TestCase):

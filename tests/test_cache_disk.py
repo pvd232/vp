@@ -6,9 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.test_vp import GATEWAY, Simulated, placement
 from vp import capacity_advisor as ca
 from vp import leases, lifecycle, network
-from tests.test_vp import GATEWAY, Simulated, placement
 
 IMAGE = "vp-bami-cpu-b9daee7187944791"
 URL = (
@@ -71,6 +71,26 @@ class CacheDiskTests(unittest.TestCase):
             "ranked": [placement("us-east4-a")],
             "excluded": {},
         }
+
+    def test_gpu_boot_and_cache_disk_types(self):
+        for machine, expected in (
+            ("g4-standard-48", "hyperdisk-balanced"),
+            ("g2-standard-4", "pd-balanced"),
+        ):
+            with self.subTest(machine=machine):
+                body = leases.insert_body(
+                    replace(REQ, machine_type=machine),
+                    "vp-gpu-1-2",
+                    "a" * 32,
+                    "asia-east1-a",
+                    "subnet",
+                    service_account="worker@example.invalid",
+                    owner="b" * 32,
+                )
+                self.assertEqual(
+                    [disk["initializeParams"]["diskType"] for disk in body["disks"]],
+                    [f"zones/asia-east1-a/diskTypes/{expected}"] * 2,
+                )
 
     def test_request_preserves_cuda_boot_and_counts_cache_quota(self):
         body = leases.insert_body(

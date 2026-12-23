@@ -318,7 +318,7 @@ class GitWorker(WorkerCase):
             env=dict(os.environ, HOME=str(home)),
             text=True,
         )
-        self.assertIn("vp restore --list", page)
+        self.assertIn("vp restore list", page)
 
     def test_bare_worker_picks_up_later_checkout(self):
         (self.root / "launch-project").write_text("")

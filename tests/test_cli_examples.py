@@ -61,6 +61,7 @@ class ExampleInvocations(unittest.TestCase):
         self.cloud.settings = self.settings
         self.cloud.workflow = "test-workflow"
         self.cloud.wait.return_value = {}
+        stub("catalog.show").side_effect = lambda *a, **kw: print("[]")
         stub("gcp_setup.check_tunnel_secret")
         self.enterContext(patch.object(Settings, "save_tunnel"))
         stub("gcp_setup.worker_is_owner", False)
@@ -227,8 +228,6 @@ class ExampleInvocations(unittest.TestCase):
         if command in ("account", "project"):
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
-            if words == ["account", "work"]:
-                words = ["account", "switch", "work"]
             value = words[2] if len(words) > 2 else None
             self.effects["accounts.run"].assert_called_once_with(
                 command,
@@ -241,6 +240,10 @@ class ExampleInvocations(unittest.TestCase):
         if command == "--version":
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
+            return
+        if command == "access":
+            self.effects["gcp_setup.worker_is_owner"].assert_called_once_with(self.cloud)
+            self.effects["gcp_setup.set_worker_owner"].assert_not_called()
             return
         if command == "init" and ("--owner" in words or "--worker" in words):
             self.assertEqual(self.effects["config.resolve"].call_count, 2)
@@ -255,7 +258,7 @@ class ExampleInvocations(unittest.TestCase):
             discover=words[:2] != ["doctor", "git"],
         )
         if command == "tunnel":
-            if words == ["tunnel", "cpu-tunnel"]:
+            if words == ["tunnel", "set", "cpu-tunnel"]:
                 self.client.assert_called_once_with(self.settings)
                 self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(
                     self.cloud,
@@ -297,6 +300,15 @@ class ExampleInvocations(unittest.TestCase):
                 )
             return
         self.client.assert_called_once_with(self.settings)
+        if command == "target":
+            self.effects["lifecycle.inventory"].assert_called_once_with(self.cloud)
+            return
+        if command in ("cpu", "gpu", "region", "zone") and words[1:2] == ["list"]:
+            self.effects["catalog.show"].assert_called_once_with(
+                self.cloud, command, None if command == "region" else words[2], as_json="--json" in words
+            )
+            self.effects["leases.admit"].assert_not_called()
+            return
         if command in ("cpu", "gpu"):
             self.effects["pricing.placement"].assert_called_once()
             req = self.effects["pricing.placement"].call_args.args[1]
@@ -375,16 +387,16 @@ class ExampleInvocations(unittest.TestCase):
                 args.selector,
                 VALUES["SAVE_ID"] if VALUES["SAVE_ID"] in words else "latest",
             )
-            self.assertEqual(args.list, "--list" in words)
+            self.assertEqual(args.list, "list" in words)
             self.assertEqual(args.plan, "--plan" in words)
             self.assertEqual(args.json, "--json" in words)
             self.effects["leases.admit"].assert_not_called()
         elif command == "save":
             mode = next(
-                (w[2:] for w in words if w in ("--hush", "--watch", "--status")), None
+                (w for w in words if w in ("hush", "watch", "status")), None
             )
             self.effects["lifecycle.save"].assert_called_once_with(
-                [arg for arg in words[1:] if not arg.startswith("--")],
+                [arg for arg in words[1:] if not arg.startswith("--") and arg != mode],
                 dry_run="--plan" in words,
                 cloud=self.cloud,
                 **({"mode": mode} if mode else {}),
@@ -429,7 +441,7 @@ class ExampleInvocations(unittest.TestCase):
             )
             return
         elif command == "image":
-            if words[1:2] in (["build"], ["update"]):
+            if words[1:2] == ["build"]:
                 self.effects["project.build"].assert_called_once()
                 self.assertEqual(
                     self.effects["project.build"].call_args.kwargs["preview"],
@@ -458,9 +470,6 @@ class ExampleInvocations(unittest.TestCase):
                     self.cloud,
                     words[2] if words[1:2] == ["inspect"] else None,
                 )
-        elif command == "gpus":
-            self.cloud.call.assert_called_once_with("/regions/" + words[1])
-            return
         elif command == "spot":
             self.effects["pricing.compare"].assert_called_once_with(
                 self.cloud,
@@ -638,12 +647,12 @@ class ExampleInvocations(unittest.TestCase):
 
     def test_direct_worker_access_skips_setup(self):
         change = self.effects["gcp_setup.set_worker_owner"]
-        for flag, owner in (("--worker", False), ("--owner", True)):
+        for flag, owner in (("worker", False), ("owner", True)):
             self.effects["gcp_setup.worker_is_owner"].return_value = not owner
-            self.launch_json(flag, "--plan")
+            self.launch_json("access", flag, "--plan")
             change.assert_not_called()
             with (
-                patch.object(sys, "argv", ["vp", flag]),
+                patch.object(sys, "argv", ["vp", "access", flag]),
                 redirect_stdout(io.StringIO()),
                 redirect_stderr(io.StringIO()),
             ):
@@ -1437,8 +1446,6 @@ class ExampleInvocations(unittest.TestCase):
             for mock in [self.client, *self.effects.values()]:
                 mock.reset_mock()
             out, err = io.StringIO(), io.StringIO()
-            if words[0] == "gpus":
-                self.cloud.call.return_value = {"zones": []}
             with (
                 self.subTest(command=command),
                 patch.object(sys, "argv", ["vp", *words]),

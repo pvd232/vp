@@ -10,7 +10,7 @@ from .cloud import error_message
 
 def parser(group, *, region_name):
     """Register CPU image lifecycle commands under the vp CLI."""
-    actions = group.add_subparsers(dest="action", metavar="COMMAND")
+    actions = group.add_subparsers(dest="action", required=True, metavar="COMMAND")
 
     def command(name, help, **kwargs):
         return actions.add_parser(
@@ -21,7 +21,7 @@ def parser(group, *, region_name):
     inspect = command(
         "inspect", "Show the boot choice for a project or inspect an image by name"
     )
-    build = command("build", "Build or refresh a CPU image", aliases=["update"])
+    build = command("build", "Build or refresh a CPU image")
     verify = command(
         "verify", "Verify the environment cache on a temporary native CUDA GPU"
     )
@@ -116,7 +116,7 @@ def _from_checkout(cloud, args):
                 verbose=args.verbose,
                 **({"kind": "cpu"} if args.cpu else {}),
             )
-        if args.action in ("build", "update"):
+        if args.action == "build":
             slug = project.project_slug(source.manifests)
             region = args.region or next(iter(cloud.settings.regions), "us-west4")
             return project.build(
@@ -162,7 +162,7 @@ def is_image_name(value):
 
 def run(cloud, args):
     """Dispatch one operation and recheck the identity of each deletion target."""
-    if args.action in ("build", "update", "verify"):
+    if args.action in ("build", "verify"):
         return _from_checkout(cloud, args)
     if args.action == "inspect":
         if not is_image_name(args.project):

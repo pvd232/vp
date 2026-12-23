@@ -25,11 +25,11 @@ from vp import (
     accounts,
     buckets,
     cache_refresh,
+    catalog,
     config,
     deploy_keys,
     gcp_setup,
     git_access,
-    gpus,
     iap,
     images,
     latency,
@@ -245,23 +245,10 @@ def parse_cli(argv):
 
 def _parse_command(argv):
     """Parse actions and expand help before loading any configured accounts."""
-    if argv[:1] in (["--worker"], ["--owner"]):
-        access = argparse.ArgumentParser(prog="vp", allow_abbrev=False)
-        mode = access.add_mutually_exclusive_group(required=True)
-        for name in ("owner", "worker"):
-            mode.add_argument(
-                "--" + name, dest="access", action="store_const", const=name
-            )
-        access.epilog = "--account NAME selects a saved profile for this command only."
-        access.add_argument("--plan", action="store_true")
-        access.add_argument("--json", action="store_true")
-        access.add_argument("--gcp", dest="gcp_project")
-        access.set_defaults(kind="access", bare=True)
-        return access, access.parse_args(argv)
     cli = VpParser(
         prog="vp",
         usage="%(prog)s COMMAND [ARGS] [OPTIONS]",
-        description="Launch and manage CPU and GPU workers on Google Cloud.\nAccess: vp --owner or vp --worker",
+        description="Launch and manage CPU and GPU workers on Google Cloud.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         allow_abbrev=False,
         add_help=False,
@@ -283,22 +270,36 @@ def _parse_command(argv):
             name, help=help, description=description or help, allow_abbrev=False
         )
 
-    tunnel = command(
-        "tunnel",
-        help="Show or set the Google Secret Manager default for this account and project",
+    def resource_actions(name, description):
+        return command(name, help=description).add_subparsers(
+            dest="action", required=True, metavar="COMMAND"
+        )
+
+    def json_output(parser):
+        parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    tunnel = resource_actions("tunnel", "List, set or clear configured tunnel names")
+    tunnel.add_parser("list", help="List configured tunnel names")
+    tunnel.add_parser("clear", help="Remove the local default and keep the cloud secret")
+    tunnel.add_parser("set", help="Verify and save the default").add_argument(
+        "secret_name", help="Google Secret Manager secret name"
     )
-    group = tunnel.add_mutually_exclusive_group()
-    group.add_argument(
-        "secret_name",
-        metavar="SECRET_NAME",
-        nargs="?",
-        help="Google Secret Manager secret name. Store the OpenAI tunnel ID on line 1 and the API key on line 2 inside the secret.",
-    )
-    group.add_argument(
-        "--clear",
-        action="store_true",
-        help="Remove this local default and keep the cloud secret",
-    )
+
+    access = resource_actions("access", "Inspect or change worker access")
+    for name in ("list", "owner", "worker"):
+        p = access.add_parser(name, help={
+            "list": "Show the direct worker Owner grant",
+            "owner": "Grant Owner to the worker service account",
+            "worker": "Remove the direct Owner grant",
+        }[name])
+        p.set_defaults(access=None if name == "list" else name, bare=True, plan=False)
+        if name != "list":
+            p.add_argument("--plan", action="store_true", help="Preview the permission change")
+        p.add_argument("--gcp", dest="gcp_project", help="Use this cloud project")
+        json_output(p)
+
+    targets = resource_actions("target", "Discover VP worker names for lifecycle commands")
+    json_output(targets.add_parser("list", help="List all allocated VP targets"))
 
     for kind, description in (
         ("account", "Manage Google sign-ins"),
@@ -539,9 +540,18 @@ def _parse_command(argv):
                 type=flex_wait,
                 help="After confirmed stockouts, queue once for up to 90s–2h (default 0s)",
             )
-    p = command("gpus", help="List GPU types and zones in one region")
-    p.add_argument("region", type=region_name, metavar="REGION", help="Google Cloud region")
-    p.add_argument("--json", action="store_true", help="Include provider IDs in a JSON array")
+    for resource, label in (
+        ("gpu", "GPU types and zones"), ("cpu", "CPU machine types and zones"),
+        ("region", "cloud regions"), ("zone", "zones in one region"),
+    ):
+        if resource in ("cpu", "gpu"):
+            p = sub.choices[resource].operation("list", "List " + label)
+        else:
+            p = resource_actions(resource, "Discover " + label).add_parser("list", help="List " + label)
+        p.set_defaults(kind="catalog", resource=resource, region=None)
+        if resource != "region":
+            p.add_argument("region", type=region_name, help="Google Cloud region")
+        json_output(p)
     p = command(
         "spot",
         help="Compare Spot prices and live capacity without allocating",
@@ -593,28 +603,17 @@ def _parse_command(argv):
             ),
         )
         if action == "save":
-            p.epilog = "Check save IDs and recovery bucket with vp restore --all."
-            mode = p.add_mutually_exclusive_group()
-            mode.add_argument(
-                "--hush",
-                action="store_true",
-                help="Silence future periodic save messages (default)",
-            )
-            mode.add_argument(
-                "--status",
-                action="store_true",
-                help="Show periodic notifications and the latest save ID",
-            )
-            mode.add_argument(
-                "--watch",
-                action="store_true",
-                help="Print future periodic save IDs to worker terminals",
-            )
-            mode.add_argument(
-                "--plan",
-                action="store_true",
-                help="Preview changes without uploading or retrying publications",
-            )
+            p.set_defaults(save_mode=None)
+            for mode, note in (
+                ("hush", "Silence periodic save messages"),
+                ("status", "Show notifications and latest save ID"),
+                ("watch", "Print periodic save IDs on worker terminals"),
+            ):
+                child = p.operation(mode, note)
+                child.set_defaults(save_mode=mode, plan=False)
+                child.add_argument("targets", nargs="*", help=nomenclature.TARGET_HELP)
+                child.add_argument("--instance-id", help=argparse.SUPPRESS)
+            p.add_argument("--plan", action="store_true", help="Preview changes without uploading")
             p.add_argument("--instance-id", help=argparse.SUPPRESS)
         else:
             p.add_argument(
@@ -655,7 +654,7 @@ def _parse_command(argv):
     )
     p = command(
         "restore",
-        help="List recovery bucket saves (--all) or restore a save",
+        help="List recovery saves or restore a save",
         description=(
             "Restore Git changes and fetch published VIPER snapshots into the project cache. "
             "Use vp cpu --restore or vp gpu --restore --duration 4h to resume on a new worker."
@@ -664,24 +663,16 @@ def _parse_command(argv):
     p.add_argument(
         "selector",
         nargs="?",
-        help="Save ID from --list (default: latest compatible save)",
+        help="Save ID from vp restore list (default: latest compatible save)",
     )
-    mode = p.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--all",
-        action="store_true",
-        help="Show saves across branches in the active recovery bucket, also outside a checkout",
-    )
-    mode.add_argument(
-        "--list", action="store_true", help="List saves for the current branch"
-    )
-    mode.add_argument(
-        "--plan",
-        action="store_true",
-        help="Check the save without changing this checkout",
-    )
-    p.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
-    p.add_argument("--json", action="store_true", help="Print JSON")
+    p.set_defaults(list=False, all=False)
+    p.add_argument("--plan", action="store_true", help="Check the save without changing this checkout")
+    listing = p.operation("list", "List saves for the current branch")
+    listing.set_defaults(list=True, selector=None, plan=False)
+    listing.add_argument("--all", action="store_true", help="Include all branches, even outside a checkout")
+    for parser in (p, listing):
+        parser.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
+        json_output(parser)
     p = command(
         "scp",
         help="Copy files over SSH between your computer and workers or directly between workers",
@@ -729,9 +720,9 @@ def _parse_command(argv):
             )
         p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
-        ("Setup", ("init", "account", "project", "tunnel", "doctor")),
-        ("Launch", ("cpu", "gpu", "gpus", "spot")),
-        ("Monitor", ("status", "time", "cost")),
+        ("Setup", ("init", "account", "project", "access", "tunnel", "doctor")),
+        ("Launch", ("cpu", "gpu", "region", "zone", "spot")),
+        ("Monitor", ("target", "status", "time", "cost")),
         (
             "Manage",
             ("ssh", "scp", "save", "restore", "stop", "start", "renew", "release"),
@@ -764,28 +755,21 @@ def _parse_command(argv):
         or (argv[-1] == "help" and all(not word.startswith("-") for word in argv[:-1]))
     ):
         words = [a for a in argv if a != "help"]
-        depth = (
-            2
-            if words[:1] in (["image"], ["bucket"], ["nat"], ["account"], ["project"])
-            else 1
-        )
-        argv = [*words[:depth], "--help"]
-    if (
-        len(argv) == 2
-        and argv[0] == "account"
-        and argv[1] not in {"current", "list", "add", "remove", "switch"}
-        and re.fullmatch(accounts.LABEL, argv[1])
-    ):
-        argv = ["account", "switch", argv[1]]
-    if argv[0] in ("account", "project") and len(argv) == 1:
-        argv.append("current")
-    if argv[0] in ("nat", "image", "bucket") and (
-        len(argv) == 1 or argv[1] == "--json"
-    ):
-        argv.insert(1, "list")
+        parent = sub.choices.get(words[0]) if words else None
+        nested = parent and (words[1:2] and words[1] in parent.operations or any(
+            isinstance(a, argparse._SubParsersAction) for a in parent._actions
+        ))
+        argv = [*words[:2 if nested else 1], "--help"]
     if argv[0] not in sub.choices and not argv[0].startswith("-"):
         cli.error(f"Unknown command {argv[0]!r}. Run 'vp help' to list commands.")
-    return cli, cli.parse_args(argv)
+    args = cli.parse_args(argv)
+    if args.kind in ("cpu", "gpu") and args.project_arg == "list":
+        cli.error("Place list before options. Use --project list for a project named list.")
+    if args.kind == "restore" and args.selector == "list":
+        cli.error("Use vp restore list before options")
+    if args.kind == "save" and set(args.targets).intersection(sub.choices["save"].operations):
+        cli.error("Place the save operation before targets and options")
+    return cli, args
 
 
 def main():
@@ -834,7 +818,7 @@ def main():
                 else {}
             ),
         )
-    if args.kind == "save" and (args.hush or args.watch or args.status):
+    if args.kind == "save" and args.save_mode:
         return dispatch(cli, args)
     with progress.reporting("Checking Google Cloud access"):
         return dispatch(cli, args)
@@ -861,9 +845,6 @@ def dispatch(cli, args):
         if args.model == "SPOT" and args.duration is not None and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
     if args.kind == "save":
-        args.save_mode = next(
-            (name for name in ("watch", "hush", "status") if getattr(args, name)), None
-        )
         if args.instance_id and args.targets:
             cli.error("Cannot combine a local instance ID with remote targets")
         if args.instance_id or (not args.targets and lifecycle.local_name()):
@@ -926,8 +907,6 @@ def dispatch(cli, args):
         args.project = project = git_access.github_project(project)
     repo = None if getattr(args, "bare", False) else onboarding.repository(project)
     if args.kind == "restore":
-        if (args.list or args.all) and args.selector is not None:
-            cli.error("Use --list to find a save, then run vp restore ID")
         if repo is None and not args.all:
             cli.error("Run vp restore inside a Git checkout")
         if args.selector is None:
@@ -995,9 +974,9 @@ def dispatch(cli, args):
 
 def _run_configured(cli, args, settings, repo, launching):
     if args.kind == "tunnel":
-        if args.clear:
+        if args.action == "clear":
             settings.save_tunnel(None)
-        elif args.secret_name:
+        elif args.action == "set":
             resource = settings.tunnel_resource(args.secret_name)
             gcp_setup.check_tunnel_secret(Cloud(settings), resource)
             settings.save_tunnel(args.secret_name)
@@ -1019,7 +998,7 @@ def _run_configured(cli, args, settings, repo, launching):
                 (
                     "Default",
                     settings.tunnel_default()
-                    or "No default. Run vp tunnel SECRET_NAME.",
+                    or "No default. Run vp tunnel set SECRET_NAME.",
                 )
             )
         print(receipt.block("Tunnel · Google Secret Manager", rows))
@@ -1110,8 +1089,10 @@ def _run_configured(cli, args, settings, repo, launching):
         return lifecycle.manage(
             cloud, args.kind, args.target, no_save=getattr(args, "no_save", False)
         )
-    if args.kind == "gpus":
-        return gpus.show(cloud, args.region, as_json=args.json)
+    if args.kind == "catalog":
+        return catalog.show(cloud, args.resource, args.region, as_json=args.json)
+    if args.kind == "target":
+        return lifecycle.list_targets(cloud, as_json=args.json)
     if args.kind == "spot":
         from vp.pricing import compare, table
 

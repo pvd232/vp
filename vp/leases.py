@@ -87,6 +87,7 @@ def insert_body(
         scheduling["preemptionNoticeDuration"] = {"seconds": str(NOTICE_SECONDS)}
     if req.model != "STANDARD" or req.kind == "gpu":
         scheduling["onHostMaintenance"] = "TERMINATE"
+    disk_type = "hyperdisk-balanced" if req.machine.startswith("g4-") else "pd-balanced"
     body = {
         "name": name,
         "tags": {"items": [network.SSH_TAG]},
@@ -105,7 +106,7 @@ def insert_body(
                     "diskName": name,
                     "diskSizeGb": str(req.disk),
                     "sourceImage": req.image or IMAGES[req.kind],
-                    "diskType": f"zones/{zone}/diskTypes/pd-balanced",
+                    "diskType": f"zones/{zone}/diskTypes/{disk_type}",
                 },
             }
         ],

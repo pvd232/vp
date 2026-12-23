@@ -10,10 +10,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from vp import cache_refresh, config, leases, network, project, worker
-from vp.cloud import ApiError
 from tests.test_cache_disk import REQ, CacheCloud
 from tests.test_vp import GATEWAY, placement
+from vp import cache_refresh, config, leases, network, project, worker
+from vp.cloud import ApiError
 
 
 class MultiplexTests(unittest.TestCase):

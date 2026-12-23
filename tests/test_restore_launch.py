@@ -6,9 +6,9 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from vp import worker
 from tests.test_images import FILES, UPDATED, client, seed
 from tests.test_worker import WorkerCase, git
+from vp import worker
 
 
 class RestoreLaunch(WorkerCase):

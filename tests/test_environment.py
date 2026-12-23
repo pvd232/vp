@@ -173,9 +173,10 @@ class EnvironmentTests(unittest.TestCase):
 
 
 def test_recovery_syncs_catalog_once_after_success(tmp_path):
-    from unittest.mock import patch, Mock, call
-    from vp import environment
     import sys
+    from unittest.mock import Mock, call, patch
+
+    from vp import environment
 
     command = ["python", "recover"]
     with patch.object(environment.subprocess, "run", return_value=Mock(returncode=0)) as run:

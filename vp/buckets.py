@@ -113,7 +113,7 @@ def ensure(cloud, name, *, create=True):
 
 
 def parser(group):
-    actions = group.add_subparsers(dest="action", metavar="COMMAND")
+    actions = group.add_subparsers(dest="action", required=True, metavar="COMMAND")
     for action, help in (
         ("list", "Show the active bucket and other managed buckets"),
         ("inspect", "Show bucket details"),

@@ -9,9 +9,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from tests.test_worker import WorkerCase, git
 from vp import ownership, project, recovery, restore, worker
 from vp.cloud import Cloud
-from tests.test_worker import WorkerCase, git
 
 
 class Discovery(WorkerCase):

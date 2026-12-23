@@ -86,7 +86,27 @@ New launches pick up the setting automatically. For a running worker, refresh it
 
 ## How VP chooses a zone
 
-Run `vp gpus asia-east1` to list GPU types and their zones in one region. Add `--json` for provider identifiers. This read-only catalog groups each GPU across zones and omits virtual workstation variants. It requires `compute.regions.get` and `compute.acceleratorTypes.list`. Quota and live capacity can vary.
+Use a command for the action, a positional argument for its target and options for filters or output. These commands query inventory without launching workers.
+
+```sh
+vp target list
+vp region list
+vp zone list asia-east1
+vp cpu list asia-east1
+vp gpu list asia-east1
+vp tunnel list
+vp access list
+vp account list
+vp project list
+vp bucket list
+vp image list
+vp nat list
+vp restore list --all
+```
+
+Use the exact name from `vp target list` when several workers share a role. CPU discovery requires `compute.machineTypes.list`. Region discovery uses `compute.regions.list`. Tunnel discovery shows configured names only. Access discovery checks the worker service account’s direct Owner grant.
+
+Run `vp gpu list asia-east1` to list GPU types and their zones in one region. Add `--json` for provider identifiers. This read-only catalog groups each GPU across zones and omits virtual workstation variants. It requires `compute.regions.get` and `compute.acceleratorTypes.list`. Quota and live capacity can vary. The default worker planning role omits both machine and accelerator listing permissions. Use a launch account with those permissions for hardware discovery.
 
 Use `vp spot cpu` or `vp spot gpu` to compare Spot and Standard prices. Preview the launch order with `vp cpu --spot --plan` or `vp gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions. GPUs search all regions returned by Compute Engine. Limit the search with `--region us` or a specific region. Set `gcp.regions` to change the search area. A single-region launch or preview skips the price lookup. Use `vp spot gpu --region asia-east1` to check both rates for one region.
 
@@ -144,9 +164,9 @@ During interactive setup, choose **Yes** to let VMs manage the project. Press En
 
 | Command | Effect on the selected project |
 | --- | --- |
-| `vp --owner --plan` | Preview the change without granting access |
-| `vp --owner` | Grant project Owner to the worker service account |
-| `vp --worker` | Remove that direct Owner grant |
+| `vp access owner --plan` | Preview the change without granting access |
+| `vp access owner` | Grant project Owner to the worker service account |
+| `vp access worker` | Remove that direct Owner grant |
 | `vp doctor gcp` | Check the direct grant and show the worker account |
 
 Run these commands on the launching computer. You can change an existing project without rebuilding its workers. Every current and future VM using that account can use the grant after Google propagates it. In Owner mode, programs on those VMs can spend money, delete resources and change who controls the project. Use it only with trusted workloads.
@@ -171,7 +191,6 @@ A temporary profile scopes the command's normal effects. For example, `vp projec
 | `vp account add work` | Sign in with Google, choose a project and select work |
 | `vp account list` | Show saved accounts and mark the active one |
 | `vp account current` | Show the selected email and project |
-| `vp account work` | Short form of `vp account switch work` |
 | `vp account switch personal` | Restore the last project used with personal |
 | `vp account switch lab --account user@example.org` | Pair a shared configuration with an existing Google login in VP |
 | `vp project list` | List projects visible to the active account |
@@ -183,7 +202,7 @@ Before you save a vp account, `vp account list` reads named gcloud configuration
 
 Run `vp init` once per unprepared project. Switching changes which workers you see. Switch back to manage earlier leases. Check `vp status` before removing an account. Removal leaves Google authorization in place. A failed switch preserves the previous selection.
 
-The CLI keeps sign-ins under `~/.config/vp/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `vp tunnel SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
+The CLI keeps sign-ins under `~/.config/vp/accounts` and leaves the shared Google Cloud configuration and application credentials alone. A saved account takes precedence over shared user identity settings. Conflicting checkout identities and project flags stop the command. Use `vp tunnel set SECRET_NAME` to save a tunnel default for the selected account and project. Workers retain their attached service identity.
 
 For automation, `vp init --batch --json` checks available settings. Include `--admin` to provision infrastructure without prompts. Use `vp doctor gcp --json` for detailed provider diagnostics.
 
@@ -249,15 +268,15 @@ For a new VM, explicitly supply a repository, `--restore`, or `--bare` alongside
 Save a default for each account and project. The CLI checks that the latest version is enabled before saving the name locally. Switching profiles, Google identities or projects selects the matching default. A launch uses the tunnel only when you include `--tunnel`.
 
 ```sh
-vp tunnel cpu-tunnel --account work
-vp tunnel --account work
+vp tunnel set cpu-tunnel --account work
+vp tunnel list --account work
 vp cpu my-repo --tunnel --account work --plan
-vp tunnel --clear --account work
+vp tunnel clear --account work
 ```
 
 `--plan` checks version metadata with `secretmanager.versions.get`. It leaves IAM unchanged and cannot verify the credentials inside the secret. `--tunnel SECRET_NAME` overrides the default for one command and uses the latest version in the selected VM project.
 
-`vp tunnel --clear` removes only the local selection. Existing defaults in `~/.config/vp/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. VP never changes permissions in that other project.
+`vp tunnel clear` removes only the local selection. Existing defaults in `~/.config/vp/config.toml` remain available as a fallback where applicable. A configured secret in another project requires existing access. VP never changes permissions in that other project.
 
 ```toml
 [tunnel]
@@ -303,7 +322,7 @@ After an account or project switch, VP reads the checkout’s committed VIPER se
 
 | Command | Effect |
 | --- | --- |
-| `vp bucket` | Show the active bucket first with `*`, followed by other managed buckets |
+| `vp bucket list` | Show the active bucket first with `*`, followed by other managed buckets |
 | `vp bucket inspect` | Inspect the active bucket |
 | `vp bucket create` | Prepare storage ahead of launch |
 | `vp bucket update` | Repair worker access |
@@ -318,7 +337,7 @@ For a nested launch, VP verifies the attached project, original owner, launch re
 
 Release revokes the matching key. After a Spot reclamation or lease expiry, the next GitHub launch from the same computer, account and GCP project removes keys for workers whose VM and disk are gone. Run `vp release VM_NAME` to reconcile an expired worker immediately. GitHub deploy keys have no built-in expiry.
 
-While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `vp save --status`. Use `vp save --plan` to preview without committing or pushing.
+While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `vp save status`. Use `vp save --plan` to preview without committing or pushing.
 
 From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `vp save cpu --plan`. To take an extra snapshot while you work, run `vp save cpu` from the laptop or `vp save` on the worker.
 
@@ -330,8 +349,8 @@ vp cpu --restore --spot --duration 8h
 `--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. To bring the changes back to a clean local checkout, run `vp restore`. Preview the result or select a particular save with its ID.
 
 ```sh
-vp restore --all
-vp restore --list
+vp restore list --all
+vp restore list
 vp restore --plan
 vp restore
 ```
@@ -344,12 +363,12 @@ The worker checks the active branch when the service starts, every five minutes 
 
 | Command | Effect |
 | --- | --- |
-| `vp save --status` | Show the notification setting and latest verified autosave ID |
-| `vp save --watch` | Turn on future periodic save messages in worker terminals |
-| `vp save --hush` | Turn those messages off while saves continue |
-| `vp restore --all` | List recovery history across branches in the active bucket |
+| `vp save status` | Show the notification setting and latest verified autosave ID |
+| `vp save watch` | Turn on future periodic save messages in worker terminals |
+| `vp save hush` | Turn those messages off while saves continue |
+| `vp restore list --all` | List recovery history across branches in the active bucket |
 
-The settings return immediately and persist on that worker. From the launch computer, add a target such as `vp save cpu --watch` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Local stashes, linked worktrees and unmerged branch or tag tips absent from the original GitHub repository require separate backups. Independent refs already verified at their exact GitHub tips do not block saving.
+The settings return immediately and persist on that worker. From the launch computer, add a target such as `vp save watch cpu` to select specific running workers. Spot reclamation triggers an emergency check and always attempts to broadcast its result. Managed buckets expire recovery archives after 30 days. Local stashes, linked worktrees and unmerged branch or tag tips absent from the original GitHub repository require separate backups. Independent refs already verified at their exact GitHub tips do not block saving.
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. Restoring the original launch revision preserves the saved index and untracked files. Starting at the verified GitHub commit keeps those files committed. A skipped file leaves the rest of the save intact. Check `vp save --plan` on the worker for counts. A partial save prevents automatic deletion by `vp release`. Lease expiry still deletes the VM.
 

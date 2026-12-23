@@ -7,11 +7,11 @@ Lifecycle mutations belong in a separate disposable-worker acceptance run.
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 import json
 import shlex
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 def cases(cpu_region, gpu_region, cpu, gpu):
@@ -22,8 +22,8 @@ def cases(cpu_region, gpu_region, cpu, gpu):
         "doctor network --json", "doctor image --json", "doctor viper --json",
         "init --plan --json", "init --worker --plan --json",
         "init --owner --plan --json", "init --admin --plan --json",
-        "--owner --plan --json", "--worker --plan --json",
-        "tunnel", "status --json", "status cpu --json", "status gpu --json",
+        "access owner --plan --json", "access worker --plan --json",
+        "tunnel list", "target list --json", "access list --json", "region list --json", "status --json", "status cpu --json", "status gpu --json",
         "time --json", "time cpu gpu --json", "cost --json",
         "cost cpu gpu --duration 30m --json", "cost --duration 1d --json",
         "bucket list --json", "bucket inspect --json", "bucket create --plan --json",
@@ -32,10 +32,12 @@ def cases(cpu_region, gpu_region, cpu, gpu):
         "image inspect . --with-tunnel --json",
         "image build . --plan", "image build . --with-tunnel --plan",
         "image prune --plan", "nat list --json", "nat setup --plan --json",
-        "restore --all --json", "restore --list --json", "restore --plan --json",
+        "restore list --all --json", "restore list --json", "restore --plan --json",
         "save --plan",
     )
     for role, region in (("cpu", cpu_region), ("gpu", gpu_region)):
+        yield f"{role} list {region} --json"
+        yield f"zone list {region} --json"
         for mode, duration in (("spot", "1h"), ("standard", "30m")):
             yield f"{role} --bare --{mode} --region {region} --duration {duration} --ssh --plan --json"
         yield f"{role} . --standard --region {region} --duration 30m --ssh --plan --json"
@@ -65,7 +67,7 @@ def run(prefix, command, timeout):
     try:
         result = subprocess.run(
             [*prefix, *shlex.split(command)], stdin=subprocess.DEVNULL,
-            capture_output=True, text=True, errors="replace", timeout=timeout,
+            capture_output=True, text=True, errors="replace", timeout=timeout, check=False,
         )
     except subprocess.TimeoutExpired:
         return {"command": command, "exit": None, "outcome": "timeout",

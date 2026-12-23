@@ -403,7 +403,7 @@ def sync(
                     "-o",
                     "BatchMode=yes",
                     "-o",
-                    "ConnectTimeout=10",
+                    "ConnectTimeout=20",
                     host,
                 ]
                 _verify(command, vm, short, zone)

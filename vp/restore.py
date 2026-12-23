@@ -156,18 +156,18 @@ def _rows(cloud, bucket, source, all_revisions):
 
 def _select(cloud, source, selector):
     if selector != "latest" and not re.fullmatch("[0-9a-f]{12}", selector):
-        raise ValueError("Choose a save ID from vp restore --list.")
+        raise ValueError("Choose a save ID from vp restore list.")
     rows = discover(cloud, source)
     if selector != "latest":
         rows = [row for row in rows if row["id"] == selector]
     if not rows:
         raise ValueError(
             f"No matching save for {source.branch} at {source.revision[:12]}. "
-            "Run vp restore --list to check revisions."
+            "Run vp restore list to check revisions."
         )
     if len(rows) > 1 and (selector != "latest" or rows[0]["stamp"] == rows[1]["stamp"]):
         raise ValueError(
-            "Ambiguous save. Check vp restore --list and specify a unique ID."
+            "Ambiguous save. Check vp restore list and specify a unique ID."
         )
     return rows[0]
 

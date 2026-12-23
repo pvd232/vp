@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from tests.test_vp import CPU, GATEWAY, GPU, Simulated, placement
 from vp import leases, network
 from vp.capacity_advisor import Request
-from tests.test_vp import CPU, GATEWAY, GPU, Simulated, placement
 
 BUILDER = Request("cpu", "STANDARD", 1800, build_source="base")
 

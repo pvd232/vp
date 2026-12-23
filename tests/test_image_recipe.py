@@ -7,9 +7,9 @@ import tarfile
 import unittest
 from unittest.mock import Mock, patch
 
+from tests.test_images import BASE, FILES
 from vp import image_recipe as recipe
 from vp import project
-from tests.test_images import BASE, FILES
 
 
 class Recipe(unittest.TestCase):

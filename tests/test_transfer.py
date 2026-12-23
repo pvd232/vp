@@ -152,9 +152,10 @@ class Transfers(unittest.TestCase):
             sleep.assert_not_called()
 
     def test_pairing_preserves_temporary_account_in_parallel_queries(self):
-        from vp import accounts, config, peers
         import json
         import os
+
+        from vp import accounts, config, peers
 
         rows = [
             {"name": f"vp-{kind}-1-2", "id": str(i + 1), "status": "RUNNING",

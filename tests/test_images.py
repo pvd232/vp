@@ -182,7 +182,7 @@ class Images(unittest.TestCase):
             self.assertEqual((repo / "uv.lock").read_bytes(), b"unstaged")
             with patch.object(project, "build") as build:
                 cloud.settings.regions = ["europe-west4"]
-                args = self.parse("update", str(repo), "--branch", "main", "--plan")
+                args = self.parse("build", str(repo), "--branch", "main", "--plan")
                 images.run(cloud, args)
                 build.assert_called_once_with(
                     cloud,

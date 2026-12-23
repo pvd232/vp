@@ -751,7 +751,7 @@ def rescue(project):
             if error := task.exception():
                 if task is checkpoint:
                     notify(
-                        "Spot autosave failed. Check vp restore --all for earlier saves."
+                        "Spot autosave failed. Check vp restore list --all for earlier saves."
                     )
                 print("Preemption cleanup failed:", error, file=sys.stderr)
             elif isinstance(task.result(), str):
@@ -794,7 +794,7 @@ if __name__ == "__main__":
     notify(
         "Spot VM is being reclaimed. "
         + (
-            "Saving current branch. Check vp restore --all after disconnect."
+            "Saving current branch. Check vp restore list --all after disconnect."
             if project
             else "Checking ~/projects for work to save."
         )

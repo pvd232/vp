@@ -21,6 +21,8 @@ CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
 def commands(parser, path=()):
     """Walk the actual parser tree so new commands and aliases enter the suite."""
     yield path, parser
+    for name, child in parser.operations.items():
+        yield from commands(child, (*path, name))
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction):
             for name, child in action.choices.items():
@@ -73,7 +75,7 @@ class VpHelpTests(unittest.TestCase):
             "gpu --spot --duration 4h",
             "save gpu --plan",
             "release gpu",
-            "restore --list",
+            "restore list",
             "cpu --restore",
             "--version",
         ):
@@ -84,10 +86,10 @@ class VpHelpTests(unittest.TestCase):
         self.assertEqual(self.invoke("--version"), f"vp {__version__}\n")
 
     def test_renew_replaces_top_level_update(self):
-        """The lease command is renew; image and bucket update keep their names."""
+        """The lease command is renew; bucket update repairs access."""
         self.assertIn("usage: vp renew ", self.invoke("renew", "--help"))
         self.assertIn("Unknown command 'update'", self.invoke("update", "--help", code=2))
-        self.assertIn("usage: vp image ", self.invoke("image", "update", "--help"))
+        self.assertIn("invalid choice", self.invoke("image", "update", "--help", code=2))
         self.assertIn("usage: vp bucket update ", self.invoke("bucket", "update", "--help"))
 
     def test_registered_commands_and_help_forms(self):
@@ -108,7 +110,6 @@ class VpHelpTests(unittest.TestCase):
                 topic = parser.prog.partition(" ")[2]
                 topics.add(topic)
                 examples = EXAMPLES[topic]
-                # Aliases such as image update use the same help as image build.
                 names = {name for name, child in pages if child is parser}
                 covered = set()
                 shown = set()
@@ -152,7 +153,7 @@ class VpHelpTests(unittest.TestCase):
             ["gpu", "--region", "../us-west4"],
             ["spot", "gpu", "--region", "../us-west4", "--json"],
             ["image", "build", ".", "--region", "../us-west4", "--plan"],
-            ["image", "update", ".", "--region", "../us-west4"],
+            ["image", "build", ".", "--region", "../us-west4"],
             ["image", "build", ".", "--region", "../us"],
         ):
             with self.subTest(args=args):
