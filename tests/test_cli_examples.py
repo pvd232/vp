@@ -458,6 +458,9 @@ class ExampleInvocations(unittest.TestCase):
                     self.cloud,
                     words[2] if words[1:2] == ["inspect"] else None,
                 )
+        elif command == "gpus":
+            self.cloud.call.assert_called_once_with("/regions/" + words[1])
+            return
         elif command == "spot":
             self.effects["pricing.compare"].assert_called_once_with(
                 self.cloud,
@@ -1434,6 +1437,8 @@ class ExampleInvocations(unittest.TestCase):
             for mock in [self.client, *self.effects.values()]:
                 mock.reset_mock()
             out, err = io.StringIO(), io.StringIO()
+            if words[0] == "gpus":
+                self.cloud.call.return_value = {"zones": []}
             with (
                 self.subTest(command=command),
                 patch.object(sys, "argv", ["vp", *words]),

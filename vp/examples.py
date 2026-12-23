@@ -125,6 +125,10 @@ EXAMPLES = {
             "Allow one ten-minute capacity wait",
         ),
     ],
+    "gpus": [
+        ("gpus asia-east1", "List GPU types and zones in Taiwan"),
+        ("gpus us-central1 --json", "Read GPU identifiers and zones as JSON"),
+    ],
     "spot": [
         ("spot gpu", "Compare default GPUs across selected regions"),
         ("spot gpu --machine a3-highgpu-1g", "Check H100 capacity"),

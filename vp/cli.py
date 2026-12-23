@@ -29,6 +29,7 @@ from vp import (
     deploy_keys,
     gcp_setup,
     git_access,
+    gpus,
     iap,
     images,
     latency,
@@ -538,6 +539,9 @@ def _parse_command(argv):
                 type=flex_wait,
                 help="After confirmed stockouts, queue once for up to 90s–2h (default 0s)",
             )
+    p = command("gpus", help="List GPU types and zones in one region")
+    p.add_argument("region", type=region_name, metavar="REGION", help="Google Cloud region")
+    p.add_argument("--json", action="store_true", help="Include provider IDs in a JSON array")
     p = command(
         "spot",
         help="Compare Spot prices and live capacity without allocating",
@@ -726,7 +730,7 @@ def _parse_command(argv):
         p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
         ("Setup", ("init", "account", "project", "tunnel", "doctor")),
-        ("Launch", ("cpu", "gpu", "spot")),
+        ("Launch", ("cpu", "gpu", "gpus", "spot")),
         ("Monitor", ("status", "time", "cost")),
         (
             "Manage",
@@ -1106,6 +1110,8 @@ def _run_configured(cli, args, settings, repo, launching):
         return lifecycle.manage(
             cloud, args.kind, args.target, no_save=getattr(args, "no_save", False)
         )
+    if args.kind == "gpus":
+        return gpus.show(cloud, args.region, as_json=args.json)
     if args.kind == "spot":
         from vp.pricing import compare, table
 
