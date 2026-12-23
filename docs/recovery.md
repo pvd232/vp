@@ -52,6 +52,37 @@ Preserve local stashes and separate worktrees before release. Unmerged branch an
 
 With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore list` before relying on a specific snapshot.
 
+## Planned public-artifact continuation
+
+The proposed Viper Cloud Offload CFO-REQ-13/CFO-REQ-17 amendment integrates
+through the existing `save_project` lifecycle shared by manual `vp save`,
+release, scheduled save and Spot rescue. VP provisions a dedicated disposable
+bucket in the exact worker region. After the final save stability pass, Viper's
+public readiness/admission API must prove the closed graph durable and accept a
+portable canonical continuation before normal release. HF completion may then
+continue asynchronously on reconciled regional CPU compute.
+
+This does not add an artifact queue to VP. VP owns VM lifecycle, regional
+resource provisioning and presentation of Viper status. Viper remains the sole
+owner of inventories, publication journals, GCS/HF providers, byte
+verification, discovery, restoration and cleanup. The controller executes the
+existing `copy_graphs()`/`PublicationJournal`/`HuggingFaceProvider` path.
+
+The verified regional handoff and durable Viper admission permit release;
+they do not claim final HF persistence. `vp save` and status output must keep
+regional-handoff pending, HF pending, complete, failed and cleanup pending
+distinct through additive output; existing `vp save status` notification
+semantics do not change. Failed admission blocks normal release. Failed
+controller launch after admission remains pending for the reconciler. Spot
+rescue before regional verification/admission reports incomplete continuation.
+
+VP recovery archives remain private and must never enter the public dataset
+path. Only Viper artifacts passing the public eligibility closure are eligible.
+The HF token is controller-only from Secret Manager and never reaches VP/GPU
+state. Remote removal requires the proposed extension of Viper's single
+retention authority; the controller cannot delete. Only owned exact staging
+generations are eligible—never shared/recovery buckets, siblings, or a TTL.
+
 ## Access and isolation
 
 Use a private bucket whose writers you trust with your code. The worker needs `storage.buckets.get`, `storage.objects.list`, `storage.objects.create` and `storage.objects.get`. The reader needs bucket metadata, listing and object reads. VP verifies the project, bucket access policy, object generation and SHA-256 digest. A writer can create a new archive, and restoring a project on a worker can run its build scripts. Use separate IAM boundaries when users distrust one another.
