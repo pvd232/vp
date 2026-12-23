@@ -512,6 +512,7 @@ def compare(
 
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
+    refresh = refresh or req.refresh
     if req.zone:
         return plan(cloud, req)
     if regions is None:

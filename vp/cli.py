@@ -492,10 +492,17 @@ def _parse_command(argv):
         p.add_argument(
             "--nat",
             choices=("ephemeral", "existing", "auto"),
-            help="Use ephemeral (default) for automatic cleanup, existing to require a gateway, or auto with --bare to prefer Private Google Access and fall back to ephemeral NAT.",
+            help="Bare SSH workers prefer Private Google Access (auto). Use ephemeral for managed internet access or existing to require a gateway.",
+        )
+        p.add_argument(
+            "--refresh",
+            action="store_true",
+            help="Refresh cached subnet settings and compute prices",
         )
         location = p.add_mutually_exclusive_group()
-        location.add_argument("--zone", type=region_name, metavar="ZONE", help="Exact Google Cloud zone")
+        location.add_argument(
+            "--zone", type=region_name, metavar="ZONE", help="Exact Google Cloud zone"
+        )
         location.add_argument(
             "--region",
             type=region_name,
@@ -888,6 +895,7 @@ def dispatch(cli, args):
             or args.model
             or args.region
             or args.nat
+            or args.refresh
             or getattr(args, "machine", None)
         ):
             cli.error(
@@ -1036,7 +1044,12 @@ def _run_configured(cli, args, settings, repo, launching):
         args.model = args.model or ("SPOT" if options.get("spot", True) else "STANDARD")
         if args.model == "SPOT" and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
-        args.nat = args.nat or settings.nat
+        if args.nat == "auto" and args.tunnel:
+            cli.error("Use --ssh with --nat auto. Tunnels require internet access.")
+        if args.bare and not args.tunnel and settings.nat == "ephemeral":
+            args.nat = args.nat or "auto"
+        else:
+            args.nat = args.nat or settings.nat
         args.image = args.image or settings.image
         args.machine = getattr(args, "machine", None) or options.get("machine")
         if args.kind == "gpu":
@@ -1162,6 +1175,7 @@ def launch(args, cloud, directory):
         zone=getattr(args, "zone", None),
         data_region=upload_source["zone"].rsplit("-", 1)[0] if upload_source else None,
         prefer_ready_network=True,
+        refresh=getattr(args, "refresh", False),
     )
 
     def inputs():

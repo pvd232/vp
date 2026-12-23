@@ -51,6 +51,7 @@ EXAMPLES = {
         ("cpu --scp README.md --ssh --plan", "Preview a minimal CPU upload"),
         ("cpu", "Launch from this checkout or start bare outside Git"),
         ("cpu --bare", "Skip the checkout even inside a repository"),
+        ("cpu --bare --ssh --refresh --plan", "Refresh subnet settings and CPU prices"),
         ("cpu --restore", "Resume the latest compatible save on a new CPU"),
         (
             f"cpu . --restore {nomenclature.SAVE_ID} --plan",
@@ -87,6 +88,7 @@ EXAMPLES = {
     "gpu": [
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
+        ("gpu --bare --ssh --refresh --plan", "Refresh subnet settings and GPU prices"),
         ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),
         ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two attached GPUs on your configured machine"),
         ("gpu --machine a3-highgpu-1g --region us-central1 --plan", "Preview a Google Cloud GPU machine type"),

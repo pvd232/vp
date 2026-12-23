@@ -124,6 +124,7 @@ class Acceptance(unittest.TestCase):
                 "gcp_project",
                 "verbose",
                 "nat",
+                "refresh",
                 "region",
                 "zone",
                 "duration",

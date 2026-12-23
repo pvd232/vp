@@ -2,7 +2,9 @@
 
 import json
 import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from vp import network
@@ -49,6 +51,42 @@ def instances(public=False):
 
 
 class NetworkTests(unittest.TestCase):
+    def setUp(self):
+        """Keep subnet hints local to each simulated project."""
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+
+    def test_preview_cache_expires_and_admission_preserves_denial(self):
+        """Only planning may reuse a hint; an explicit provider denial wins."""
+        private = dict(SUB, privateIpGoogleAccess=True)
+        refusal = ApiError(403, "Region restricted by policy.\nRequest ID: abc.")
+        cloud = client(private, private, refusal)
+        with patch.object(network.time, "time", return_value=100) as clock:
+            network.egress(cloud, REGION, "auto", cached=True)
+            clock.return_value += network.SUBNET_TTL - 1
+            network.egress(cloud, REGION, "auto", cached=True)
+            self.assertEqual(cloud.call.call_count, 1)
+            clock.return_value += 1
+            network.egress(cloud, REGION, "auto", cached=True)
+            self.assertEqual(cloud.call.call_count, 2)
+            with self.assertRaises(ApiError) as caught:
+                network.ensure(cloud, REGION, "auto")
+            self.assertIs(caught.exception, refusal)
+
+    def test_cache_scope_corruption_and_refresh(self):
+        """Separate identities, tolerate a partial file and refresh changed access."""
+        private = dict(SUB, privateIpGoogleAccess=True)
+        cloud = client(private, private, private, private, SUB, {})
+        network.egress(cloud, REGION, "auto", cached=True)
+        next(self.home.rglob("*.json")).write_text("{")
+        network.egress(cloud, REGION, "auto", cached=True)
+        cloud.project = "other-project"
+        network.egress(cloud, REGION, "auto", cached=True)
+        cloud.account = "other@example.org"
+        network.egress(cloud, REGION, "auto", cached=True)
+        self.assertEqual(cloud.call.call_count, 4)
+        self.assertTrue(network.egress(cloud, REGION, "auto", cached=False)["create"])
+
     def test_auto_rechecks_private_access_at_admission(self):
         """A disabled subnet needs the managed gateway even after a private preview."""
         cloud = client(

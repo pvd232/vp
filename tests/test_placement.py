@@ -177,6 +177,23 @@ class PricedPlacement(unittest.TestCase):
         self.assertEqual(set(self.order(req)), {EAST, WEST, MID})
         self.assertEqual(self.order(replace(req, prefer_ready_network=False))[0], WEST)
 
+    def test_private_subnet_precedes_shared_and_new_gateways(self):
+        """Keep fallback zones available when the preferred region sells out."""
+        original = self.plan.side_effect
+
+        def gateways(*args, **kwargs):
+            report = original(*args, **kwargs)
+            for row in report["ranked"]:
+                row["network"] = {
+                    "private_google_access": row["region"] == EAST,
+                    "create": row["region"] == WEST,
+                }
+            return report
+
+        self.plan.side_effect = gateways
+        req = Request("gpu", "SPOT", 3600, nat="auto", prefer_ready_network=True)
+        self.assertEqual(self.order(req), [EAST, MID, WEST])
+
     def test_model_price_first_and_advisor_order_for_ties(self):
         self.assertEqual(self.order(), [WEST, MID, EAST])
         self.assertEqual(

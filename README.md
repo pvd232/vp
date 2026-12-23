@@ -6,7 +6,9 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 ## Quick start
 
-For bare jobs that bring their tools and read inputs from Cloud Storage, preview `vp gpu --bare --ssh --nat auto --plan`. VP ranks default subnets with Private Google Access first and rechecks the setting at launch. On those subnets VP skips gateway provisioning. Elsewhere it uses the managed NAT path. Private Google Access supplies Google APIs; workloads that install packages from the public internet should use the default NAT policy.
+Preview a bare worker with `vp gpu --bare --ssh --plan` or `vp cpu --bare --ssh --plan`. These launches default to `--nat auto` unless the profile requires an existing gateway. VP prefers regions with Private Google Access on the default subnet, then ready managed gateways, then regions requiring a new gateway. It keeps live capacity advice separate from the seven-day subnet cache, which is scoped to the account, project and region. Use `--refresh` to refresh subnet settings and prices. VP checks the selected subnet again before creating a VM.
+
+Use `--region` or `--zone` to restrict placement. Compute Engine decides admission and supplies the error for a denied location. Private Google Access supports Google APIs such as Cloud Storage. For installations from the public internet, pass `--nat ephemeral` or use `--nat existing` to require a gateway. Project and tunnel launches retain their configured NAT policy.
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 

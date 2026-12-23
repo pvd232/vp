@@ -1,11 +1,14 @@
 """Manage outbound access for private workers on the regional default subnet."""
 
+import hashlib
 import json
+import os
 import re
 import subprocess
 import time
 import urllib.parse
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import progress
 from .cloud import ApiError
@@ -15,6 +18,7 @@ SOURCE = Path(__file__).with_name("nat.yaml")
 IAM = "https://iam.googleapis.com/v1"
 EXECUTIONS = "https://workflowexecutions.googleapis.com/v1"
 ADMIN = "Ask a project administrator to run vp init --admin."
+SUBNET_TTL = 7 * 24 * 60 * 60
 
 # Workflows IAM is project-scoped. Workers can start and inspect runs, but
 # cancellation would let a worker strand a temporary gateway.
@@ -259,16 +263,60 @@ def gateway(cloud, region, router, subnet, *, check_owner=True):
     return None
 
 
-def egress(cloud, region, policy="ephemeral"):
+def _subnet(cloud, region, *, cached):
+    """Cache only default-subnet identity and Google API access, never permission or capacity."""
+    resource = f"/regions/{region}/subnetworks/default"
+    if cached is None:
+        return cloud.call(resource)
+    identity = json.dumps([cloud.project, cloud.account, resource]).encode()
+    path = (
+        Path.home()
+        / ".cache/vp/subnets-v1"
+        / (hashlib.sha256(identity).hexdigest() + ".json")
+    )
+    if cached:
+        try:
+            entry = json.loads(path.read_text())
+            if (
+                type(entry["privateIpGoogleAccess"]) is bool
+                and isinstance(entry["selfLink"], str)
+                and entry["selfLink"].endswith(resource)
+                and isinstance(entry["network"], str)
+                and entry["network"].endswith("/global/networks/default")
+                and 0 <= time.time() - entry["time"] < SUBNET_TTL
+            ):
+                return entry
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            pass
+    sub = cloud.call(resource)
+    if not sub["network"].endswith("/global/networks/default"):
+        raise ValueError("Expected the regional default-network subnet")
+    entry = {
+        "time": time.time(),
+        "network": sub["network"],
+        "selfLink": sub["selfLink"],
+        "privateIpGoogleAccess": sub.get("privateIpGoogleAccess") is True,
+    }
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as tmp:
+            json.dump(entry, tmp)
+        os.replace(tmp.name, path)
+    except OSError:
+        pass
+    return entry
+
+
+def egress(cloud, region, policy="ephemeral", *, cached=False):
     """Inspect with policy=None. Enforce the launch policy again at admission."""
     if policy not in (None, "ephemeral", "existing", "auto"):
         raise ValueError("Expected ephemeral, existing or auto NAT")
-    sub = cloud.call(f"/regions/{region}/subnetworks/default")
+    sub = _subnet(cloud, region, cached=cached if policy == "auto" else None)
     if not sub["network"].endswith("/global/networks/default"):
         raise ValueError("Expected the regional default-network subnet")
     result = {"subnet": sub["selfLink"], "create": True}
     if policy == "auto":
-        if sub.get("privateIpGoogleAccess") is True:
+        if sub["privateIpGoogleAccess"]:
             return dict(result, create=False, private_google_access=True)
         policy = "ephemeral"
     path = f"/regions/{region}/routers"
