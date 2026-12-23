@@ -54,35 +54,22 @@ With no cloud destination, VP can release an unchanged checkout. If a save fails
 
 ## Planned public-artifact continuation
 
-The proposed Viper Cloud Offload CFO-REQ-13/CFO-REQ-17 amendment integrates
-through the existing `save_project` lifecycle shared by manual `vp save`,
-release, scheduled save and Spot rescue. VP provisions a dedicated disposable
-bucket in the exact worker region. After the final save stability pass, Viper's
-public atomic seal/admit API must bind the final selected inventory and accept a
-portable canonical continuation before normal release. Emergency saves run a
-bounded final completeness observer and report incomplete on timeout. HF completion may then
-continue asynchronously on reconciled regional CPU compute.
+For release, VP first quiesces workload writers. `vp save` then makes one
+`viper.api.save(handoff=True)` call. Viper closes the artifact-registration
+epoch, verifies its regional GCS copy and records the matching ordinary HF
+publication operation on the persistent disk before returning. Normal release
+may delete the GPU after that operation is durable; it does not wait for HF upload.
 
-This does not add an artifact queue to VP. VP owns VM lifecycle, regional
-resource provisioning and presentation of Viper status. Viper remains the sole
-owner of inventories, publication journals, GCS/HF providers, byte
-verification, discovery, restoration and cleanup. The controller executes the
-existing `copy_graphs()`/`PublicationJournal`/`HuggingFaceProvider` path.
+A regional CPU worker runs Viper's existing publication worker. VP requests it
+after handoff and retries failed startup from the separate auto-delete-disabled
+disk and GCS copy. The disk transfers to exactly one CPU writer. VP
+provisions the bucket, disk and CPU but never publishes or deletes artifact bytes. VP shows
+Viper's publication status and `cleaned` value; existing `vp save status`
+notification behavior remains unchanged.
 
-The verified regional handoff and durable Viper admission permit release;
-they do not claim final HF persistence. `vp save` and status output must keep
-regional-handoff pending, HF pending, complete, failed and cleanup pending
-distinct through additive output; existing `vp save status` notification
-semantics do not change. Failed admission blocks normal release. Failed
-controller launch after admission remains pending for the reconciler. Spot
-rescue before regional verification/admission reports incomplete continuation.
-
-VP recovery archives remain private and must never enter the public dataset
-path. Only Viper artifacts passing the public eligibility closure are eligible.
-The HF token is controller-only from Secret Manager and never reaches VP/GPU
-state. Remote removal requires the proposed extension of Viper's single
-retention authority; the controller cannot delete. Only owned exact staging
-generations are eligible—never shared/recovery buckets, siblings, or a TTL.
+Spot rescue performs one bounded final check. A late pointer or timeout reports
+an incomplete handoff. VP recovery archives, credentials and logs remain
+private and never enter the public dataset.
 
 ## Access and isolation
 
