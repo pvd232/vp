@@ -570,6 +570,10 @@ def placement(cloud, req, *, regions=None, refresh=False):
     # Stable sorting preserves the advisor's order for tied or missing rates.
     rows.sort(
         key=lambda row: (
+            bool(
+                req.prefer_ready_network
+                and not row["network"].get("private_google_access")
+            ),
             bool(req.prefer_ready_network and row["network"]["create"]),
             req.kind == "cpu" and row.get("latency_fallback", False),
             row.get("compute_usd_per_hour", math.inf),

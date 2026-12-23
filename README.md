@@ -6,6 +6,8 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 ## Quick start
 
+For bare jobs that bring their tools and read inputs from Cloud Storage, preview `vp gpu --bare --ssh --nat auto --plan`. VP ranks default subnets with Private Google Access first and rechecks the setting at launch. On those subnets VP skips gateway provisioning. Elsewhere it uses the managed NAT path. Private Google Access supplies Google APIs; workloads that install packages from the public internet should use the default NAT policy.
+
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 
 Run this in a Git checkout. If you already have an active Google CLI account and project, confirm them. Otherwise, name the account, sign in and choose a project with billing enabled. VP prepares worker access and networking. These project changes persist after release.

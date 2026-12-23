@@ -261,12 +261,16 @@ def gateway(cloud, region, router, subnet, *, check_owner=True):
 
 def egress(cloud, region, policy="ephemeral"):
     """Inspect with policy=None. Enforce the launch policy again at admission."""
-    if policy not in (None, "ephemeral", "existing"):
-        raise ValueError("Expected ephemeral or existing NAT")
+    if policy not in (None, "ephemeral", "existing", "auto"):
+        raise ValueError("Expected ephemeral, existing or auto NAT")
     sub = cloud.call(f"/regions/{region}/subnetworks/default")
     if not sub["network"].endswith("/global/networks/default"):
         raise ValueError("Expected the regional default-network subnet")
     result = {"subnet": sub["selfLink"], "create": True}
+    if policy == "auto":
+        if sub.get("privateIpGoogleAccess") is True:
+            return dict(result, create=False, private_google_access=True)
+        policy = "ephemeral"
     path = f"/regions/{region}/routers"
     query = ""
     while True:
@@ -331,6 +335,8 @@ def ensure(cloud, region, policy="ephemeral"):
 
 def summary(net):
     """Describe the gateway decision for the selected region."""
+    if net.get("private_google_access"):
+        return "Private"
     if net["create"]:
         return "New"
     return "Shared" if net.get("managed") else "Existing"

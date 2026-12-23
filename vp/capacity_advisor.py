@@ -343,6 +343,7 @@ def plan(cloud, req, *, regions=None):
                 progress.detail(f"{done}/{len(tasks)} regions checked")
     choices.sort(
         key=lambda x: (
+            not x["network"].get("private_google_access"),
             -(x["obtainability"] or 0),
             -min(req.seconds, x["estimated_spot_seconds"] or 0),
             x["network"]["create"],

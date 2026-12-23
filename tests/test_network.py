@@ -49,6 +49,23 @@ def instances(public=False):
 
 
 class NetworkTests(unittest.TestCase):
+    def test_auto_rechecks_private_access_at_admission(self):
+        """A disabled subnet needs the managed gateway even after a private preview."""
+        cloud = client(
+            dict(SUB, privateIpGoogleAccess=True), SUB, {"items": [ROUTER]}, ACTIVE
+        )
+        self.assertEqual(
+            network.summary(network.ensure(cloud, REGION, "auto")), "Private"
+        )
+        self.assertEqual(cloud.call.call_count, 1)
+        self.assertEqual(network.ensure(cloud, REGION, "auto")["nat"], NAME)
+
+    def test_private_access_does_not_replace_existing_policy(self):
+        """A job requiring general internet access still needs the requested gateway."""
+        cloud = client(dict(SUB, privateIpGoogleAccess=True), {})
+        with self.assertRaisesRegex(ValueError, "No existing"):
+            network.ensure(cloud, REGION, "existing")
+
     def test_only_live_owner_and_unchanged_router_qualify(self):
         for router, execution in (
             (ROUTER, None),

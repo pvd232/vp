@@ -191,7 +191,11 @@ def show_plan(report, *, github=None):
         print(diagnostic)
     if gateways:
         print()
-        if gateways == {"New"}:
+        if gateways == {"Private"}:
+            print(
+                "Private Google Access supplies Google APIs without requiring Cloud NAT."
+            )
+        elif gateways == {"New"}:
             print(
                 "At launch, VP creates temporary Cloud NAT for outbound internet access."
             )
@@ -205,7 +209,10 @@ def show_plan(report, *, github=None):
                 "The VM uses an existing Cloud NAT gateway for outbound internet access."
             )
         else:
-            print("Cloud NAT provides outbound internet access for the private VM.")
+            if "Private" in gateways:
+                print("Private uses Google APIs directly. Other zones use Cloud NAT.")
+            else:
+                print("Cloud NAT provides outbound internet access for the private VM.")
             if "New" in gateways:
                 print(
                     "New means VP creates a temporary gateway in the selected region."
@@ -484,8 +491,8 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--nat",
-            choices=("ephemeral", "existing"),
-            help="Use ephemeral (default) for automatic cleanup or existing to require a gateway already in place.",
+            choices=("ephemeral", "existing", "auto"),
+            help="Use ephemeral (default) for automatic cleanup, existing to require a gateway, or auto with --bare to prefer Private Google Access and fall back to ephemeral NAT.",
         )
         location = p.add_mutually_exclusive_group()
         location.add_argument("--zone", type=region_name, metavar="ZONE", help="Exact Google Cloud zone")
@@ -838,6 +845,8 @@ def dispatch(cli, args):
         args.image = args.image or args.image_arg
         if args.bare and (args.project or args.branch):
             cli.error("--bare excludes a project and branch")
+        if args.nat == "auto" and not args.bare:
+            cli.error("--nat auto requires --bare and a Google API-only workload")
         if args.kind == "cpu" and args.model == "FLEX_START":
             cli.error("Use --standard or --spot for a CPU.")
         if getattr(args, "flex_wait", None) is not None and args.model != "FLEX_START":
