@@ -52,6 +52,25 @@ Preserve local stashes and separate worktrees before release. Unmerged branch an
 
 With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore list` before relying on a specific snapshot.
 
+## Planned public-artifact continuation
+
+For release, VP first quiesces workload writers. `vp save` then makes one
+`viper.api.save(handoff=True)` call. Viper closes the artifact-registration
+epoch, verifies its regional GCS copy and records the matching ordinary HF
+publication operation on the persistent disk before returning. Normal release
+may delete the GPU after that operation is durable; it does not wait for HF upload.
+
+A regional CPU worker runs Viper's existing publication worker. VP requests it
+after handoff and retries failed startup from the separate auto-delete-disabled
+disk and GCS copy. The disk transfers to exactly one CPU writer. VP
+provisions the bucket, disk and CPU but never publishes or deletes artifact bytes. VP shows
+Viper's publication status and `cleaned` value; existing `vp save status`
+notification behavior remains unchanged.
+
+Spot rescue performs one bounded final check. A late pointer or timeout reports
+an incomplete handoff. VP recovery archives, credentials and logs remain
+private and never enter the public dataset.
+
 ## Access and isolation
 
 Use a private bucket whose writers you trust with your code. The worker needs `storage.buckets.get`, `storage.objects.list`, `storage.objects.create` and `storage.objects.get`. The reader needs bucket metadata, listing and object reads. VP verifies the project, bucket access policy, object generation and SHA-256 digest. A writer can create a new archive, and restoring a project on a worker can run its build scripts. Use separate IAM boundaries when users distrust one another.
