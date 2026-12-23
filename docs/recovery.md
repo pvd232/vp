@@ -58,8 +58,9 @@ The proposed Viper Cloud Offload CFO-REQ-13/CFO-REQ-17 amendment integrates
 through the existing `save_project` lifecycle shared by manual `vp save`,
 release, scheduled save and Spot rescue. VP provisions a dedicated disposable
 bucket in the exact worker region. After the final save stability pass, Viper's
-public readiness/admission API must prove the closed graph durable and accept a
-portable canonical continuation before normal release. HF completion may then
+public atomic seal/admit API must bind the final selected inventory and accept a
+portable canonical continuation before normal release. Emergency saves run a
+bounded final completeness observer and report incomplete on timeout. HF completion may then
 continue asynchronously on reconciled regional CPU compute.
 
 This does not add an artifact queue to VP. VP owns VM lifecycle, regional
