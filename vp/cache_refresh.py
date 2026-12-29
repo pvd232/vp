@@ -19,7 +19,7 @@ STATE = Path.home() / ".local/state/vp/cache-refresh"
 
 
 def schedule(cloud, source, selection, region, *, with_tunnel, nat):
-    """Hand the frozen launch bundle to one background builder per cache identity."""
+    """Hand frozen inputs to one background builder per cache identity."""
     expected = selection["expected"]
     key = hashlib.sha256(
         json.dumps([cloud.project, cloud.account, expected]).encode()
@@ -41,8 +41,12 @@ def schedule(cloud, source, selection, region, *, with_tunnel, nat):
                 )
                 return
             job = Path(tempfile.mkdtemp(prefix="vp-refresh-"))
-            bundle = job / "source.bundle"
-            os.link(source.bundle, bundle)
+            if source.bundle.is_file():
+                os.link(source.bundle, job / "source.bundle")
+            else:
+                # The worker fetched directly. Hand off the detached bare clone
+                # so only the image job materializes its own offline inputs.
+                (source.bundle.parent / "source").rename(job / "source")
             settings = asdict(cloud.settings)
             settings["profile"] = (
                 str(settings["profile"]) if settings["profile"] else None

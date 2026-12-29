@@ -43,6 +43,30 @@ class MultiplexTests(unittest.TestCase):
 
 
 class RefreshTests(unittest.TestCase):
+    def test_direct_launch_hands_off_bare_clone_without_bundling(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "source").mkdir()
+            (root / "source/HEAD").write_text("ref: refs/heads/main")
+            settings = config.Settings(project="example-project", account="alice@example.com")
+            source = worker.Source(
+                "demo", "main", "a" * 40, "git@github.com:example/demo.git",
+                root / "source.bundle", {}, fetch_url="https://github.com/example/demo.git",
+            )
+            with (
+                patch.object(cache_refresh, "STATE", root / "state"),
+                patch.object(cache_refresh.subprocess, "Popen") as start,
+            ):
+                cache_refresh.schedule(
+                    Mock(project=settings.project, account=settings.account, settings=settings),
+                    source, {"expected": "vp-example"}, "us-west4",
+                    with_tunnel=True, nat="ephemeral",
+                )
+            job = Path(start.call_args.args[0][-1])
+            self.addCleanup(shutil.rmtree, job, True)
+            self.assertEqual((job / "source/HEAD").read_text(), "ref: refs/heads/main")
+            self.assertFalse((job / "source.bundle").exists())
+
     def test_detached_refresh_preserves_frozen_source_and_identity(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

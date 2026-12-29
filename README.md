@@ -1,6 +1,6 @@
 # VP
 
-Start a private CPU or GPU worker on Google Cloud from a Git checkout. VP sends the selected commit over SSH, sets up the Python environment and prints a connection command. A time limit bounds each lease.
+Start a private CPU or GPU worker on Google Cloud from a Git checkout. VP pins the selected commit, sets up the Python environment and prints a connection command. A time limit bounds each lease.
 
 This is an alpha preview for macOS and Linux. Start with a private development project and a trusted checkout. The [release contract](docs/contract.md) describes the remaining acceptance tests.
 
@@ -19,7 +19,7 @@ vp init
 vp cpu --standard --duration 30m --plan
 ```
 
-Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
+Check the project, branch and commit. The preview reads the selected revision and skips packaging. When you see **Ranked zones**, remove `--plan` to start billable compute.
 
 CPU and GPU previews and `vp spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
 
@@ -150,10 +150,11 @@ For a GitHub project, VP checks these locations for a full checkout with the sam
 
 ## What gets copied
 
-- VP bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
-- On a tunnel launch from GitHub, VP checks whether GitHub serves the pinned commit anonymously for bundles of 8 MiB or larger. If so, the worker fetches that exact commit directly over HTTPS, checks Git objects and verifies the checkout. Private repositories, local paths and failed visibility checks use the bundled transfer.
-- When `zstd` is available on the launch host, VP tries lossless compression for bundles of 8 MiB or larger and sends the smaller version. The worker unpacks the complete Git bundle before checkout.
-- A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Your personal GitHub login stays on the launch computer. The worker gets its own repository deploy key for GitHub saves.
+- VP selects one committed branch and preserves its history. Use `--branch BRANCH` to choose a different branch. Local edits and untracked files stay on the launching machine. A shallow checkout needs `git fetch --unshallow`.
+- When the selected commit matches the GitHub branch tip and the worker has internet access, the worker fetches the exact commit directly. VP skips creating and uploading the project bundle, including for small repositories and matching local checkouts. Public fetches use anonymous HTTPS. Private fetches wait for GitHub to confirm the worker’s repository deploy key and use SSH. Your personal login stays on the launch computer.
+- VP verifies the fetched Git objects and the checked-out commit. If the branch advances after selection, VP still requests the original commit. A failed fetch or a wrong revision stops setup and triggers lease cleanup.
+- An unpublished commit, a missing or non-GitHub origin, an unconfirmed remote tip or an offline transfer uses a bundle from the frozen checkout. When `zstd` is available, VP tries lossless compression for bundles of 8 MiB or larger and sends the smaller version.
+- Separate offline image builders can still require a bundle. A pinned editable `../viper` dependency is a separate repository, so the project deploy key never grants access to it.
 - `vp doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. Exact and compatible CPU cache matches try offline installation first. If the cache cannot satisfy the locked environment, the worker synchronizes the missing dependencies online.
 - With a supported project name and a committed `.python-version` alongside those files, `vp cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `vp cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.

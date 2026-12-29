@@ -148,11 +148,11 @@ def _stop_setup(process, isolated):
     process.wait()
 
 
-def run_git(argv, repo, *, idle=180):
+def run_git(argv, repo, *, idle=180, env=None):
     """Let clone/fetch run while Git reports progress or the incoming pack grows."""
     with (
         tempfile.TemporaryFile() as log,
-        subprocess.Popen(argv, stderr=log, start_new_session=True) as process,
+        subprocess.Popen(argv, stderr=log, start_new_session=True, env=env) as process,
     ):
         last = time.monotonic()
         activity = (0, 0)

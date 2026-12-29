@@ -184,6 +184,7 @@ class ExampleInvocations(unittest.TestCase):
         stub("restore.prepare", (self.restored, self.saved))
         stub("buckets.ensure")
         stub("buckets.run").side_effect = lambda cloud, args: print("{}")
+        stub("worker.fetch_url")
         stub("worker.package")
         stub("worker.install", [])
         net = {"create": False, "subnet": "default", "nat": "shared"}
@@ -374,9 +375,8 @@ class ExampleInvocations(unittest.TestCase):
                 self.effects["onboarding.repository"].assert_not_called()
             else:
                 prepare.assert_called_once()
-                self.assertEqual(
-                    prepare.call_args.kwargs["bundle"], "--plan" not in words
-                )
+                if "--plan" in words:
+                    self.effects["worker.fetch_url"].assert_not_called()
                 self.assertEqual(
                     prepare.call_args.args[:2],
                     (
@@ -464,7 +464,7 @@ class ExampleInvocations(unittest.TestCase):
             if "." in words:
                 prepare = self.effects["worker.prepare"]
                 prepare.assert_called_once()
-                self.assertFalse(prepare.call_args.kwargs["bundle"])
+                self.effects["worker.package"].assert_not_called()
         elif command == "nat":
             if words[1:2] == ["setup"]:
                 if "--plan" in words:
@@ -650,6 +650,27 @@ class ExampleInvocations(unittest.TestCase):
         )
         self.effects["lifecycle.connect"].assert_not_called()
 
+    def test_private_fetch_waits_for_grant_and_rolls_back_on_denial(self):
+        url = "git@github.com:example/demo.git"
+        self.effects["worker.prepare"].return_value = replace(self.source, origin=url)
+        self.effects["worker.fetch_url"].return_value = url
+        self.effects["leases.release"].side_effect = None
+        with (
+            patch("vp.deploy_keys.reap"),
+            patch("vp.deploy_keys.provision", side_effect=RuntimeError("denied")),
+            self.assertRaises(SystemExit),
+        ):
+            self.launch_json("cpu", ".", "--ssh")
+        self.effects["worker.install"].assert_not_called()
+        self.effects["leases.release"].assert_called_once_with(
+            self.cloud, VALUES["VM_NAME"]
+        )
+
+    def test_private_google_access_does_not_require_github_connectivity(self):
+        self.launch_json("cpu", "--bare", "--ssh", "--nat", "auto")
+        self.effects["worker.fetch_url"].assert_not_called()
+        self.assertIsNone(self.effects["worker.install"].call_args.args[2])
+
     def test_packaging_runs_during_placement_but_finishes_before_admission(self):
         from threading import Event
 
@@ -698,7 +719,7 @@ class ExampleInvocations(unittest.TestCase):
                     self.effects["onboarding.repository"].assert_called_with(url)
                     call = self.effects["worker.prepare"].call_args
                     self.assertEqual(call.args[:2], (url, "topic"))
-                    self.assertIs(call.kwargs["bundle"], not preview)
+                    self.assertNotIn("bundle", call.kwargs)
                     self.assertEqual(admit.call_count, int(not preview))
 
     def test_direct_worker_access_skips_setup(self):

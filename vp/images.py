@@ -101,12 +101,7 @@ def removals(images, name=None):
 
 def _from_checkout(cloud, args):
     with tempfile.TemporaryDirectory() as directory:
-        source = worker.prepare(
-            args.project,
-            args.branch,
-            Path(directory),
-            bundle=False,
-        )
+        source = worker.prepare(args.project, args.branch, Path(directory))
         if args.action == "verify":
             return project.verify_gpu_cache(
                 cloud,

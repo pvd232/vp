@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install a new worker from the bundle streamed over IAP.
+# Install a pinned checkout and the worker tools streamed over IAP.
 set -euo pipefail
 umask 077
 infra=$PWD
@@ -116,13 +116,10 @@ for bundle in source.bundle.zst viper.bundle.zst; do
     if [[ -f $bundle ]]; then zstd -dq --long=28 --rm "$bundle"; fi
 done
 if [[ -f source.url ]]; then
-    url=$(<source.url)
-    [[ $url =~ ^https://github\.com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+\.git$ ]]
-    echo "VP_STAGE Fetching pinned public commit"
+    echo "VP_STAGE Fetching pinned GitHub commit"
     git init -q --initial-branch="$branch" "$workspace"
-    git -C "$workspace" remote add -t "$branch" origin "$url"
-    GIT_TERMINAL_PROMPT=0 git -C "$workspace" -c credential.helper= -c fetch.fsckObjects=true \
-        fetch -q --no-tags origin "$revision:refs/remotes/origin/$branch"
+    git -C "$workspace" remote add -t "$branch" origin "$origin"
+    python3 -IB "$infra/vp/git_sync.py" "$workspace" "$origin" "$revision" "$branch"
     git -C "$workspace" checkout -q -B "$branch" --track "origin/$branch"
 else
     git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"

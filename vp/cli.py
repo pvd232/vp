@@ -1180,7 +1180,7 @@ def launch(args, cloud, directory):
 
     def inputs():
         source = (
-            worker.prepare(args.project, args.branch, directory, bundle=not args.plan)
+            worker.prepare(args.project, args.branch, directory)
             if args.project
             else None
         )
@@ -1204,17 +1204,17 @@ def launch(args, cloud, directory):
             else buckets.select(cloud, source.bucket)
         )
         source = replace(source, bucket=name)
-    # Package the frozen checkout while provider placement is evaluated. The
-    # transfer is still fully prepared before admission; a failed package cannot
-    # strand a VM or be confused with a concurrently changed working tree.
+
+    def package(selected):
+        # Auto NAT can select a subnet with Google access only.
+        if selected and args.nat in ("existing", "ephemeral"):
+            selected = replace(selected, fetch_url=worker.fetch_url(selected))
+        return selected, worker.package(directory, selected)
+
+    # Overlap ref verification and any fallback packaging with placement.
+    # Both must succeed before we admit a billable worker.
     with ThreadPoolExecutor(max_workers=1) as packaging:
-        packaged = None
-        if not args.plan:
-            # A tunnel requires internet access. Explicit local paths stay offline.
-            direct = args.tunnel and git_access._github_slug(args.project or "")
-            packaged = packaging.submit(
-                worker.package, directory, source, **({"direct": True} if direct else {})
-            )
+        packaged = None if args.plan else packaging.submit(package, source)
         req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
         req = environment_cache_request(req, selection)
         report = placement(cloud, req)
@@ -1239,6 +1239,9 @@ def launch(args, cloud, directory):
             and not args.plan
         ):
             region = report["ranked"][0]["region"]
+            if seed.MARKER in source.manifests:
+                # A separate offline builder may need the same frozen bundle.
+                packaged.result()
             with redirect_stdout(sys.stderr):
                 print(selection["reason"], flush=True)
                 project.build(
@@ -1354,7 +1357,7 @@ def launch(args, cloud, directory):
             report["tunnel_label"] = label
         if inherited:
             report["save_key"] = inherited.fingerprint
-        archive = packaged.result()
+        source, archive = packaged.result()
     match = selection["match"]
     if match not in ("exact", "compatible"):
         match = "fallback"
@@ -1384,15 +1387,17 @@ def launch(args, cloud, directory):
             deploy_keys.reap(cloud, lease)
             deploy_keys.provision(host, lease, source.origin)
 
-        # GitHub grants affect saves, not the streamed source checkout or locked
-        # environment. Run independent setup concurrently but join both before
-        # publishing the launch receipt. The lease rollback owns both failures.
+        # Only a private fetch depends on the grant. Public and bundled
+        # installs still overlap authorization, with the same lease rollback.
         with ThreadPoolExecutor(max_workers=1) as access:
             grant = (
                 access.submit(authorize_checkout)
                 if not inherited and source and git_access._github_slug(source.origin)
                 else None
             )
+            if grant and source.fetch_url and source.fetch_url.startswith("git@"):
+                grant.result()
+                grant = None
             messages = worker.install(
                 host,
                 archive,

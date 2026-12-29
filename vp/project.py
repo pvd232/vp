@@ -212,7 +212,6 @@ def verify_gpu_cache(cloud, source, region, directory, *, verbose=False, kind="g
     _, _, choice = worker.select_image(cloud, "gpu", "auto", source, with_tunnel=True)
     if not choice or not choice.get("cache_image"):
         raise ValueError("Build a verified project environment image first")
-    worker.ensure_source_bundle(source)
     source = replace(source, bucket=None)
     archive = worker.package(directory, source)
     req = Request(

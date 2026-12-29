@@ -46,6 +46,7 @@ class Source:
     user_email: str = ""
     recovery: Path | None = None
     viper_manifest: bytes | None = None
+    fetch_url: str | None = None
 
 
 def credential_free_remote(value):
@@ -141,7 +142,7 @@ def _reference(name, remote):
     return path if partial.returncode == 1 else None
 
 
-def prepare(value, branch, directory, *, bundle=True):
+def prepare(value, branch, directory):
     """Freeze one branch without copying local edits, credentials or Git config.
 
     Previews and image inspection read pinned manifests without a transfer bundle.
@@ -195,7 +196,7 @@ def prepare(value, branch, directory, *, bundle=True):
     branch = ref.removeprefix("refs/heads/")
     revision = git("rev-parse", ref, text=True).strip()
     if git("rev-parse", "--is-shallow-repository").strip() != b"false":
-        raise ValueError("Use a full checkout to create a self-contained Git bundle")
+        raise ValueError("Use a full checkout to preserve project history")
     origin = (
         credential_free_remote(_config(path, "remote.origin.url")) if local else path
     )
@@ -219,10 +220,6 @@ def prepare(value, branch, directory, *, bundle=True):
     }
     if build_identity := seed.identity(repo, revision, name, manifests):
         manifests[seed.MARKER] = json.dumps(build_identity, sort_keys=True).encode()
-    if bundle:
-        progress.stage("Bundling project", name)
-        git("bundle", "create", "--quiet", str(archive.resolve()), ref)
-        progress.stage("Checking project and image")
     identity = path if local else repo
     return Source(
         name,
@@ -242,7 +239,7 @@ def prepare(value, branch, directory, *, bundle=True):
 
 
 def ensure_source_bundle(source):
-    """Create a private bundle from the already frozen bare checkout for image builds."""
+    """Materialize a bundle only for an offline transfer or a separate image builder."""
     if not source.bundle.is_file():
         repo = source.bundle.parent / "source"
         ref = "refs/heads/" + source.branch
@@ -252,7 +249,8 @@ def ensure_source_bundle(source):
             ).strip()
             != source.revision
         ):
-            raise ValueError("Image build source revision changed")
+            raise ValueError("Frozen source revision changed")
+        progress.stage("Bundling project", source.name)
         subprocess.run(
             [
                 "git",
@@ -646,12 +644,14 @@ def _add_bundle(archive, bundle):
     archive.add(bundle, arcname=bundle.name, recursive=False)
 
 
-def _public_url(source):
-    """Only offload a commit GitHub serves without any launch-host credentials."""
-    from .git_access import _github_slug
+def fetch_url(source):
+    """Use only the exact published branch tip, including for a local checkout."""
+    from urllib.parse import quote
+
+    from .git_access import _github_slug, _probe
 
     slug = _github_slug(source.origin)
-    if not slug or source.bundle.stat().st_size < 8 * 1024**2:
+    if not slug:
         return None
     url = f"https://github.com/{slug}.git"
     ref = "refs/heads/" + source.branch
@@ -671,17 +671,28 @@ def _public_url(source):
             check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
-        return None
-    if (
-        tip.returncode == 0
-        and tip.stdout.strip() == f"{source.revision}\t{ref}".encode()
-    ):
-        return url
-    return None
+        tip = None
+    if tip is not None and tip.returncode == 0:
+        return (
+            url if tip.stdout.strip() == f"{source.revision}\t{ref}".encode() else None
+        )
+    # Private refs are invisible to anonymous HTTPS. Verify them with the
+    # launcher's GitHub login, but let the worker use only its own deploy key.
+    revision, _ = _probe(
+        None,
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        f"repos/{slug}/git/ref/heads/{quote(source.branch, safe='/')}",
+        "--jq",
+        ".object.sha",
+    )
+    return f"git@github.com:{slug}.git" if revision == source.revision else None
 
 
-def package(directory, source=None, *, direct=False):
-    """Ship only the pinned bundle and recovery selected for this launch."""
+def package(directory, source=None):
+    """Ship the selected transport and any recovery inputs for this launch."""
     output = directory / "worker.tar"
     with tarfile.open(output, "w") as archive:
         for name in tools():
@@ -690,12 +701,12 @@ def package(directory, source=None, *, direct=False):
                 raise ValueError(f"Missing or unsafe worker resource: {name}")
             archive.add(path, arcname=name, recursive=False)
         if source:
-            if direct and (url := _public_url(source)):
+            if source.fetch_url:
                 marker = directory / "source.url"
-                marker.write_text(url)
+                marker.write_text(source.fetch_url)
                 archive.add(marker, arcname=marker.name, recursive=False)
             else:
-                _add_bundle(archive, source.bundle)
+                _add_bundle(archive, ensure_source_bundle(source))
             sibling = adjacent_viper(source)
             if sibling:
                 _add_bundle(archive, bundle_viper(directory, *sibling))
