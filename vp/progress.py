@@ -148,6 +148,42 @@ def _stop_setup(process, isolated):
     process.wait()
 
 
+def run_git(argv, repo, *, idle=180):
+    """Let clone/fetch run while Git reports progress or the incoming pack grows."""
+    with (
+        tempfile.TemporaryFile() as log,
+        subprocess.Popen(argv, stderr=log, start_new_session=True) as process,
+    ):
+        last = time.monotonic()
+        activity = (0, 0)
+        try:
+            while process.poll() is None:
+                try:
+                    process.wait(timeout=min(1, idle / 4))
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                # Git can be quiet while writing a single large object.
+                size = 0
+                for path in (repo / "objects/pack").glob("tmp_*"):
+                    with suppress(FileNotFoundError):
+                        size += path.stat().st_size
+                current = os.fstat(log.fileno()).st_size, size
+                if current != activity:
+                    activity = current
+                    last = time.monotonic()
+                elif time.monotonic() - last >= idle:
+                    raise RuntimeError(f"Git transfer stalled for {idle} seconds")
+            if process.returncode:
+                log.seek(0)
+                for line in log:
+                    sys.stderr.write(line.split(b"\r")[-1].decode(errors="replace"))
+                raise subprocess.CalledProcessError(process.returncode, "Git transfer")
+        except BaseException:
+            _stop_setup(process, True)
+            raise
+
+
 def run_setup(
     argv, *, verbose=False, stages=None, timeout=1200, start_new_session=True, **kwargs
 ):

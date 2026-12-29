@@ -146,9 +146,12 @@ From any directory, use a short name such as `vp cpu model --plan` or `vp gpu mo
 
 With no GitHub match or no signed-in GitHub CLI, VP looks for a local checkout in the current directory, `~/projects` and `~/Developer`, including one level of project folders. Use `.`, `./model`, an absolute path or a full URL to select the source directly. Omitting the project uses the current checkout.
 
+For a GitHub project, VP checks these locations for a full checkout with the same owner and repository. Git selects the live remote branch and reuses local objects by ID. A matching checkout needs no pack download. A checkout behind GitHub only needs the missing objects. Local edits and unpushed commits stay local. Clones and pinned VIPER fetches time out after 180 seconds without Git output or pack activity.
+
 ## What gets copied
 
 - VP bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
+- When `zstd` is available on the launch host, VP tries lossless compression for bundles of 8 MiB or larger and sends the smaller version. The worker unpacks the complete Git bundle before checkout.
 - A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Your personal GitHub login stays on the launch computer. The worker gets its own repository deploy key for GitHub saves.
 - `vp doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. Exact and compatible CPU cache matches try offline installation first. If the cache cannot satisfy the locked environment, the worker synchronizes the missing dependencies online.

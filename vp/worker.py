@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -108,6 +109,37 @@ def _config(repo, key):
     return value if not result.returncode and value.isprintable() else ""
 
 
+def _reference(name, remote):
+    """Borrow objects only from an unambiguous checkout of the same GitHub repo."""
+    from .git_access import _github_slug
+
+    slug = _github_slug(remote)
+    if not slug:
+        return None
+    try:
+        path = checkout(name)
+    except (ValueError, OSError):
+        return None
+    origin = _github_slug(_config(path, "remote.origin.url"))
+    if not origin or origin.casefold() != slug.casefold():
+        return None
+    # Git skips shallow references itself. A partial clone may lack older blobs.
+    partial = subprocess.run(
+        [
+            "git",
+            "-C",
+            path,
+            "config",
+            "--local",
+            "--get-regexp",
+            r"^remote\..*\.promisor$",
+        ],
+        check=False,
+        capture_output=True,
+    )
+    return path if partial.returncode == 1 else None
+
+
 def prepare(value, branch, directory, *, bundle=True):
     """Freeze one branch without copying local edits, credentials or Git config.
 
@@ -137,10 +169,16 @@ def prepare(value, branch, directory, *, bundle=True):
         clone.extend(
             ["-c", "credential.https://github.com.helper=!gh auth git-credential"]
         )
-    clone.extend(["clone", "--quiet", "--bare", "--single-branch", "--no-tags"])
+    clone.extend(["clone", "--progress", "--bare", "--single-branch", "--no-tags"])
+    if not local and (reference := _reference(name, path)):
+        # Git selects the live remote ref, downloads only missing objects and
+        # detaches the frozen checkout from the local object store.
+        clone += ["--reference-if-able", reference, "--dissociate"]
     if branch:
         clone += ["--branch", branch]
-    subprocess.run([*clone, "--", path, repo], check=True, timeout=180)
+    progress.stage("Cloning project", name)
+    progress.run_git([*clone, "--", path, repo], repo)
+    progress.stage("Checking project and image")
 
     def git(*args, **kwargs):
         return subprocess.check_output(["git", "-C", repo, *args], **kwargs)
@@ -181,7 +219,9 @@ def prepare(value, branch, directory, *, bundle=True):
     if build_identity := seed.identity(repo, revision, name, manifests):
         manifests[seed.MARKER] = json.dumps(build_identity, sort_keys=True).encode()
     if bundle:
+        progress.stage("Bundling project", name)
         git("bundle", "create", "--quiet", str(archive.resolve()), ref)
+        progress.stage("Checking project and image")
     identity = path if local else repo
     return Source(
         name,
@@ -582,13 +622,27 @@ def bundle_viper(directory, origin, pin):
     git = ["git", "-C", repo]
     if origin.startswith("https://") and shutil.which("gh"):
         git += ["-c", "credential.https://github.com.helper=!gh auth git-credential"]
-    subprocess.run(
-        [*git, "fetch", "-q", "--no-tags", origin, pin], check=True, timeout=180
-    )
+    progress.run_git([*git, "fetch", "--progress", "--no-tags", origin, pin], repo)
     ref = "refs/heads/vp-viper"
     subprocess.run([*git, "update-ref", ref, pin], check=True)
     subprocess.run([*git, "bundle", "create", bundle.resolve(), ref], check=True)
     return bundle
+
+
+def _add_bundle(archive, bundle):
+    """Compress repeats across Git objects while keeping the original for builds."""
+    size = bundle.stat().st_size
+    if size >= 8 * 1024**2 and shutil.which("zstd"):
+        with tempfile.TemporaryDirectory(dir=bundle.parent) as tmp:
+            packed = Path(tmp) / (bundle.name + ".zst")
+            result = subprocess.run(
+                ["zstd", "-q", "-T2", "--long=28", "-o", packed, "--", bundle],
+                check=False,
+            )
+            if result.returncode == 0 and packed.stat().st_size < size:
+                archive.add(packed, arcname=packed.name, recursive=False)
+                return
+    archive.add(bundle, arcname=bundle.name, recursive=False)
 
 
 def package(directory, source=None):
@@ -601,14 +655,10 @@ def package(directory, source=None):
                 raise ValueError(f"Missing or unsafe worker resource: {name}")
             archive.add(path, arcname=name, recursive=False)
         if source:
-            archive.add(source.bundle, arcname="source.bundle", recursive=False)
+            _add_bundle(archive, source.bundle)
             sibling = adjacent_viper(source)
             if sibling:
-                archive.add(
-                    bundle_viper(directory, *sibling),
-                    arcname="viper.bundle",
-                    recursive=False,
-                )
+                _add_bundle(archive, bundle_viper(directory, *sibling))
             if source.recovery is not None:
                 if source.recovery.is_symlink() or not source.recovery.is_file():
                     raise ValueError("Expected a regular recovery archive")

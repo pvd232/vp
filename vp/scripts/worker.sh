@@ -11,6 +11,7 @@ cleanup() {
         wait "$tunnel_pid" 2>/dev/null || true
     fi
     rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"
+    rm -f -- "$infra/source.bundle.zst" "$infra/viper.bundle.zst"
 }
 trap cleanup EXIT
 settings=$1 model=$2 seed=$3
@@ -99,6 +100,9 @@ packages=()
 for command in git curl rsync; do
     command -v "$command" >/dev/null || packages+=("$command")
 done
+if [[ -f source.bundle.zst || -f viper.bundle.zst ]]; then
+    command -v zstd >/dev/null || packages+=(zstd)
+fi
 if (( ${#packages[@]} )); then
     sudo -n apt-get -o DPkg::Lock::Timeout=120 update -qq
     sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "${packages[@]}"
@@ -108,6 +112,9 @@ workspace="$HOME/projects/$project"
 mkdir -p "$HOME/projects"
 [[ ! -e $workspace && ! -L $workspace ]]
 echo "VP_STAGE Checking out project"
+for bundle in source.bundle.zst viper.bundle.zst; do
+    if [[ -f $bundle ]]; then zstd -dq --long=28 --rm "$bundle"; fi
+done
 git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
 cd "$workspace"
 if [[ $(git rev-parse HEAD) != "$revision" ]]; then
