@@ -1208,7 +1208,13 @@ def launch(args, cloud, directory):
     # transfer is still fully prepared before admission; a failed package cannot
     # strand a VM or be confused with a concurrently changed working tree.
     with ThreadPoolExecutor(max_workers=1) as packaging:
-        packaged = None if args.plan else packaging.submit(worker.package, directory, source)
+        packaged = None
+        if not args.plan:
+            # A tunnel requires internet access. Explicit local paths stay offline.
+            direct = args.tunnel and git_access._github_slug(args.project or "")
+            packaged = packaging.submit(
+                worker.package, directory, source, **({"direct": True} if direct else {})
+            )
         req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
         req = environment_cache_request(req, selection)
         report = placement(cloud, req)

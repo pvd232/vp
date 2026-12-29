@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shlex
 import shutil
@@ -645,7 +646,41 @@ def _add_bundle(archive, bundle):
     archive.add(bundle, arcname=bundle.name, recursive=False)
 
 
-def package(directory, source=None):
+def _public_url(source):
+    """Only offload a commit GitHub serves without any launch-host credentials."""
+    from .git_access import _github_slug
+
+    slug = _github_slug(source.origin)
+    if not slug or source.bundle.stat().st_size < 8 * 1024**2:
+        return None
+    url = f"https://github.com/{slug}.git"
+    ref = "refs/heads/" + source.branch
+    try:
+        tip = subprocess.run(
+            ["git", "ls-remote", "--refs", "--", url, ref],
+            env={
+                "PATH": os.environ["PATH"],
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_TERMINAL_PROMPT": "0",
+            },
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if (
+        tip.returncode == 0
+        and tip.stdout.strip() == f"{source.revision}\t{ref}".encode()
+    ):
+        return url
+    return None
+
+
+def package(directory, source=None, *, direct=False):
     """Ship only the pinned bundle and recovery selected for this launch."""
     output = directory / "worker.tar"
     with tarfile.open(output, "w") as archive:
@@ -655,7 +690,12 @@ def package(directory, source=None):
                 raise ValueError(f"Missing or unsafe worker resource: {name}")
             archive.add(path, arcname=name, recursive=False)
         if source:
-            _add_bundle(archive, source.bundle)
+            if direct and (url := _public_url(source)):
+                marker = directory / "source.url"
+                marker.write_text(url)
+                archive.add(marker, arcname=marker.name, recursive=False)
+            else:
+                _add_bundle(archive, source.bundle)
             sibling = adjacent_viper(source)
             if sibling:
                 _add_bundle(archive, bundle_viper(directory, *sibling))

@@ -11,7 +11,7 @@ cleanup() {
         wait "$tunnel_pid" 2>/dev/null || true
     fi
     rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"
-    rm -f -- "$infra/source.bundle.zst" "$infra/viper.bundle.zst"
+    rm -f -- "$infra/source.bundle.zst" "$infra/viper.bundle.zst" "$infra/source.url"
 }
 trap cleanup EXIT
 settings=$1 model=$2 seed=$3
@@ -115,7 +115,18 @@ echo "VP_STAGE Checking out project"
 for bundle in source.bundle.zst viper.bundle.zst; do
     if [[ -f $bundle ]]; then zstd -dq --long=28 --rm "$bundle"; fi
 done
-git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
+if [[ -f source.url ]]; then
+    url=$(<source.url)
+    [[ $url =~ ^https://github\.com/[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+\.git$ ]]
+    echo "VP_STAGE Fetching pinned public commit"
+    git init -q --initial-branch="$branch" "$workspace"
+    git -C "$workspace" remote add -t "$branch" origin "$url"
+    GIT_TERMINAL_PROMPT=0 git -C "$workspace" -c credential.helper= -c fetch.fsckObjects=true \
+        fetch -q --no-tags origin "$revision:refs/remotes/origin/$branch"
+    git -C "$workspace" checkout -q -B "$branch" --track "origin/$branch"
+else
+    git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
+fi
 cd "$workspace"
 if [[ $(git rev-parse HEAD) != "$revision" ]]; then
     echo 'Git checkout differs from the selected launch revision.' >&2

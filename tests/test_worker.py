@@ -65,7 +65,7 @@ class WorkerCase(unittest.TestCase):
         self.enterContext(patch.object(preempt, "ROOT", self.root))
         self.enterContext(patch.object(Path, "home", return_value=self.root))
 
-    def _install(self, source, *, compressed=False):
+    def _install(self, source, *, compressed=False, direct=False):
         """Run the actual remote command in a temporary HOME with synthetic SSH."""
         home = self.root / "worker"
         home.mkdir()
@@ -83,12 +83,16 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
             path = home / name
             path.write_text("#!/bin/sh\n" + command + "\n")
             path.chmod(0o700)
-        archive = worker.package(self.root, source)
+        archive = worker.package(self.root, source, direct=direct)
         with tarfile.open(archive) as payload:
             self.assertIn("vp/nat.yaml", payload.getnames())
             self.assertIn("vp/environment.py", payload.getnames())
             self.assertIn("vp/config.py", payload.getnames())
             member = "source.bundle.zst" if compressed else "source.bundle"
+            if direct:
+                self.assertNotIn("source.bundle", payload.getnames())
+                self.assertNotIn("source.bundle.zst", payload.getnames())
+                member = "source.url"
             self.assertEqual(member in payload.getnames(), source is not None)
             if compressed:
                 self.assertLess(
@@ -311,6 +315,43 @@ class GitWorker(WorkerCase):
         repo = home / "projects/demo"
         self.assertEqual((repo / "file").read_bytes(), data)
         self.assertEqual(git(repo, "rev-parse", "HEAD^"), self.revision)
+
+    def test_direct_checkout_pins_history_even_if_the_branch_advances(self):
+        url = "https://github.com/team/demo.git"
+        git(self.repo, "remote", "add", "origin", url)
+        git(self.root, "config", "--global", f"url.{self.repo.as_uri()}.insteadOf", url)
+        source = worker.prepare(self.repo, "main", self.root)
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "later")
+        with patch.object(worker, "_public_url", return_value=url):
+            home, result = self._install(source, direct=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        repo = home / "projects/demo"
+        self.assertEqual(git(repo, "rev-parse", "HEAD"), self.revision)
+        self.assertEqual(git(repo, "rev-parse", "@{u}"), self.revision)
+        self.assertEqual(git(repo, "config", "--get", "remote.origin.url"), url)
+        self.assertFalse((home / "tools/vp/source.url").exists())
+
+    def test_private_or_unverified_commits_use_bundle(self):
+        git(self.repo, "remote", "add", "origin", "git@github.com:team/demo.git")
+        source = worker.prepare(self.repo, "main", self.root)
+        with source.bundle.open("ab") as file:
+            file.truncate(8 * 1024**2)
+        with patch("vp.worker.subprocess.run") as request:
+            request.side_effect = subprocess.TimeoutExpired("git", 10)
+            self.assertIsNone(worker._public_url(source))
+            request.side_effect = None
+            request.return_value.returncode = 0
+            request.return_value.stdout = b"different\trefs/heads/main\n"
+            self.assertIsNone(worker._public_url(source))
+            request.return_value.stdout = (
+                f"{source.revision}\trefs/heads/main\n".encode()
+            )
+            self.assertEqual(
+                worker._public_url(source), "https://github.com/team/demo.git"
+            )
+            self.assertEqual(
+                request.call_args.kwargs["env"]["GIT_CONFIG_GLOBAL"], os.devnull
+            )
 
     def test_rejects_unsafe_url_tag_and_ambiguous_name(self):
         for value in (
