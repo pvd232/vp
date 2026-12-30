@@ -151,6 +151,12 @@ class PrivatePublisher(WorkerCase):
         git(self.repo, "commit", "-qm", "worker settings")
         self.assert_history_blocked()
 
+    def test_local_env_never_reaches_push(self):
+        (self.repo / ".env.local").write_text("EXAMPLE=fixture")
+        git(self.repo, "add", "-f", ".env.local")
+        git(self.repo, "commit", "-qm", "local settings")
+        self.assert_history_blocked()
+
     def test_removed_env_in_intermediate_commit_never_reaches_push(self):
         (self.repo / ".env").write_text("EXAMPLE=fixture")
         git(self.repo, "add", "-f", ".env")
