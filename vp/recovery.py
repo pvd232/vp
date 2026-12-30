@@ -497,7 +497,7 @@ def _check_case(repo, tree, env):
             )
 
 
-def _replay(repo, archive, revision, *, isolated, checkout):
+def _replay(repo, archive, revision, *, isolated, checkout, compare_paths=()):
     """Share archive checks across save, preview, local restore and fresh workers."""
     meta, entries = _read(archive)
     if not OID.fullmatch(revision) or _branch(repo) != meta.get("branch"):
@@ -531,6 +531,14 @@ def _replay(repo, archive, revision, *, isolated, checkout):
                 )
             meta["head"] = revision
             staged = working
+        if compare_paths:
+            # Compare Git entries while recovered commits and trees are still
+            # available in the isolated object store. Never trust archive flags.
+            entries = {
+                _git(repo, "ls-tree", "-z", tree, "--", *compare_paths, env=env)
+                for tree in {revision, meta["head"], staged, working}
+            }
+            meta["inputs_unchanged"] = len(entries) == 1
         changes = _changes(repo, revision, working, env=env)
         if checkout:
             _check_case(repo, working, env)
@@ -560,7 +568,13 @@ def _install(repo, base, head, staged, working):
 
 
 def apply(
-    repo: Path, archive: Path, revision: str, *, dry_run=False, manifests=None
+    repo: Path,
+    archive: Path,
+    revision: str,
+    *,
+    dry_run=False,
+    manifests=None,
+    compare_paths=(),
 ) -> dict:
     """Check a recovery against the exact launch branch, then fast-forward it."""
     repo = repo.resolve()
@@ -583,7 +597,12 @@ def apply(
         ):
             raise ValueError("Commit or stash your changes before restoring")
     meta, staged, working, files = _replay(
-        repo, archive, revision, isolated=dry_run, checkout=not bare
+        repo,
+        archive,
+        revision,
+        isolated=dry_run,
+        checkout=not bare,
+        compare_paths=compare_paths,
     )
     if manifests is not None:
         manifests.update(files)

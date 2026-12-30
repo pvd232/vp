@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from tests.test_worker import WorkerCase, git
-from vp import ownership, project, recovery, restore, worker
+from vp import cli, ownership, project, recovery, restore, seed, worker
 from vp.cloud import Cloud
 
 
@@ -212,6 +212,47 @@ class Discovery(WorkerCase):
         self.assertNotEqual(remote, key("https://github.com/org/repo", "other"))
         self.assertNotEqual(remote, key("https://elsewhere.org/org/repo"))
         self.assertNotEqual(remote, key(""))
+
+    def seeded_checkout(self):
+        (self.repo / "pyproject.toml").write_text(
+            '[project]\nname="demo"\n[tool.vp]\nlean-targets=["Demo"]\n'
+        )
+        (self.repo / ".python-version").write_text("3.13")
+        (self.repo / "uv.lock").write_text("version = 1")
+        (self.repo / "lean").mkdir()
+        (self.repo / "lean/Demo.lean").write_text("def x := 1\n")
+        git(self.repo, "add", ".")
+        git(self.repo, "commit", "-qm", "seed")
+        self.revision = git(self.repo, "rev-parse", "HEAD")
+        directory = self.root / "seeded"
+        directory.mkdir()
+        self.source = worker.prepare(self.repo, None, directory)
+        self.assertIn(seed.MARKER, self.source.manifests)
+        return directory
+
+    def test_private_restore_reuses_seed_after_experiment_commit(self):
+        directory = self.seeded_checkout()
+        (self.repo / "file").write_text("experiment\n")
+        git(self.repo, "commit", "-qam", "result")
+        self.save()
+        with self.downloads():
+            source, _ = restore.prepare(self.cloud, self.source, directory, "latest")
+        self.assertEqual(source.manifests, self.source.manifests)
+        for kind in ("gpu", "cpu"):
+            req = SimpleNamespace(kind=kind, nat="private")
+            selection = dict(match="exact", link="image", cache_image="cache")
+            self.assertIs(cli.project_network(req, source, selection), req)
+
+    def test_private_restore_rejects_changed_seed_inputs(self):
+        directory = self.seeded_checkout()
+        for name in ("uv.lock", "lean/Demo.lean"):
+            with self.subTest(name=name):
+                (self.repo / name).write_text("changed\n")
+                self.save()
+                with self.downloads():
+                    source, _ = restore.prepare(self.cloud, self.source, directory, "latest")
+                self.assertNotIn(seed.MARKER, source.manifests)
+                git(self.repo, "restore", name)
 
     def test_restore_uses_saved_manifests(self):
         lock = self.repo / "uv.lock"

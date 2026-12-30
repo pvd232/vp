@@ -125,7 +125,7 @@ def route_for(cloud, vm, shell=False):
         project=cloud.project,
         account=cloud.account,
         zone=vm["zone"],
-        forward_agent=shell and cloud.settings.ssh_forward_agent,
+        forward_agent=shell and lifecycle.forward_agent(cloud, vm),
     )
     return accounts.ssh_name(short), route
 

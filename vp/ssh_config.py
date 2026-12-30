@@ -445,6 +445,28 @@ def sync(
             candidate.write_bytes(result)
             candidate.chmod(0o600)
             if vm:
+                # OpenSSH uses the first value it reads. Global directives and
+                # includes before our Host block can override ForwardAgent no.
+                prefix = result.partition(f"# BEGIN vp {host}\n".encode())[0]
+                if not forward_agent and re.search(
+                    rb"(?im)^[ \t]*(?:include|forwardagent)[ \t=]", prefix
+                ):
+                    for name in (host, short) if active == host else (host,):
+                        effective = subprocess.run(
+                            ["ssh", "-G", "-F", candidate, name],
+                            stdin=subprocess.DEVNULL,
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        )
+                        if (
+                            effective.returncode
+                            or "forwardagent no" not in effective.stdout.splitlines()
+                        ):
+                            raise RuntimeError(
+                                f"SSH settings override ForwardAgent no for {name}. "
+                                "Check global settings in ~/.ssh/config."
+                            )
                 _verify(_command(candidate, host), vm, short)
             else:
                 check = subprocess.run(

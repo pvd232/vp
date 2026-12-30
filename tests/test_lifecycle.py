@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from vp import cli, config, leases, pricing, ssh_config
+from vp import cli, config, leases, pricing, ssh_config, transfer
 from vp import lifecycle as lc
 from vp.cloud import ApiError
 from vp.ownership import owner_id
@@ -162,7 +162,38 @@ class LifecycleTests(unittest.TestCase):
                 "compute.instances.list", json.loads(output.getvalue())["error"]
             )
 
+    def test_private_or_unknown_route_never_forwards_the_launcher_agent(self):
+        self.cloud.settings = config.Settings(ssh_forward_agent=True)
+        record = lc.local(self.cloud, self.vm)
+        for network in ({"private_google_access": True}, {}, {"nat": "gateway"}):
+            with self.subTest(network=network):
+                record["network"] = network
+                leases.save(record)
+                allowed = "nat" in network
+                for vm in (self.vm, dict(record, status="allocated")):
+                    lc.connect(self.cloud, vm, ready=True, announce=False)
+                    self.assertIs(self.alias.call_args.kwargs["forward_agent"], allowed)
+                    with patch.object(ssh_config, "alias") as alias:
+                        transfer.route_for(self.cloud, vm, shell=True)
+                        self.assertIs(alias.call_args.kwargs["forward_agent"], allowed)
+        self.assertFalse(lc.forward_agent(self.cloud, dict(self.vm, id="99")))
+
+    def test_private_restart_does_not_switch_to_nat(self):
+        rec = lc.local(self.cloud, self.vm)
+        rec.update(nat="auto", network={"private_google_access": True})
+        vm = dict(self.vm, status="TERMINATED")
+        with (
+            patch.object(lc, "save_stop", return_value=3600),
+            patch.object(lc.network, "ensure", side_effect=ValueError("disabled")) as ensure,
+            self.assertRaisesRegex(ValueError, "disabled"),
+        ):
+            lc.start(self.cloud, rec, vm)
+        ensure.assert_called_once_with(self.cloud, "us-west4", "private")
+
     def test_read_only_ssh_refresh_uses_current_client(self):
+        record = lc.local(self.cloud, self.vm)
+        record["network"] = {"nat": "gateway"}
+        leases.save(record)
         self.cloud.settings = config.Settings(ssh_forward_agent=True)
         with patch.object(lc, "connection") as establish:
             lc.refresh(self.cloud, "cpu", None)
@@ -653,6 +684,22 @@ class AliasTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ssh_config.alias(vm, "42", short="cpu", zone=zone, **self.scope)
         self.execute.assert_not_called()
+
+    def test_global_forwarding_cannot_override_a_private_alias(self):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(Path, "home", return_value=Path(tmp)),
+            patch.object(ssh_config, "_verify") as verify,
+        ):
+            path = Path(tmp) / ".ssh/config"
+            path.parent.mkdir()
+            original = "ForwardAgent yes\n"
+            path.write_text(original)
+            self.execute.return_value.stdout = "forwardagent yes\n"
+            with self.assertRaisesRegex(RuntimeError, "override ForwardAgent"):
+                ssh_config.sync("cpu", self.name, "42", zone="us-west4-b", **self.scope)
+            verify.assert_not_called()
+            self.assertEqual(path.read_text(), original)
 
     def test_failed_probe_preserves_original_config(self):
         with (
