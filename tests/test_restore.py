@@ -240,7 +240,7 @@ class Discovery(WorkerCase):
         self.assertEqual(source.manifests, self.source.manifests)
         for kind in ("gpu", "cpu"):
             req = SimpleNamespace(kind=kind, nat="private")
-            selection = dict(match="exact", link="image", cache_image="cache")
+            selection = {"match": "exact", "link": "image", "cache_image": "cache"}
             self.assertIs(cli.project_network(req, source, selection), req)
 
     def test_private_restore_rejects_changed_seed_inputs(self):
