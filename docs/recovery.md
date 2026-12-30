@@ -40,6 +40,12 @@ specified secret version. Keep the GPU identity unable to read the secret,
 impersonate the CPU or modify its image and VM. Never put a token in this file.
 The CPU needs outbound HTTPS through Cloud NAT.
 
+For handoff, the launcher must be able to read project IAM bindings and use
+the Policy Troubleshooter API. VP checks the configured GPU and CPU principals
+without requesting secret contents. Unknown or conditional access that cannot
+be evaluated blocks launch or retry. Use a dedicated GPU identity without
+project administration privileges.
+
 VP exports `VIPER_STAGING_BUCKET` on both workers. Source backups still use
 the original recovery bucket. Stop writers and leave the project directory
 before running `vp release gpu` from the launcher. Release seals the public
@@ -49,6 +55,9 @@ the mount read-only. Spot rescue alone cannot confirm a handoff.
 
 The launcher logs VIPER status beside the lease and supervises retries. If
 interrupted, repeat release with the original GPU VM name, even after deletion.
+If the CPU disappears, VP waits for the previous insertion to settle and
+checks that the workspace has no writer. It can recreate a missing disposable
+boot disk from the same pinned image. A replacement disk blocks recovery.
 The retained workspace disk and bucket can continue to incur charges. Verify
 publication and recovery before retiring them.
 

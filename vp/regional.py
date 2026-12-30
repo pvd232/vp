@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 
 from . import network
-from .cloud import ApiError, error_message
+from .cloud import TROUBLESHOOT, ApiError, error_message
 from .ownership import attribute
 
 DEVICE = "vp-workspace"
@@ -75,6 +75,69 @@ def check_project(source):
     raise ValueError("--handoff requires a committed VIPER GCS workspace")
 
 
+def check_isolation(cloud, stage):
+    """Check the actual principals without fetching or impersonating credentials."""
+    gpu = cloud.service_account
+    cpu = stage["service_account"]
+    if (
+        not gpu
+        or ("bucket" in stage and gpu != stage.get("gpu_account"))
+        or cloud.account.lower() in (gpu.lower(), cpu.lower())
+        or gpu.lower() == cpu.lower()
+    ):
+        raise ValueError("Expected separate launcher, GPU and regional CPU identities")
+    # Reject the administrative grants VP can configure, even when conditional.
+    for binding in network.bindings(cloud):
+        if (
+            binding["role"]
+            in {
+                "roles/owner",
+                "roles/editor",
+                "roles/compute.admin",
+                "roles/compute.instanceAdmin",
+                "roles/compute.instanceAdmin.v1",
+            }
+            and "serviceAccount:" + gpu in binding["members"]
+        ):
+            raise ValueError("Regional GPU worker has administrative project access")
+
+    def require(principal, resource, permission, expected="CANNOT_ACCESS"):
+        response = cloud.call(
+            TROUBLESHOOT,
+            "POST",
+            {
+                "accessTuple": {
+                    "principal": principal,
+                    "fullResourceName": resource,
+                    "permission": permission,
+                }
+            },
+        )
+        if response.get("overallAccessState") != expected:
+            raise ValueError(
+                f"Cannot verify regional isolation for {principal} ({permission})"
+            )
+
+    secret = (
+        "//secretmanager.googleapis.com/" + stage["token_secret"].split("/versions/")[0]
+    )
+    account = f"//iam.googleapis.com/projects/{cloud.project}/serviceAccounts/{cpu}"
+    project = f"//cloudresourcemanager.googleapis.com/projects/{cloud.project}"
+    require(gpu, project, "resourcemanager.projects.setIamPolicy")
+    require(gpu, secret, "secretmanager.versions.access")
+    require(gpu, secret, "secretmanager.secrets.setIamPolicy")
+    for permission in (
+        "actAs",
+        "getAccessToken",
+        "signBlob",
+        "signJwt",
+        "setIamPolicy",
+    ):
+        require(gpu, account, "iam.serviceAccounts." + permission)
+    require(gpu, account, "iam.serviceAccountKeys.create")
+    require(cpu, secret, "secretmanager.versions.access", "CAN_ACCESS")
+
+
 def settings(cloud, options):
     """Accept only infrastructure settings and an explicit, nonsecret target binding."""
     if not isinstance(options, dict) or set(options) != FIELDS:
@@ -97,6 +160,9 @@ def settings(cloud, options):
             account,
         )
         or account == cloud.service_account
+        or options["repository"].endswith((".", "-", ".git"))
+        or any(part in options["repository"] for part in ("..", "--", "-/"))
+        or len(options["repository"].split("/")[-1]) > 96
         or not re.fullmatch(
             r"[A-Za-z0-9_][\w-]*/[A-Za-z0-9_][\w.-]*", options["repository"], re.ASCII
         )
@@ -108,6 +174,12 @@ def settings(cloud, options):
         raise ValueError(
             "Expected a separate CPU identity, disk size, approved dataset and Secret Manager version"
         )
+    check_isolation(cloud, options)
+    _check_image(cloud, options)
+    return dict(options)
+
+
+def _check_image(cloud, options):
     image = cloud.call("https://compute.googleapis.com/compute/v1/" + options["image"])
     if (
         image.get("id") != options["image_id"]
@@ -116,7 +188,6 @@ def settings(cloud, options):
         or image.get("deprecated")
     ):
         raise ValueError("Trusted CPU image is unavailable or changed")
-    return dict(options)
 
 
 def _labels(record):
@@ -260,6 +331,10 @@ def _users(disk):
 def verify_gpu(cloud, record, vm):
     """Require a single attached GPU writer before any save or detach."""
     stage = record["handoff"]
+    if not stage.get("gpu_account") or [
+        sa.get("email") for sa in vm.get("serviceAccounts", [])
+    ] != [stage["gpu_account"]]:
+        raise RuntimeError("GPU service account changed")
     disk = disk_info(cloud, record)
     if _users(disk) != [_resource(record, _instance(record))]:
         raise RuntimeError("Expected the GPU as the only workspace writer")
@@ -320,7 +395,7 @@ def provision(cloud, record):
     policy = cloud.call(url + "?optionsRequestedPolicyVersion=3")
     if not policy.get("etag"):
         raise RuntimeError("Missing staging IAM version")
-    gpu = "serviceAccount:" + cloud.service_account
+    gpu = "serviceAccount:" + stage["gpu_account"]
     cpu = "serviceAccount:" + stage["service_account"]
     for role, members in (
         ("legacyBucketReader", [gpu, cpu]),
@@ -361,6 +436,7 @@ def transfer(cloud, record):
     verify_bucket(cloud, record)
     disk = disk_info(cloud, record)
     if not stage.get("detached"):
+        check_isolation(cloud, stage)
         _boot_disk(cloud, record, create=True)
     gpu = _instance(record)
     if _users(disk) == [_resource(record, gpu)]:
@@ -402,6 +478,9 @@ def _boot_disk(cloud, record, *, create=False):
     path = scope + "/disks/" + stage["cpu"]
     disk = cloud.call(path, missing=True)
     if disk is None and create:
+        if "boot_id" in stage:
+            raise RuntimeError("Pinned continuation boot disk disappeared")
+        _check_image(cloud, stage)
         request = stage.setdefault("boot_request", str(uuid.uuid4()))
         save(record)
         kind = (
@@ -417,7 +496,7 @@ def _boot_disk(cloud, record, *, create=False):
                 {
                     "name": stage["cpu"],
                     "sourceImage": stage["image"],
-                    "labels": _labels(record),
+                    "labels": {**_labels(record), "vp-boot": request},
                     "type": scope.lstrip("/") + "/diskTypes/" + kind,
                 },
             ),
@@ -430,6 +509,7 @@ def _boot_disk(cloud, record, *, create=False):
     if (
         not disk
         or not stage.get("boot_request")
+        or disk.get("labels", {}).get("vp-boot") != stage["boot_request"]
         or disk.get("status") != "READY"
         or not disk.get("id")
         or disk["id"] != stage.get("boot_id", disk["id"])
@@ -439,7 +519,7 @@ def _boot_disk(cloud, record, *, create=False):
         or not _labels(record).items() <= disk.get("labels", {}).items()
         or disk.get("sourceImageId") != stage["image_id"]
         or _canonical(disk.get("sourceImage", "")) != stage["image"]
-        or (create and _users(disk))
+        or (create and (_users(disk) or disk.get("lastDetachTimestamp")))
     ):
         raise RuntimeError("Untrusted or replaced regional CPU boot disk")
     if "boot_id" not in stage:
@@ -522,7 +602,13 @@ def _request_cpu(cloud, record, disk):
             != stage.get("startup_hash")
             or attribute(vm, "vp-operation") != stage["operation"]
             or attribute(vm, "vp-workspace-id") != stage["disk_id"]
-            or vm["serviceAccounts"][0]["email"] != stage["service_account"]
+            or [sa.get("email") for sa in vm.get("serviceAccounts", [])]
+            != [stage["service_account"]]
+            or attribute(vm, "block-project-ssh-keys") != "TRUE"
+            or attribute(vm, "startup-script-url") is not None
+            or attribute(vm, "ssh-keys") is not None
+            or attribute(vm, "enable-guest-attributes") != "TRUE"
+            or len(vm["networkInterfaces"]) != 1
             or not vm.get("id")
             or vm["id"] != stage.get("cpu_id", vm["id"])
             or len(vm["disks"]) != 2
@@ -532,9 +618,12 @@ def _request_cpu(cloud, record, disk):
             raise RuntimeError("Continuation VM identity or disk owner changed")
         check_attachment(stage, vm["disks"][1])
         boot = _boot_disk(cloud, record)
-        if vm["disks"][0].get("source") != boot["selfLink"] or _users(boot) != [
-            _resource(record, cpu)
-        ]:
+        if (
+            vm["disks"][0].get("source") != boot["selfLink"]
+            or vm["disks"][0].get("boot") is not True
+            or vm["disks"][0].get("autoDelete") is not True
+            or _users(boot) != [_resource(record, cpu)]
+        ):
             raise RuntimeError("Continuation CPU boot attachment changed")
         if "cpu_id" not in stage:
             stage["cpu_id"] = vm["id"]
@@ -548,14 +637,44 @@ def _request_cpu(cloud, record, disk):
         stage["cpu_exit"] = stage.pop("terminal_exit")
         save(record)
         return None
+    if (delay := stage.get("retry_at", 0) - time.time()) > 0:
+        return min(delay, 3600)
     if operation := stage.get("insert_operation"):
         prior = cloud.call(scope + "/operations/" + operation, missing=True)
         if prior and prior.get("status") != "DONE":
             return 30
-        if prior and not prior.get("error") and not stage.get("cpu_id"):
+        target_id = str(prior["targetId"]) if prior and prior.get("targetId") else None
+        if not (prior and prior.get("error")) and not (
+            stage.get("cpu_id") or target_id
+        ):
             raise RuntimeError("Unconfirmed CPU identity after insertion")
-        for key in ("insert_operation", "insert_request", "cpu_id"):
+        if target_id and stage.get("cpu_id") and target_id != stage["cpu_id"]:
+            raise RuntimeError("Continuation insertion target changed")
+    check_isolation(cloud, stage)
+    if stage.get("insert_operation") or stage.get("cpu_id"):
+        # A deleted VM normally takes its boot disk with it. Only forget the
+        # pinned ID after proving absence, never on a same-name replacement.
+        boot_path = scope + "/disks/" + stage["cpu"]
+        boot = cloud.call(boot_path, missing=True)
+        if boot is None:
+            if cloud.call(cpu, missing=True) or _users(disk_info(cloud, record)):
+                raise RuntimeError("Continuation reappeared during recovery")
+            for key in ("boot_request", "boot_id", "boot_source"):
+                stage.pop(key, None)
+        else:
+            _boot_disk(cloud, record, create=True)
+        for key in (
+            "insert_operation",
+            "insert_request",
+            "cpu_id",
+            "restart_boot",
+            "restart_request",
+            "start_id",
+            "startup_hash",
+            "retry_at",
+        ):
             stage.pop(key, None)
+        save(record)
     _boot_disk(cloud, record, create=True)
     gateway = _gateway(cloud, record)
     body = _cpu_body(record, gateway["subnet"])
@@ -616,15 +735,9 @@ def _stopped(cloud, record, vm):
         attrs.get("variableValue") or (values[0] if len(values) == 1 else "")
     ).splitlines()
     code = lines[0] if lines else ""
+    if "terminal_exit" in stage:
+        code = str(stage["terminal_exit"])
     if code in ("0", "1"):
-        boot = vm["disks"][0]
-        expected = _resource(record, f"/zones/{stage['cpu_zone']}/disks/{stage['cpu']}")
-        if (
-            boot.get("boot") is not True
-            or boot.get("autoDelete") is not True
-            or _canonical(boot["source"]) != expected
-        ):
-            raise RuntimeError("Unexpected CPU boot disk")
         # Stop only this bounded VM. The workspace is never a deletion target.
         stage["terminal_exit"] = int(code)
         save(record)
@@ -642,9 +755,13 @@ def _stopped(cloud, record, vm):
         and lines
         and re.fullmatch(r"Retry after [0-9]+(?:[.][0-9]+)?", lines[-1])
     ):
-        delay = float(lines[-1].split()[-1]) - time.time()
-        if delay > 0:
-            return min(delay, 3600)
+        retry_at = float(lines[-1].split()[-1])
+        if stage.get("retry_at") != retry_at:
+            stage["retry_at"] = retry_at
+            save(record)
+    # Guest attributes may disappear while the CPU remains stopped.
+    if (delay := stage.get("retry_at", 0) - time.time()) > 0:
+        return min(delay, 3600)
     if stage.get("restart_boot") == vm.get("lastStartTimestamp") and stage.get(
         "restart_request"
     ):
@@ -654,9 +771,19 @@ def _stopped(cloud, record, vm):
         )
         if op and not op.get("error"):
             return 30
+    check_isolation(cloud, stage)
     _gateway(cloud, record)
-    op = cloud.call(cpu + "/start?requestId=" + str(uuid.uuid4()), "POST")
-    stage.update(restart_boot=vm.get("lastStartTimestamp"), restart_request=op["name"])
+    # If a response was lost but the guest ran, the next stopped boot needs
+    # its own request ID. Reuse the ID only while reconciling the same boot.
+    if stage.get("restart_boot") != vm.get("lastStartTimestamp"):
+        stage.pop("start_id", None)
+    stage["restart_boot"] = vm.get("lastStartTimestamp")
+    stage.pop("restart_request", None)
+    request = stage.setdefault("start_id", str(uuid.uuid4()))
+    save(record)
+    op = cloud.call(cpu + "/start?requestId=" + request, "POST")
+    stage.pop("start_id")
+    stage["restart_request"] = op["name"]
     save(record)
     return 30
 
@@ -723,6 +850,9 @@ def _observe(name, project, account, service, workflow_region):
                     raise RuntimeError("Unconfirmed workspace transfer")
                 try:
                     interval = transfer(cloud, record)
+                except (ValueError, subprocess.SubprocessError) as exc:
+                    print(f"{exc}\nRetry with vp release {name}", flush=True)
+                    return
                 except (OSError, RuntimeError) as exc:
                     print(exc, flush=True)
                     continue

@@ -570,6 +570,7 @@ def admit(cloud, req, report, *, check_cancel=None):
         ):
             raise ValueError("Regional handoff requires a GPU project")
         record["handoff"] = regional.settings(cloud, report["handoff"])
+        record["handoff"]["gpu_account"] = cloud.service_account
     if req.test_image:
         record["test_image"] = True
     if req.cache_image:

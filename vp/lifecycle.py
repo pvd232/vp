@@ -1139,6 +1139,7 @@ def save_before_release(cloud, record, name):
     leases.verify_cache_disk(cloud, record)
     try:
         if stage:
+            regional.check_isolation(cloud, stage)
             regional.verify_gpu(cloud, record, vm)
             regional.verify_bucket(cloud, record)
         result = save_one(

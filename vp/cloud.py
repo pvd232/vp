@@ -12,6 +12,8 @@ from urllib.parse import urlencode
 
 from . import config, progress
 
+TROUBLESHOOT = "https://policytroubleshooter.googleapis.com/v3/iam:troubleshoot"
+
 
 def error_message(error, fallback="Cloud operation failed"):
     """Return provider messages verbatim, including distinct nested errors."""
@@ -129,7 +131,9 @@ class Cloud:
             project_read = (method == "GET" and url == project) or (
                 method == "POST" and url == project + ":testIamPermissions"
             )
-            if (billing or project_read) and self.account != self.service_account:
+            if (billing or project_read or url == TROUBLESHOOT) and (
+                self.account != self.service_account
+            ):
                 request.add_header("X-Goog-User-Project", self.project)
             try:
                 with urllib.request.urlopen(

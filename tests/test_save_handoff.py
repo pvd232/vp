@@ -35,6 +35,9 @@ class RegionalCloud(Simulated):
         super().__init__()
         self.cpu_boot = self.work = self.cpu = self.bucket = None
         self.items = []
+        self.access = {}
+        self.probes = []
+        self.boot_requests = []
         self.events = []
         self.requests = []
         self.guest = None
@@ -45,12 +48,27 @@ class RegionalCloud(Simulated):
         return f"https://www.googleapis.com/compute/v1/projects/{self.project}{path}"
 
     def call(self, path, method="GET", body=None, missing=False):
+        if path == regional.TROUBLESHOOT:
+            probe = body["accessTuple"]
+            self.probes.append(probe)
+            principal = probe["principal"]
+            expected = (
+                "CAN_ACCESS"
+                if principal == OPTIONS["service_account"]
+                else "CANNOT_ACCESS"
+            )
+            return {
+                "overallAccessState": self.access.get(
+                    (principal, probe["permission"]), expected
+                )
+            }
         if path.endswith(OPTIONS["image"]):
             return {"id": "456", "status": "READY"}
         if "/disks?requestId=" in path:
+            self.boot_requests.append(path)
             self.cpu_boot = dict(
                 body,
-                id="1001",
+                id=str(1000 + len(self.boot_requests)),
                 status="READY",
                 sourceImageId="456",
                 selfLink=self.link(f"/zones/{ZONE}/disks/" + body["name"]),
@@ -141,6 +159,9 @@ class Regional(unittest.TestCase):
         self.enterContext(patch.object(network, "ensure", return_value=GATEWAY))
         self.enterContext(patch.object(project, "project_number", return_value="123"))
         self.cloud = RegionalCloud()
+        self.bindings = self.enterContext(
+            patch.object(network, "bindings", return_value=[])
+        )
         self.enterContext(
             patch.object(
                 lifecycle,
@@ -293,6 +314,128 @@ class Regional(unittest.TestCase):
         self.save.assert_called_once()
         self.assertEqual(len(self.cloud.requests), 1)
 
+    def test_admin_and_ambiguous_access_block_before_gpu(self):
+        gpu = self.cloud.service_account
+        for role in ("roles/owner", "roles/compute.instanceAdmin.v1", "roles/editor"):
+            self.bindings.return_value = [
+                {"role": role, "members": ["serviceAccount:" + gpu]}
+            ]
+            with (
+                self.subTest(role=role),
+                self.assertRaisesRegex(ValueError, "administrative"),
+            ):
+                self.launch()
+        self.bindings.return_value = []
+        for user, permission, state in (
+            (gpu, "secretmanager.versions.access", "CAN_ACCESS"),
+            (gpu, "iam.serviceAccounts.actAs", "CAN_ACCESS"),
+            (gpu, "iam.serviceAccounts.getAccessToken", "UNKNOWN_INFO"),
+            (gpu, "resourcemanager.projects.setIamPolicy", "UNKNOWN_CONDITIONAL"),
+            (
+                OPTIONS["service_account"],
+                "secretmanager.versions.access",
+                "CANNOT_ACCESS",
+            ),
+        ):
+            self.cloud.access = {(user, permission): state}
+            with (
+                self.subTest(permission=permission),
+                self.assertRaisesRegex(ValueError, "isolation"),
+            ):
+                self.launch()
+        self.assertFalse(self.cloud.events)
+        self.assertFalse(
+            any(":access" in p["fullResourceName"] for p in self.cloud.probes)
+        )
+
+    def test_permission_and_gpu_identity_drift_stop_release(self):
+        self.launch()
+        self.cloud.access[
+            (self.cloud.service_account, "iam.serviceAccounts.signJwt")
+        ] = "CAN_ACCESS"
+        with self.assertRaisesRegex(RuntimeError, "isolation"):
+            self.release()
+        self.cloud.access.clear()
+        self.cloud.vm["serviceAccounts"][0]["email"] = OPTIONS["service_account"]
+        with self.assertRaisesRegex(RuntimeError, "GPU service account"):
+            self.release()
+        self.save.assert_not_called()
+        self.assertFalse(self.cloud.boot_requests)
+
+    def test_lost_cpu_rebuilds_only_disposable_boot(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        self.cloud.guest = {"variableValue": "75\nRetry after 2000"}
+        with patch.object(regional.time, "time", return_value=1000):
+            self.release()
+            self.cloud.guest = {}
+            self.release()
+            self.assertNotIn("restart", self.cloud.events)
+            self.cloud.cpu = self.cloud.cpu_boot = None
+            self.cloud.work["users"] = []
+            self.cloud.insertion["status"] = "DONE"
+            self.release()
+            self.assertEqual(len(self.cloud.requests), 1)
+        before = self.read()["handoff"]
+        self.release()
+        after = self.read()["handoff"]
+        self.assertEqual(len(set(self.cloud.boot_requests)), 2)
+        self.assertNotEqual(before["boot_id"], after["boot_id"])
+        self.assertNotEqual(before["insert_request"], after["insert_request"])
+        for key in ("operation", "source", "disk_id", "created", "bucket", "image_id"):
+            self.assertEqual(before[key], after[key])
+        self.assertEqual(self.cloud.requests[0][1], self.cloud.requests[1][1])
+        self.assertEqual(self.cloud.events.count("detach"), 1)
+        self.save.assert_called_once()
+
+    def test_no_boot_rotation_for_pending_insert_or_replaced_disk(self):
+        self.launch()
+        self.release()
+        self.cloud.cpu_boot["id"] = "12345"
+        self.release()
+        self.cloud.insertion["status"] = "DONE"
+        with self.assertRaisesRegex(RuntimeError, "boot disk"):
+            self.release()
+        self.assertEqual(len(self.cloud.boot_requests), 1)
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.assertEqual(self.read()["handoff"]["boot_id"], "1001")
+
+    def test_cpu_restart_rechecks_access_and_reuses_uncertain_request(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        self.cloud.guest = {"variableValue": "75"}
+        self.cloud.access[(self.cloud.service_account, "iam.serviceAccounts.actAs")] = (
+            "CAN_ACCESS"
+        )
+        with self.assertRaisesRegex(ValueError, "isolation"):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+        self.cloud.access.clear()
+        urls = []
+        original = self.cloud.call
+
+        def lose(path, *args, **kwargs):
+            if "/start?" in path:
+                urls.append(path)
+                if len(urls) in (1, 3):
+                    raise TimeoutError("lost")
+            return original(path, *args, **kwargs)
+
+        with patch.object(self.cloud, "call", side_effect=lose):
+            with self.assertRaises(TimeoutError):
+                self.release()
+            self.release()
+            self.cloud.cpu["lastStartTimestamp"] = "second"
+            with self.assertRaises(TimeoutError):
+                self.release()
+            self.cloud.cpu["lastStartTimestamp"] = "third"
+            self.release()
+        self.assertEqual(len(urls), 4)
+        self.assertEqual(urls[0], urls[1])
+        self.assertNotEqual(urls[2], urls[3])
+
     def test_retry_after_gpu_release(self):
         self.launch()
         self.release()
@@ -331,6 +474,10 @@ class Regional(unittest.TestCase):
         self.cloud.guest = {"variableValue": "0"}
         for obj, change in (
             (self.cloud.cpu, {"id": "100"}),
+            (
+                self.cloud.cpu,
+                {"serviceAccounts": [{"email": self.cloud.service_account}]},
+            ),
             (self.cloud.work, {"users": ["changed"]}),
             (self.cloud.cpu["disks"][-1], {"autoDelete": True}),
         ):
