@@ -184,8 +184,17 @@ class VpTests(unittest.TestCase):
                     {"recommendations": rows + [split]}, GPU, ["asia-east1-a"]
                 )
             ),
-            [("asia-east1-a", 0.9, 3600), ("asia-east1-a", 0.9, 3599.999)],
+            [("asia-east1-a", 0.9, 3600), ("asia-east1-a", 0.9, 3599.999), ("asia-east1-a", 0, 3600)],
         )
+
+    def test_flex_advice_respects_zone_pin(self):
+        zone = "asia-east1-a"
+        cloud = Mock(project="test")
+        cloud.call.return_value = {}
+        req = ca.Request("gpu", "FLEX_START", 3600, zone=zone)
+        ca.forecast(cloud, req, "asia-east1", [zone])
+        policy = cloud.call.call_args.args[2]["distributionPolicy"]
+        self.assertEqual(policy["zones"], [{"zone": "zones/" + zone}])
 
     def test_query_each_spot_zone_and_reject_cross_zone_scores(self):
         zones = ["asia-east1-a", "asia-east1-b", "asia-east1-c"]
