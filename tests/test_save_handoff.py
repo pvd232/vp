@@ -518,6 +518,23 @@ class Regional(unittest.TestCase):
             self.read()["boot"], leases.timestamp(self.cloud.vm["lastStartTimestamp"])
         )
 
+    def test_failed_release_after_provider_restart_invalidates_empty_save(self):
+        self.interrupted_empty_release()
+        self.cloud.vm["lastStartTimestamp"] = "2026-11-13T12:02:00Z"
+
+        def fail_save(*args, **kwargs):
+            self.assertNotIn("empty_save", self.read()["handoff"])
+            raise RuntimeError("new work not saved")
+
+        self.save.side_effect = fail_save
+        with self.assertRaisesRegex(RuntimeError, "new work not saved"):
+            self.release()
+        self.cloud.vm = self.cloud.disk = None
+        with self.assertRaisesRegex(RuntimeError, "expired without confirmed handoff"):
+            self.release()
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+
     def test_empty_receipt_is_not_reused_on_live_gpu(self):
         self.interrupted_empty_release()
         # A transient missing response must not authorize a later live DELETE.

@@ -1165,6 +1165,10 @@ def save_before_release(cloud, record, name):
             )
         return False  # An expired VM can still have a lease to reconcile.
     leases.verify(record, vm, disk, project=cloud.project, owner=owner)
+    if stage and "empty_save" in stage:
+        # A live GPU may have new work. Invalidate the receipt before any retry can fail.
+        del stage["empty_save"]
+        leases.save(record)
     leases.verify_cache_disk(cloud, record)
     try:
         if stage:
@@ -1188,7 +1192,6 @@ def save_before_release(cloud, record, name):
         if stage:
             admitted = re.search(r" · handoff ([a-f0-9]{32})\Z", result)
             if result.startswith("saved · ") and admitted:
-                stage.pop("empty_save", None)
                 stage["operation"] = admitted[1]
             elif (
                 re.fullmatch(r"saved · [0-9a-f]{12} · .+", result)
