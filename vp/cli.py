@@ -1254,6 +1254,8 @@ def launch(args, cloud, directory):
     source, image, revision, selection, saved = inputs()
     if handoff:
         regional.check_project(source)
+        if args.plan:
+            regional.check_isolation(cloud, handoff)
     if source:
         name = (
             saved["uri"].split("/")[2]
@@ -1569,6 +1571,12 @@ def setup_lease(cloud, req, report):
         if lease is None:
             raise
         release(cloud, lease["name"])
+        if stage := lease.get("handoff"):
+            print(
+                f"Setup failed. Retained disk {stage['disk']} in {lease['zone']} "
+                f"and gs://{stage['bucket']} for recovery.",
+                file=sys.stderr,
+            )
         raise
     finally:
         for sig, handler in previous.items():

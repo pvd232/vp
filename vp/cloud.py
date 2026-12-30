@@ -149,6 +149,10 @@ class Cloud:
                     if exc.code == 401 and not attempt:
                         self.refresh()
                         continue
+                    if url == TROUBLESHOOT and exc.code == 429 and attempt < 2:
+                        progress.stage("Waiting for IAM check quota")
+                        time.sleep(15 if attempt == 0 else 45)
+                        continue
                     if (
                         (billing and exc.code == 429)
                         or method != "GET"

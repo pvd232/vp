@@ -153,11 +153,10 @@ class RegionalCloud(Simulated):
                 if principal == OPTIONS["service_account"]
                 else "CANNOT_ACCESS"
             )
-            return {
-                "overallAccessState": self.access.get(
-                    (principal, probe["permission"]), expected
-                )
-            }
+            result = self.access.get((principal, probe["permission"]), expected)
+            return (
+                result if isinstance(result, dict) else {"overallAccessState": result}
+            )
         if path.endswith(OPTIONS["image"]):
             return {"id": "456", "status": "READY"}
         if "/disks?requestId=" in path:
@@ -321,6 +320,8 @@ class Regional(unittest.TestCase):
         self.assertEqual(cpu["serviceAccounts"][0]["email"], OPTIONS["service_account"])
         self.assertFalse(cpu["disks"][1]["autoDelete"])
         self.assertEqual(cpu["disks"][1]["source"], stage["source"])
+        self.assertNotIn("onHostMaintenance", cpu["scheduling"])
+        self.assertEqual(cpu["scheduling"]["instanceTerminationAction"], "STOP")
         self.assertNotIn("accessConfigs", cpu["networkInterfaces"][0])
         script = attribute(cpu, "startup-script")
         self.assertIn("VIPER_HF_TOKEN_SECRET=" + OPTIONS["token_secret"], script)
@@ -330,6 +331,8 @@ class Regional(unittest.TestCase):
         self.assertIn("export VIPER_STAGING_BUCKET=" + stage["bucket"], script)
         self.assertIn("/opt/vp-regional/bin/python", script)
         self.assertNotIn(".venv", script)
+        self.assertIn("unshare --mount --propagation private", script)
+        self.assertLess(script.index("tmpfs /home"), script.index('mkdir -m755 "$home"'))
         self.assertIn("noexec,nosuid,nodev", script)
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         self.release()
@@ -410,18 +413,89 @@ class Regional(unittest.TestCase):
         self.save.assert_called_once()
         self.assertEqual(len(self.cloud.requests), 1)
 
-    def test_admin_and_ambiguous_access_block_before_gpu(self):
+    def test_compute_admin_with_verified_access_can_launch(self):
+        self.bindings.return_value = [
+            {
+                "role": "roles/compute.instanceAdmin.v1",
+                "members": ["serviceAccount:" + self.cloud.service_account],
+            }
+        ]
+        self.assertEqual(self.launch()["handoff"]["disk_id"], "77")
+        self.assertTrue(self.cloud.probes)
+
+    def test_secret_project_cannot_be_silently_replaced(self):
+        options = dict(OPTIONS, token_secret="projects/other/secrets/hub/versions/7")
+        with self.assertRaisesRegex(ValueError, "isolation"):
+            regional.check_isolation(self.cloud, options)
+        self.assertFalse(self.cloud.probes)
+
+    def test_partial_visibility_requires_explicit_allow_evidence(self):
         gpu = self.cloud.service_account
-        for role in ("roles/owner", "roles/compute.instanceAdmin.v1", "roles/editor"):
-            self.bindings.return_value = [
-                {"role": role, "members": ["serviceAccount:" + gpu]}
-            ]
+        cpu = OPTIONS["service_account"]
+        project_name = "//cloudresourcemanager.googleapis.com/projects/example-project"
+        secret = "//secretmanager.googleapis.com/projects/123/secrets/hub"
+        account = f"//iam.googleapis.com/projects/123/serviceAccounts/{cpu}"
+        denied = "ALLOW_ACCESS_STATE_NOT_GRANTED"
+        granted = "ALLOW_ACCESS_STATE_GRANTED"
+        unknown = "ALLOW_ACCESS_STATE_UNKNOWN_INFO"
+
+        def evidence(state, *policies):
+            return {
+                "overallAccessState": "UNKNOWN_INFO",
+                "allowPolicyExplanation": {
+                    "allowAccessState": state,
+                    "explainedPolicies": [
+                        {"fullResourceName": name, "allowAccessState": access}
+                        for name, access in policies
+                    ],
+                },
+            }
+
+        scope = (project_name, denied)
+        target = (secret, denied)
+        ancestor = ("", unknown)
+        read = "secretmanager.versions.access"
+        self.cloud.access = {
+            (gpu, "resourcemanager.projects.setIamPolicy"): evidence(
+                unknown, scope, ancestor
+            ),
+            (gpu, "iam.serviceAccounts.actAs"): evidence(
+                unknown, (account, denied), scope, ancestor
+            ),
+            (gpu, read): evidence(denied, target, scope, ancestor),
+            (cpu, read): evidence(granted, (secret, granted), ancestor),
+        }
+        regional.check_isolation(self.cloud, OPTIONS)
+        self.assertEqual(
+            {probe["fullResourceName"] for probe in self.cloud.probes},
+            {project_name, secret, account},
+        )
+        for result in (
+            evidence(denied, target, ancestor),
+            evidence(denied, scope, ancestor),
+            evidence(granted, target, scope),
+            evidence(unknown, target, scope, ("", granted)),
+            evidence(unknown, target, scope, (secret, unknown)),
+        ):
+            self.cloud.access[gpu, read] = result
             with (
-                self.subTest(role=role),
-                self.assertRaisesRegex(ValueError, "administrative"),
+                self.subTest(result=result),
+                self.assertRaisesRegex(ValueError, "isolation"),
             ):
-                self.launch()
-        self.bindings.return_value = []
+                regional.check_isolation(self.cloud, OPTIONS)
+        del self.cloud.access[gpu, read]
+        self.cloud.access[cpu, read] = {
+            **evidence(granted, (secret, granted), ancestor),
+            "denyPolicyExplanation": {"denyAccessState": "DENY_ACCESS_STATE_DENIED"},
+        }
+        with self.assertRaisesRegex(ValueError, "isolation"):
+            regional.check_isolation(self.cloud, OPTIONS)
+        self.cloud.access[cpu, read] = evidence(unknown, scope, ancestor)
+        with self.assertRaisesRegex(ValueError, "isolation"):
+            regional.check_isolation(self.cloud, OPTIONS)
+
+    def test_unsafe_and_ambiguous_access_block_before_gpu(self):
+        gpu = self.cloud.service_account
         for user, permission, state in (
             (gpu, "secretmanager.versions.access", "CAN_ACCESS"),
             (gpu, "iam.serviceAccounts.actAs", "CAN_ACCESS"),
@@ -443,6 +517,14 @@ class Regional(unittest.TestCase):
         self.assertFalse(
             any(":access" in p["fullResourceName"] for p in self.cloud.probes)
         )
+
+    def test_release_checks_permissions_once_per_lease_lock(self):
+        self.launch()
+        self.cloud.probes.clear()
+        self.release()
+        checks = [(p["principal"], p["permission"]) for p in self.cloud.probes]
+        self.assertTrue(checks)
+        self.assertEqual(len(checks), len(set(checks)))
 
     def test_permission_and_gpu_identity_drift_stop_release(self):
         self.launch()
@@ -581,6 +663,26 @@ class Regional(unittest.TestCase):
                 self.release()
         self.assertNotIn("retire", self.cloud.events)
 
+    def test_quota_retries_are_bounded(self):
+        from urllib.error import HTTPError
+
+        from vp.cloud import TROUBLESHOOT, ApiError, Cloud
+        from vp.config import Settings
+
+        with patch.object(Cloud, "refresh"):
+            client = Cloud(Settings(project=self.cloud.project, account=self.cloud.account))
+        client.token = "test"
+        with (
+            patch("urllib.request.urlopen", side_effect=[
+                HTTPError(TROUBLESHOOT, 429, "quota", {}, None) for _ in range(3)
+            ]) as send,
+            patch("time.sleep") as wait,
+            self.assertRaisesRegex(ApiError, "quota"),
+        ):
+            client.call(TROUBLESHOOT, "POST", {})
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(wait.call_count, 2)
+
     def test_explicit_private_config(self):
         from vp import cli
 
@@ -591,6 +693,7 @@ class Regional(unittest.TestCase):
         path.write_text(json.dumps(OPTIONS))
         path.chmod(0o600)
         self.assertEqual(regional.load(self.cloud, path), OPTIONS)
+        self.assertFalse(self.cloud.probes)  # Admission handles live IAM checks.
         path.chmod(0o644)
         with self.assertRaises(ValueError):
             regional.load(self.cloud, path)

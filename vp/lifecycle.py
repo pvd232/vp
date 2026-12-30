@@ -1141,6 +1141,8 @@ def save_before_release(cloud, record, name):
     vm, disk = leases.resources(cloud, "/zones/" + record["zone"], name)
     stage = record.get("handoff")
     if stage and stage.get("operation"):
+        if not stage.get("detached"):
+            regional.check_isolation(cloud, stage)
         return  # Resume only the already admitted infrastructure transfer.
     if not vm:
         if stage:

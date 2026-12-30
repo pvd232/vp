@@ -1616,6 +1616,7 @@ class ExampleInvocations(unittest.TestCase):
             with (
                 self.subTest(command=command),
                 patch("vp.regional.load", return_value={"disk_gib": 120}) as handoff,
+                patch("vp.regional.check_isolation") as isolation,
                 patch.object(sys, "argv", ["vp", *words]),
                 redirect_stdout(out),
                 redirect_stderr(err),
@@ -1629,6 +1630,7 @@ class ExampleInvocations(unittest.TestCase):
                     handoff.assert_called_once_with(
                         self.cloud, Path(words[words.index("--handoff") + 1])
                     )
+                    isolation.assert_called_once_with(self.cloud, handoff.return_value)
                     self.assertIn("120 GiB retained workspace", out.getvalue())
                 else:
                     handoff.assert_not_called()

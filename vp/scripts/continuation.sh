@@ -14,6 +14,9 @@ workspace_uuid() {
 # original non-root numeric identity, with no supplementary groups.
 [[ $EUID == 0 && $VP_PROJECT =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$ ]]
 [[ $VP_OPERATION =~ ^[0-9a-f]{32}$ ]]
+if [[ ${1:-} != private ]]; then
+    exec unshare --mount --propagation private bash "$0" private
+fi
 exec 9>/run/vp-continuation.lock
 flock -n 9 || exit 0
 # Guest attributes carry process output only, never artifact evidence.
@@ -39,7 +42,10 @@ REPORT
 }
 trap 'finish' EXIT
 # Mark infrastructure failures separately from Viper's exit code 1.
-trap 'exit 75' ERR
+trap 'echo "CPU setup failed at line $LINENO" >>"$result"; exit 75' ERR
+# The image builder can have the same login as the GPU worker. Recreate
+# the original path without trusting or changing that user's home.
+mount -t tmpfs -o mode=755,nosuid,nodev,noexec tmpfs /home
 for _ in {1..30}; do [[ -b $device ]] && break; sleep 1; done
 [[ -b $device && $(blkid -s UUID -o value "$device") == "$(workspace_uuid)" ]]
 mountpoint=/mnt/vp-workspace
@@ -52,11 +58,8 @@ uid=$(stat -c %u "$mountpoint")
 gid=$(stat -c %g "$mountpoint")
 [[ $uid -ge 1000 && $gid -ge 1000 ]]
 home=/home/$user
-[[ ! -L $home && ! -L $home/projects ]]
-# Reuse only our own mount directory on subsequent starts.
-if [[ ! -e $home ]]; then mkdir -m755 "$home"; fi
-[[ $(stat -c %u "$home") == 0 ]]
-mkdir -p "$home/projects"
+mkdir -m755 "$home"
+mkdir -m755 "$home/projects"
 mount --bind "$mountpoint" "$home/projects"
 root="$home/projects/$VP_PROJECT"
 [[ -d $root && ! -L $root ]]

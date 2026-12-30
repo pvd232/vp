@@ -17,6 +17,11 @@ trap cleanup EXIT
 settings=$1 model=$2 seed=$3
 shift 3
 project=${1:-}
+if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
+    echo "VP_STAGE Checking GPU permissions"
+    /usr/bin/python3 -I "$infra/vp/worker_access.py" "${VP_STAGE_CPU:?}" "${VP_STAGE_SECRET:?}"
+    unset VP_STAGE_CPU VP_STAGE_SECRET
+fi
 mkdir -p "$HOME/.local/bin" "$HOME/.config/vp"
 printf '%s\n' "$settings" > "$HOME/.config/vp/config.toml"
 chmod 700 "$infra/vp/cli.py"

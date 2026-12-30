@@ -40,11 +40,21 @@ specified secret version. Keep the GPU identity unable to read the secret,
 impersonate the CPU or modify its image and VM. Never put a token in this file.
 The CPU needs outbound HTTPS through Cloud NAT.
 
-For handoff, the launcher must be able to read project IAM bindings and use
-the Policy Troubleshooter API. VP checks the configured GPU and CPU principals
-without requesting secret contents. Unknown or conditional access that cannot
-be evaluated blocks launch or retry. Use a dedicated GPU identity without
-project administration privileges.
+For handoff, the launcher needs project lookup and Policy Troubleshooter
+access. VP checks permissions without reading the token or changing IAM grants.
+It uses the project ID for project policy checks and the project number for
+the CPU service account and the same-project secret.
+
+If an ancestor is hidden, Troubleshooter may return `UNKNOWN_INFO`. For each
+GPU check, VP then requires explicit `NOT_GRANTED` results on the target and
+its project, with no conflicting grant. For project policy changes the project
+itself is the target. The CPU needs an explicit `GRANTED` allow result for
+secret access. Missing evidence and unresolved conditions block handoff.
+Before checkout the GPU also tests its own effective permissions against all
+three resources. The CPU must read the exact secret version to publish.
+If the launcher cannot see inherited deny policies, that read can still fail.
+The disk stays available for recovery. Compute administrators can modify VMs,
+so use trusted GPU workloads when sharing an admin account.
 
 VP exports `VIPER_STAGING_BUCKET` on both workers. Source backups still use
 the original recovery bucket. Stop writers and leave the project directory

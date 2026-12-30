@@ -12,6 +12,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import quote
 
 from . import config, progress, project, seed
 from .cloud import instances
@@ -577,6 +578,7 @@ _MODULES = (
     "tunnel",
     "viper_setup",
     "worker",
+    "worker_access",
 )
 
 
@@ -766,6 +768,19 @@ def install(
     exact_seed = bool(
         source and match == "exact" and PROJECT_SEED_MARKER in source.manifests
     )
+    stage_env = ""
+    if stage := vm.get("handoff"):
+        cpu = stage["service_account"]
+        project_id = cpu.split("@")[1].split(".")[0]
+        resources = {
+            "VP_STAGE_BUCKET": stage["bucket"],
+            "VP_STAGE_REPOSITORY": stage["repository"],
+            "VP_STAGE_CPU": f"projects/{project_id}/serviceAccounts/{quote(cpu)}",
+            "VP_STAGE_SECRET": stage["token_secret"].rsplit("/versions/", 1)[0],
+        }
+        stage_env = "".join(
+            f"{key}={shlex.quote(value)} " for key, value in resources.items()
+        )
     command = (
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/vp"; '
@@ -773,16 +788,7 @@ def install(
         f"VP_SCP={int(minimal)} VP_VERBOSE={int(verbose)} "
         + ("VP_REQUIRE_OFFLINE=1 " if exact_seed else "")
         + ("VP_CACHE_DISK=1 " if vm.get("cache_image") else "")
-        + (
-            "VP_STAGE_BUCKET="
-            + shlex.quote(vm["handoff"]["bucket"])
-            + " "
-            + "VP_STAGE_REPOSITORY="
-            + shlex.quote(vm["handoff"]["repository"])
-            + " "
-            if vm.get("handoff")
-            else ""
-        )
+        + stage_env
         + (
             "VP_TUNNEL_RESOURCE="
             + shlex.quote(tunnel)

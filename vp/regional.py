@@ -62,7 +62,7 @@ def load(cloud, path):
                 raise ValueError("Duplicate regional handoff setting")
             return dict(pairs)
 
-        return settings(cloud, json.load(stream, object_pairs_hook=unique))
+        return settings(cloud, json.load(stream, object_pairs_hook=unique), check_access=False)
 
 
 def check_project(source):
@@ -89,20 +89,39 @@ def check_isolation(cloud, stage):
         or gpu.lower() == cpu.lower()
     ):
         raise ValueError("Expected separate launcher, GPU and regional CPU identities")
-    # Reject the administrative grants VP can configure, even when conditional.
-    for binding in network.bindings(cloud):
-        if (
-            binding["role"]
-            in {
-                "roles/owner",
-                "roles/editor",
-                "roles/compute.admin",
-                "roles/compute.instanceAdmin",
-                "roles/compute.instanceAdmin.v1",
-            }
-            and "serviceAccount:" + gpu in binding["members"]
+
+    from . import project
+
+    number = project.project_number(cloud)
+    secret_path = stage["token_secret"].rsplit("/versions/", 1)[0]
+    if secret_path.split("/")[1] not in (cloud.project, number):
+        raise ValueError(
+            "Cannot verify regional isolation for another project's secret"
+        )
+    secret_id = secret_path.split("/")[-1]
+    secret = f"//secretmanager.googleapis.com/projects/{number}/secrets/{secret_id}"
+    account = f"//iam.googleapis.com/projects/{number}/serviceAccounts/{cpu}"
+    project_name = f"//cloudresourcemanager.googleapis.com/projects/{cloud.project}"
+
+    def verified_allow(explanation, resource, principal):
+        aggregate = explanation.get("allowAccessState")
+        if principal == cpu:
+            return aggregate == "ALLOW_ACCESS_STATE_GRANTED"
+        if aggregate not in (
+            "ALLOW_ACCESS_STATE_NOT_GRANTED",
+            "ALLOW_ACCESS_STATE_UNKNOWN_INFO",
         ):
-            raise ValueError("Regional GPU worker has administrative project access")
+            return False
+        policies = explanation.get("explainedPolicies") or []
+        missing = {resource, project_name}
+        for policy in policies:
+            name = policy.get("fullResourceName")
+            state = policy.get("allowAccessState")
+            if state == "ALLOW_ACCESS_STATE_NOT_GRANTED":
+                missing.discard(name)
+            elif name or state != "ALLOW_ACCESS_STATE_UNKNOWN_INFO":
+                return False
+        return not missing
 
     def require(principal, resource, permission, expected="CANNOT_ACCESS"):
         response = cloud.call(
@@ -116,17 +135,27 @@ def check_isolation(cloud, stage):
                 }
             },
         )
-        if response.get("overallAccessState") != expected:
-            raise ValueError(
-                f"Cannot verify regional isolation for {principal} ({permission})"
-            )
+        overall = response.get("overallAccessState")
+        if overall == expected:
+            return
+        # A known deny takes precedence over an allow. If the organization
+        # is hidden, the CPU must still read the pinned version itself.
+        deny = response.get("denyPolicyExplanation") or {}
+        if principal == cpu and deny.get("denyAccessState") not in (
+            None, "DENY_ACCESS_STATE_NOT_DENIED", "DENY_ACCESS_STATE_UNKNOWN_INFO"
+        ):
+            raise ValueError("Cannot verify regional isolation for CPU secret access")
+        if overall == "UNKNOWN_INFO" and verified_allow(
+            response.get("allowPolicyExplanation") or {},
+            resource,
+            principal,
+        ):
+            return
+        raise ValueError(
+            f"Cannot verify regional isolation for {principal} ({permission})"
+        )
 
-    secret = (
-        "//secretmanager.googleapis.com/" + stage["token_secret"].split("/versions/")[0]
-    )
-    account = f"//iam.googleapis.com/projects/{cloud.project}/serviceAccounts/{cpu}"
-    project = f"//cloudresourcemanager.googleapis.com/projects/{cloud.project}"
-    require(gpu, project, "resourcemanager.projects.setIamPolicy")
+    require(gpu, project_name, "resourcemanager.projects.setIamPolicy")
     require(gpu, secret, "secretmanager.versions.access")
     require(gpu, secret, "secretmanager.secrets.setIamPolicy")
     for permission in (
@@ -141,7 +170,7 @@ def check_isolation(cloud, stage):
     require(cpu, secret, "secretmanager.versions.access", "CAN_ACCESS")
 
 
-def settings(cloud, options):
+def settings(cloud, options, *, check_access=True):
     """Accept only infrastructure settings and an explicit, nonsecret target binding."""
     if not isinstance(options, dict) or set(options) != FIELDS:
         raise ValueError("Invalid regional handoff configuration")
@@ -177,7 +206,8 @@ def settings(cloud, options):
         raise ValueError(
             "Expected a separate CPU identity, disk size, approved dataset and Secret Manager version"
         )
-    check_isolation(cloud, options)
+    if check_access:
+        check_isolation(cloud, options)
     _check_image(cloud, options)
     return dict(options)
 
@@ -439,8 +469,10 @@ def transfer(cloud, record):
     verify_bucket(cloud, record)
     disk = disk_info(cloud, record)
     gpu = _instance(record)
-    if not stage.get("detached"):
-        check_isolation(cloud, stage)
+    # Release verified access under this same lease lock before sealing.
+    # The observer only resumes detached work and checks again before insertion.
+    resumed = bool(stage.get("detached"))
+    if not resumed:
         if not _users(disk) and not stage.get("detach_request"):
             # Spot deletion may win after the admission receipt is synced.
             # Never adopt a manual detach from a surviving GPU.
@@ -483,7 +515,7 @@ def transfer(cloud, record):
             raise RuntimeError("Missing workspace transfer evidence")
         stage["detached"] = True
         leases.save(record)
-    return _request_cpu(cloud, record, disk)
+    return _request_cpu(cloud, record, disk, resumed=resumed)
 
 
 def _boot_disk(cloud, record, *, create=False):
@@ -560,9 +592,7 @@ def _cpu_body(record, subnet):
         owner=record["owner"],
     )
     body.pop("tags", None)
-    body["scheduling"].update(
-        instanceTerminationAction="STOP", onHostMaintenance="TERMINATE"
-    )
+    body["scheduling"]["instanceTerminationAction"] = "STOP"
     body["metadata"]["items"].append({"key": "block-project-ssh-keys", "value": "TRUE"})
     body["labels"].pop("vp-parent", None)
     body["labels"]["workload"] = "vp-continuation"
@@ -627,7 +657,7 @@ def _retry_wait(stage):
     return min(delay, 3600) if delay > 0 else None
 
 
-def _request_cpu(cloud, record, disk):
+def _request_cpu(cloud, record, disk, *, resumed):
     """Use the original GPU lease as the retry handle. Never wait for CPU boot."""
     from .leases import save
 
@@ -697,7 +727,8 @@ def _request_cpu(cloud, record, disk):
             raise RuntimeError("Unconfirmed CPU identity after insertion")
         if target_id and stage.get("cpu_id") and target_id != stage["cpu_id"]:
             raise RuntimeError("Continuation insertion target changed")
-    check_isolation(cloud, stage)
+    if resumed:
+        check_isolation(cloud, stage)
     if stage.get("insert_operation") or stage.get("cpu_id"):
         _reserve_retry(stage, scheduled=False)
         # A deleted VM normally takes its boot disk with it. Only forget the
