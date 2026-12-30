@@ -92,6 +92,8 @@ class ExampleInvocations(unittest.TestCase):
         stub("lifecycle.local", {})
         stub("lifecycle.update_runtime")
         stub("peers.pair")
+        stub("ssh_config.schedule_rtt")
+        stub("telemetry.refresh")
         stub(
             "lifecycle.inventory",
             [

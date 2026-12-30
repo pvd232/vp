@@ -146,6 +146,7 @@ class LocalTimings(unittest.TestCase):
             record.assert_not_called()
 
     def test_real_subprocess_and_wrong_host(self):
+        publish = self.enterContext(patch.object(ssh_config.telemetry, "publish"))
         hostname = socket.gethostname().split(".")[0]
         with patch.object(latency, "record") as record:
             ssh_config._measure(["sh", "-c"], hostname, "cpu", WEST + "-a")
@@ -165,6 +166,7 @@ class LocalTimings(unittest.TestCase):
                     WEST + "-a",
                 )
             record.assert_called_once()
+            publish.assert_called_once_with(region, samples)
 
 
 class PricedPlacement(unittest.TestCase):

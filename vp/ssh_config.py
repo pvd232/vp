@@ -15,7 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import accounts, latency
+from . import accounts, latency, telemetry
 
 PREFIX = {kind: "vp-" + kind for kind in ("cpu", "gpu")}
 
@@ -318,6 +318,7 @@ def _measure(command, vm, short, zone):
         raise RuntimeError(f"SSH returned the wrong host for {short}.")
     if len(samples) >= 3:
         latency.record(zone.rsplit("-", 1)[0], samples)
+        telemetry.publish(zone.rsplit("-", 1)[0], samples)
 
 
 def schedule_rtt(cloud, lease):
