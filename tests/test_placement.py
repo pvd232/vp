@@ -290,7 +290,7 @@ class PricedPlacement(unittest.TestCase):
                         text.count("0.05000" if model == "STANDARD" else "0.02500"), 1
                     )
                     self.assertNotIn("(Standard rate)", text)
-                    self.assertNotIn("SSH", text)
+                    self.assertIn("Latency", text)
                     self.assertEqual(len(json.loads(json.dumps(report))["ranked"]), 4)
             self.assertEqual(annotate.call_count, 2)
 
@@ -305,7 +305,7 @@ class PricedPlacement(unittest.TestCase):
         table = pricing.table(report)
         self.assertLess(table.index(WEST), table.index(EAST))
         self.assertLess(table.index(EAST), table.index(MID))
-        self.assertIn("SSH", table)
+        self.assertIn("Latency", table)
         self.assertIn("180.0 ms", table)
         self.assertTrue(self.recent.called)
 

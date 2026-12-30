@@ -100,6 +100,44 @@ def flex_wait(value):
     raise argparse.ArgumentTypeError("Use 0s or a wait between 90s and 2h")
 
 
+def plan_table(report):
+    """Format ranked placements without changing the per-zone JSON report."""
+    # Coalesce only adjacent, otherwise identical choices. JSON keeps every zone.
+    def group_key(row):
+        if "usd_per_hour" not in report:
+            return row
+        return {k: v for k, v in row.items() if k not in ("zone", "checked_at")}
+
+    data = []
+    first = 1
+    for _, same in groupby(report["ranked"], group_key):
+        rows = list(same)
+        row = rows[0]
+        last = first + len(rows) - 1
+        zones = row["zone"]
+        if last > first:
+            suffixes = ",".join(item["zone"].rsplit("-", 1)[1] for item in rows)
+            zones = row["region"] + "-{" + suffixes + "}"
+        spot = row["estimated_spot_seconds"]
+        data.append(
+            {
+                "Rank": str(first) if first == last else f"{first}–{last}",
+                "Zones": zones,
+                "City": row.get("city", ""),
+                "Distance": pricing.distance(row),
+                "Latency": latency.label(row),
+                "Cost": pricing.hourly_label(row, report["model"]),
+                "Obtainable": f"{row['obtainability']:.0%}"
+                if row["obtainability"] is not None
+                else "",
+                "Forecast": pricing.compact_time(spot) if spot is not None else "",
+                "NAT": network.summary(row["network"]),
+            }
+        )
+        first = last + 1
+    return pricing.columns(data, left={"Zones", "City", "NAT"})
+
+
 def show_plan(report, *, github=None):
     """Explain placement and image choices before admission."""
     model = report["model"].replace("_", "-").capitalize()
@@ -144,44 +182,9 @@ def show_plan(report, *, github=None):
     else:
         print("\nNo eligible zones.")
 
-    # Coalesce only adjacent, otherwise identical choices. JSON keeps every zone.
-    def group_key(row):
-        if "usd_per_hour" not in report:
-            return row
-        return {k: v for k, v in row.items() if k not in ("zone", "checked_at")}
-
-    gateways = {network.summary(row["network"]) for row in report["ranked"]}
-    data = []
-    first = 1
-    for _, same in groupby(report["ranked"], group_key):
-        rows = list(same)
-        row = rows[0]
-        last = first + len(rows) - 1
-        zones = row["zone"]
-        if last > first:
-            suffixes = ",".join(item["zone"].rsplit("-", 1)[1] for item in rows)
-            zones = row["region"] + "-{" + suffixes + "}"
-        spot = row["estimated_spot_seconds"]
-        data.append(
-            {
-                "Rank": str(first) if first == last else f"{first}–{last}",
-                "Zones": zones,
-                "City": row.get("city", ""),
-                "Distance": pricing.distance(row),
-                "USD/h": f"{row['compute_usd_per_hour']:.5f}"
-                if "compute_usd_per_hour" in row
-                else "",
-                "SSH": latency.label(row),
-                "Obtainable": f"{row['obtainability']:.0%}"
-                if row["obtainability"] is not None
-                else "",
-                "Forecast": pricing.compact_time(spot) if spot is not None else "",
-                "NAT": network.summary(row["network"]) if len(gateways) > 1 else "",
-            }
-        )
-        first = last + 1
-    for line in pricing.columns(data, left={"Zones", "City", "NAT"}):
+    for line in plan_table(report):
         print(line)
+    gateways = {network.summary(row["network"]) for row in report["ranked"]}
     for diagnostic in dict.fromkeys(
         row["source"] for row in report["ranked"]
         if row.get("obtainability") is None and row["source"] not in (
@@ -529,7 +532,7 @@ def _parse_command(argv):
         p.add_argument(
             "--plan",
             action="store_true",
-            help="Preview placement, compute prices, image and networking without creating resources",
+            help="Preview placement, hourly compute cost in USD, SSH latency, image and networking without creating resources",
         )
         p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
         if kind == "gpu":

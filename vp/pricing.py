@@ -600,7 +600,7 @@ def columns(rows, *, left):
     """Choose one layout for the entire table, including missing observations."""
     if not rows:
         return []
-    keys = [k for k in rows[0] if any(row[k] for row in rows)]
+    keys = list(rows[0])
     widths = {k: max(len(k), *(len(row[k]) for row in rows)) for k in keys}
     limit = shutil.get_terminal_size(fallback=(120, 24)).columns
 
@@ -617,23 +617,10 @@ def columns(rows, *, left):
             for k in keys
         ).rstrip()
 
-    labels = {k: k for k in keys}
-    shared = []
-    for key in ("Forecast", "Obtainable"):
-        if fits():
-            break
-        if key in keys and all(row[key] == rows[0][key] for row in rows):
-            shared.append(f"{key}  {rows[0][key]}")
-            keys.remove(key)
     if not fits():
         gap = " "
     if fits():
-        return [
-            line(labels),
-            *map(line, rows),
-            *(["  ·  ".join(shared)] if shared else []),
-        ]
-    keys = list(labels)
+        return [line({k: k for k in keys}), *map(line, rows)]
 
     # At phone widths, align labels vertically instead of splitting individual rows.
     lines = []
@@ -695,7 +682,7 @@ def table(report):
                 "Region": region,
                 "City": row.get("city") or locations.REGIONS.get(region, ("",))[0],
                 "Distance": distance(row),
-                "SSH": latency.label(row),
+                "Latency": latency.label(row),
                 "Spot": money(spot),
                 "Standard": money(standard),
                 "Save": savings,

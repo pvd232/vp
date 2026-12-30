@@ -90,7 +90,7 @@ EXAMPLES = {
         ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),
         ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two attached GPUs on your configured machine"),
         ("gpu --machine a3-highgpu-1g --region us-central1 --plan", "Preview a Google Cloud GPU machine type"),
-        ("gpu --machine n1-standard-8 --gpu nvidia-tesla-t4", "Preview an attached accelerator"),
+        ("gpu --machine n1-highmem-8 --gpu nvidia-tesla-t4 --plan", "Preview an attached accelerator"),
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
         (
