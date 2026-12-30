@@ -559,16 +559,22 @@ def placement(cloud, req, *, regions=None, refresh=False):
         if rate is not None:
             row["rate_model"] = model
             row["compute_usd_per_hour"] = rate
-    # Stable sorting preserves the advisor's order for tied or missing rates.
-    rows.sort(
-        key=lambda row: (
+
+    def rank(row):
+        # Unknown advice gets the middle forecast. Never invent an observed value.
+        probability = row.get("obtainability")
+        if probability is None:
+            probability = 0.5
+        ms = row.get("ssh_rtt_ms", row.get("estimated_ssh_rtt_ms", 100))
+        rate = row.get("compute_usd_per_hour", math.inf)
+        score = rate / probability * (1 + 0.15 * ms / (ms + 100)) if probability else math.inf
+        return (
+            score,
             bool(req.prefer_ready_network and row["network"]["create"]),
-            req.kind == "cpu" and row.get("latency_fallback", False),
-            row.get("compute_usd_per_hour", math.inf),
             bool(req.data_region and req.data_region != row["region"]),
-            req.kind == "gpu" and row.get("latency_fallback", False),
         )
-    )
+
+    rows.sort(key=rank)
     return report
 
 

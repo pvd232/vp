@@ -57,7 +57,6 @@ class LocalTimings(unittest.TestCase):
             for region in (WEST, "us-south1", "us-west2", "asia-east1")
         ]
         latency.annotate(rows)
-        self.assertTrue(rows[0]["latency_fallback"])
         self.assertIn("~", latency.label(rows[0]))
         self.assertAlmostEqual(
             rows[0]["estimated_ssh_rtt_ms"],
@@ -72,16 +71,16 @@ class LocalTimings(unittest.TestCase):
         latency.annotate(direct)
         self.assertEqual(direct, [{"region": WEST, "ssh_rtt_ms": 65}])
 
-    def test_sparse_or_unhelpful_fit_and_uncertainty_at_threshold(self):
+    def test_sparse_or_unhelpful_fit_and_interpolation(self):
         self.assertIsNone(latency.fit([(0, 10), (1, 20), (2, 40), (2, 40)]))
         self.assertIsNone(latency.fit([(0, 40), (1, 30), (2, 20), (3, 10)]))
         self.assertIsNone(latency.fit([(0, 10), (1, 60), (2, 5), (3, 40)]))
         for region in (EAST, "us-east5", MID, "us-west2"):
             latency.record(region, [20])
-        with patch.object(latency, "fit", return_value=(0.04, 15, 12)):
+        with patch.object(latency, "fit", return_value=(0.04, 15)):
             rows = [{"region": WEST}]
             latency.annotate(rows)
-            self.assertGreater(rows[0]["estimated_ssh_rtt_ms"], latency.LIMIT_MS)
+            self.assertGreater(rows[0]["estimated_ssh_rtt_ms"], 100)
             self.assertNotIn("latency_fallback", rows[0])
 
     def test_real_subprocess_and_wrong_host(self):
@@ -160,7 +159,7 @@ class PricedPlacement(unittest.TestCase):
             for row in pricing.placement(self.cloud, req or self.req)["ranked"]
         ]
 
-    def test_launch_prefers_verified_existing_gateway_without_degrading_capacity(self):
+    def test_ready_gateway_breaks_score_ties_only(self):
         from dataclasses import replace
 
         original = self.plan.side_effect
@@ -169,13 +168,28 @@ class PricedPlacement(unittest.TestCase):
             report = original(*args, **kwargs)
             for row in report["ranked"]:
                 row["network"]["create"] = row["region"] != EAST
+                row["obtainability"] = 0.9
+            report["ranked"].reverse()
             return report
 
         self.plan.side_effect = gateway
         req = replace(Request("gpu", "SPOT", 3600), prefer_ready_network=True)
+        self.assertEqual(self.order(req)[0], WEST)
+        self.rates[WEST]["spot"] = self.rates[EAST]["spot"]
+        self.rates[MID]["spot"] = 0.06
         self.assertEqual(self.order(req)[0], EAST)
         self.assertEqual(set(self.order(req)), {EAST, WEST, MID})
         self.assertEqual(self.order(replace(req, prefer_ready_network=False))[0], WEST)
+
+    def test_price_and_capacity_dominate_latency(self):
+        self.recent.return_value = {WEST: 329.5, EAST: 1}
+        for kind in ("cpu", "gpu"):
+            req = Request(kind, "SPOT", 3600)
+            self.rates[WEST]["spot"] = 0.01090
+            self.rates[EAST]["spot"] = 0.02518
+            self.assertEqual(self.order(req)[0], WEST)
+            self.rates[WEST]["spot"] = 0.023
+            self.assertEqual(self.order(req)[0], EAST)
 
     def test_model_price_first_and_advisor_order_for_ties(self):
         self.assertEqual(self.order(), [WEST, MID, EAST])
@@ -192,19 +206,19 @@ class PricedPlacement(unittest.TestCase):
         self.recent.return_value = {EAST: 25, WEST: 100}
         self.assertEqual(self.order(), [WEST, MID, EAST])
         self.recent.return_value[WEST] = 100.1
-        self.assertEqual(self.order(), [MID, EAST, WEST])
+        self.assertEqual(self.order(), [WEST, MID, EAST])
         report = pricing.compare(self.cloud, "cpu")
         self.assertEqual([r["region"] for r in report["ranked"]], self.order())
         self.assertEqual(
-            json.loads(json.dumps(report))["ranked"][0]["compute_usd_per_hour"], 0.03
+            json.loads(json.dumps(report))["ranked"][0]["compute_usd_per_hour"], 0.01
         )
         table = pricing.table(report)
         with redirect_stdout(io.StringIO()) as text:
             cli.show_plan(report)
         for output in (table, text.getvalue()):
             self.assertLess(output.index(MID), output.index(EAST))
-            self.assertLess(output.index(EAST), output.index(WEST))
-            self.assertIn("100.1 ms fallback", output)
+            self.assertLess(output.index(WEST), output.index(MID))
+            self.assertIn("100.1 ms", output)
 
     def test_preview_groups_identical_neighbors_without_collapsing_json(self):
         report = pricing.placement(self.cloud, self.req)
@@ -297,11 +311,11 @@ class PricedPlacement(unittest.TestCase):
         self.assertEqual([r["region"] for r in report["ranked"]], [EAST, WEST, MID])
         self.assertFalse(any("compute_usd_per_hour" in r for r in report["ranked"]))
 
-    def test_catalog_failure_keeps_eligible_zones_and_latency_groups(self):
+    def test_catalog_failure_keeps_advisor_order(self):
         self.prices.side_effect = OSError("offline")
         self.assertEqual(self.order(), [EAST, WEST, MID])
         self.recent.return_value = {EAST: 150}
-        self.assertEqual(self.order(), [WEST, MID, EAST])
+        self.assertEqual(self.order(), [EAST, WEST, MID])
         self.assertEqual(
             pricing.placement(self.cloud, self.req)["pricing_error"], "offline"
         )

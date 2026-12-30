@@ -110,18 +110,16 @@ Run `vp gpu list asia-east1` to list GPU types and their zones in one region. Ad
 
 Use `vp spot cpu` or `vp spot gpu` to compare Spot and Standard prices. Preview the launch order with `vp cpu --spot --plan` or `vp gpu --standard --duration 8h --plan`. CPU and GPU workers default to interruptible Spot capacity. Use `--standard` for uninterrupted scheduling or leases under one hour. CPUs default to US regions. GPUs search all regions returned by Compute Engine. Limit the search with `--region us` or a specific region. Set `gcp.regions` to change the search area. A pinned zone or region still receives a price lookup and, where supported, capacity advice. Use `vp spot gpu --region asia-east1` to check both rates for one region.
 
-The CLI discovers machine availability and checks networking. Compute Engine decides quota, hardware compatibility and admission. Capacity forecasts rank zones; a missing forecast does not prevent a launch. Launches and their previews prefer eligible regions with a ready NAT gateway, then rank by hourly compute price within each network and latency group. This avoids waiting to create a gateway when a verified one already serves the region, even if creating a new gateway would give a cheaper worker. Capacity advice breaks ties. Zones with missing prices follow priced zones. The standalone `vp spot` comparison remains price-first. If the catalog is unavailable, VP keeps the eligible zones in advisor order within each group.
+The CLI discovers machine availability and checks networking. Compute Engine decides quota, hardware compatibility and admission. CPU and GPU plans, launches and Spot comparisons minimize hourly compute price divided by obtainability, multiplied by `1 + 0.15 × ms / (ms + 100)`. Latency adds at most 15% to the ranking score and never changes the quote. Missing forecasts use 50% and unknown latency uses 100 ms for ranking only. Zero probability and missing prices sort last. Ready gateways on launch and preview, data locality and advisor order break ties.
 
 VP discovers hourly machine prices from Google Cloud’s regional pricing tables, including Spot, Standard and Flex-start rates when published. Machine types without published totals use Compute machine metadata and unambiguous components from the public Cloud Billing catalog, which also supplies separately attached GPU and boot disk rates. Unpublished or ambiguous prices remain unavailable; placement still uses provider eligibility and capacity forecasts. Plan prices exclude disks and networking. `vp cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
 
-### CPU latency
-
-Only CPU placement moves regions above 100 ms to a fallback group after all other regions. Unknown latency carries no penalty. Each group follows the same price ranking.
+### CPU and GPU latency
 
 Setup reuses a private, launch-scoped IAP SSH connection and closes it before
 publishing the shortcut. The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/vp/ssh-rtt-v1` to reset after a network change.
 
-A tilde on an SSH time marks a prediction. VP fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A prediction moves a region to fallback only if it exceeds 100 ms by more than the largest held-out error. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
+A tilde on an SSH time marks a prediction. VP fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 
 ## Check your workers
 
