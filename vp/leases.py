@@ -366,10 +366,18 @@ def release(cloud, name, *, require_absent=False):
     record = json.loads(path.read_text())
     check_lease(record, name, project=cloud.project, owner=owner)
     scope = "/zones/" + record["zone"]
-    vm, disk = resources(cloud, scope, name)
-    if vm:
-        if require_absent:
+
+    def release_resources():
+        vm, disk = resources(cloud, scope, name)
+        if require_absent and vm:
+            # A later disappearance cannot restore evidence from before this sighting.
+            if record.get("handoff", {}).pop("empty_save", None) is not None:
+                save(record)
             raise RuntimeError("GPU is present again. Retry release for a fresh save.")
+        return vm, disk
+
+    vm, disk = release_resources()
+    if vm:
         verify(record, vm, disk, project=cloud.project, owner=owner)
         if record.get("build_source"):
             target = cloud.call(f"{scope}/disks/{name}-target")
@@ -387,7 +395,7 @@ def release(cloud, name, *, require_absent=False):
         raise RuntimeError(f"Create outcome still unknown. Inspect {path}")
     progress.stage(f"Confirming removal of {_vm_label(record)} and disks")
     for _ in range(30):
-        vm, disk = resources(cloud, scope, name)
+        vm, disk = release_resources()
         if vm:
             progress.stage("Waiting for VM removal")
         elif disk:

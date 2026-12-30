@@ -547,11 +547,34 @@ class Regional(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "fresh save"),
         ):
             self.release()
+        self.assertNotIn("empty_save", self.read()["handoff"])
         self.save.side_effect = RuntimeError("admission failed")
         with self.assertRaisesRegex(RuntimeError, "admission failed"):
             self.release()
         self.assertEqual(self.save.call_count, 2)
         self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+
+    def test_empty_reconciliation_rejects_gpu_during_removal_confirmation(self):
+        self.interrupted_empty_release()
+        self.cloud.vm["lastStartTimestamp"] = "2026-11-13T12:02:00Z"
+        absent = (None, None)
+        live = (self.cloud.vm, self.cloud.disk)
+        with (
+            patch.object(
+                leases, "resources", side_effect=[absent, absent, live, absent]
+            ),
+            patch.object(leases.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, "fresh save"),
+        ):
+            self.release()
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.cloud.vm = self.cloud.disk = None
+        with self.assertRaisesRegex(RuntimeError, "expired without confirmed handoff"):
+            self.release()
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+        self.save.assert_called_once()
+        regional.supervise.assert_not_called()
 
     def test_no_transfer_without_durable_admission(self):
         self.launch()
