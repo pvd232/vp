@@ -249,7 +249,9 @@ class ExampleInvocations(unittest.TestCase):
             self.effects["gcp_setup.worker_is_owner"].assert_called_once_with(self.cloud)
             self.effects["gcp_setup.set_worker_owner"].assert_not_called()
             return
-        if command == "init" and ("--owner" in words or "--worker" in words):
+        if "--handoff" in words or (
+            command == "init" and ("--owner" in words or "--worker" in words)
+        ):
             self.assertEqual(self.effects["config.resolve"].call_count, 2)
             self.effects["config.resolve"].assert_called_with(gcp_project=None)
         else:
@@ -1595,8 +1597,19 @@ class ExampleInvocations(unittest.TestCase):
             for mock in [self.client, *self.effects.values()]:
                 mock.reset_mock()
             out, err = io.StringIO(), io.StringIO()
+            if "--handoff" in words:
+                self.effects["worker.prepare"].return_value = replace(
+                    self.source,
+                    viper_manifest=(
+                        b'[viper_cloud]\nprovider="gcs"\nbucket="demo-bucket"\n'
+                        b'[storage]\ndestination="viper://owner/demo"\n'
+                    ),
+                )
+            else:
+                self.effects["worker.prepare"].return_value = self.source
             with (
                 self.subTest(command=command),
+                patch("vp.regional.load", return_value={"disk_gib": 120}) as handoff,
                 patch.object(sys, "argv", ["vp", *words]),
                 redirect_stdout(out),
                 redirect_stderr(err),
@@ -1606,6 +1619,13 @@ class ExampleInvocations(unittest.TestCase):
                 except SystemExit as stop:
                     self.assertEqual(stop.code, 0, err.getvalue())
                 self.check_route(words)
+                if "--handoff" in words:
+                    handoff.assert_called_once_with(
+                        self.cloud, Path(words[words.index("--handoff") + 1])
+                    )
+                    self.assertIn("120 GiB retained workspace", out.getvalue())
+                else:
+                    handoff.assert_not_called()
                 if "--json" in words:
                     result = json.loads(out.getvalue())
                     self.assertIsInstance(result, (list, dict))

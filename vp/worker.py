@@ -567,6 +567,7 @@ _MODULES = (
     "publisher",
     "receipt",
     "recovery",
+    "regional",
     "restore",
     "seed",
     "source_cache",
@@ -587,6 +588,7 @@ def tools():
         "install_lean.sh",
         "project_seed.sh",
         "claim_cache.sh",
+        "regional.sh",
         "sync_environment.sh",
         "worker.sh",
     )
@@ -771,9 +773,23 @@ def install(
         + ("VP_REQUIRE_OFFLINE=1 " if exact_seed else "")
         + ("VP_CACHE_DISK=1 " if vm.get("cache_image") else "")
         + (
-            "VP_TUNNEL_RESOURCE=" + shlex.quote(tunnel)
-            + " VP_TUNNEL_INSTANCE=" + shlex.quote(str(vm["id"])) + " "
-            if tunnel else ""
+            "VP_STAGE_BUCKET="
+            + shlex.quote(vm["handoff"]["bucket"])
+            + " "
+            + "VP_STAGE_REPOSITORY="
+            + shlex.quote(vm["handoff"]["repository"])
+            + " "
+            if vm.get("handoff")
+            else ""
+        )
+        + (
+            "VP_TUNNEL_RESOURCE="
+            + shlex.quote(tunnel)
+            + " VP_TUNNEL_INSTANCE="
+            + shlex.quote(str(vm["id"]))
+            + " "
+            if tunnel
+            else ""
         )
         + "bash vp/scripts/worker.sh "
         + shlex.join(args)

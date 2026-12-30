@@ -1,0 +1,593 @@
+"""Exercise private staging, exclusive transfer and lease replay entirely in memory."""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from tests import test_preemption
+from tests.test_vp import GATEWAY, GPU, Simulated, placement
+from tests.test_worker import WorkerCase
+from vp import leases, lifecycle, network, preempt, project, regional
+from vp.ownership import attribute, owner_id
+
+OPTIONS = {
+    "service_account": "vp-continuation@example-project.iam.gserviceaccount.com",
+    "disk_gib": 120,
+    "image": "projects/example-project/global/images/regional-safe",
+    "image_id": "456",
+    "repository": "approved/data",
+    "token_secret": "projects/example-project/secrets/hub/versions/7",
+}
+ZONE = "asia-east1-a"
+OPERATION = "b" * 32
+
+
+class RegionalCloud(Simulated):
+    def __init__(self):
+        super().__init__()
+        self.cpu_boot = self.work = self.cpu = self.bucket = None
+        self.items = []
+        self.events = []
+        self.requests = []
+        self.guest = None
+        self.policy = {"etag": "abc", "bindings": []}
+        self.insertion = {"name": "cpu-insert", "status": "PENDING", "targetId": "99"}
+
+    def link(self, path):
+        return f"https://www.googleapis.com/compute/v1/projects/{self.project}{path}"
+
+    def call(self, path, method="GET", body=None, missing=False):
+        if path.endswith(OPTIONS["image"]):
+            return {"id": "456", "status": "READY"}
+        if "/disks?requestId=" in path:
+            self.cpu_boot = dict(
+                body,
+                id="1001",
+                status="READY",
+                sourceImageId="456",
+                selfLink=self.link(f"/zones/{ZONE}/disks/" + body["name"]),
+                users=[],
+            )
+            return {"name": "boot"}
+        if "/disks/vp-continue-" in path:
+            return self.cpu_boot
+        if path.startswith(project.STORAGE):
+            if method == "POST":
+                self.events.append("bucket")
+                self.bucket = dict(
+                    body,
+                    timeCreated="first",
+                    projectNumber="123",
+                    locationType="region",
+                )
+                return self.bucket
+            if "/o?" in path:
+                return {"items": self.items}
+            if "/iam" in path:
+                if method == "PUT":
+                    self.policy = body
+                return self.policy
+            return self.bucket
+        if path.endswith("-work"):
+            return self.work
+        if "/operations/" in path:
+            return self.insertion
+        if "detachDisk" in path:
+            self.events.append("detach")
+            self.vm["disks"].pop()
+            self.work["users"] = []
+            return {"name": "detach"}
+        if "vp-continue-" in path:
+            if "getGuestAttributes" in path:
+                return self.guest
+            if method == "DELETE":
+                self.events.append("retire")
+                self.cpu = None
+                self.work["users"] = []
+                return {"name": "retire"}
+            if method == "POST":
+                self.events.append("restart")
+                return {"name": "restart"}
+            return self.cpu
+        if method == "POST" and "instances?" in path:
+            if body["name"].startswith("vp-continue-"):
+                self.events.append("insert")
+                self.requests.append((path, body))
+                return self.insertion
+            self.events.append("gpu")
+            result = super().call(path, method, body, missing)
+            self.vm.update(zone=ZONE, status="RUNNING")
+            extra = self.vm["disks"][-1]
+            init = extra["initializeParams"]
+            extra["source"] = self.link(f"/zones/{ZONE}/disks/" + init["diskName"])
+            self.work = {
+                "name": init["diskName"],
+                "selfLink": extra["source"],
+                "zone": ZONE,
+                "id": "77",
+                "sizeGb": init["diskSizeGb"],
+                "labels": init["labels"],
+                "users": [self.link(f"/zones/{ZONE}/instances/" + body["name"])],
+            }
+            return result
+        if method == "DELETE":
+            self.events.append("release")
+        return super().call(path, method, body, missing)
+
+    def boot(self):
+        self.cpu = copy.deepcopy(self.requests[-1][1])
+        self.cpu.update(id="99", status="TERMINATED", lastStartTimestamp="start")
+        self.cpu["disks"][0]["source"] = self.link(
+            f"/zones/{ZONE}/disks/" + self.cpu["name"]
+        )
+        self.work["users"] = [self.link(f"/zones/{ZONE}/instances/" + self.cpu["name"])]
+
+        self.cpu_boot["users"] = self.work["users"]
+
+
+class Regional(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.enterContext(patch.object(leases, "STATE", Path(tmp.name)))
+        self.enterContext(patch.object(network, "ensure", return_value=GATEWAY))
+        self.enterContext(patch.object(project, "project_number", return_value="123"))
+        self.cloud = RegionalCloud()
+        self.enterContext(
+            patch.object(
+                lifecycle,
+                "inventory",
+                side_effect=lambda _: [self.cloud.vm] if self.cloud.vm else [],
+            )
+        )
+        self.enterContext(patch.object(lifecycle, "clear"))
+        self.enterContext(patch.object(regional, "supervise"))
+        self.unmount = self.enterContext(
+            patch.object(
+                regional,
+                "_unmount",
+                side_effect=lambda *_: self.cloud.events.append("unmount"),
+            )
+        )
+        self.save = self.enterContext(
+            patch.object(
+                lifecycle, "save_one", return_value="saved · 123 · handoff " + OPERATION
+            )
+        )
+
+    def launch(self):
+        record = leases.admit(
+            self.cloud,
+            GPU,
+            {
+                "project": self.cloud.project,
+                "code_project": "rico",
+                "handoff": OPTIONS,
+                "ranked": [placement(ZONE)],
+                "excluded": {},
+            },
+        )
+        self.path = leases.path_for(record["name"], owner_id(self.cloud))
+        self.name = record["name"]
+        return record
+
+    def read(self):
+        return json.loads(self.path.read_text())
+
+    def release(self):
+        lifecycle.manage(self.cloud, "release", self.name)
+
+    def test_release(self):
+        stage = self.launch()["handoff"]
+        self.assertEqual(self.cloud.bucket["location"], "asia-east1")
+        self.assertEqual(stage["disk_id"], "77")
+        self.assertFalse(self.cloud.vm["disks"][-1]["autoDelete"])
+        self.assertNotIn(OPTIONS["token_secret"], str(self.cloud.vm))
+        self.release()
+        self.assertTrue(self.save.call_args.kwargs["handoff"])
+        self.assertEqual(
+            self.cloud.events,
+            ["gpu", "bucket", "unmount", "detach", "insert", "release"],
+        )
+        self.assertEqual(self.read()["status"], "released")
+        self.assertEqual(self.read()["handoff"]["operation"], OPERATION)
+        path, cpu = self.cloud.requests[0]
+        self.assertTrue(path.startswith(f"/zones/{ZONE}/instances?"))
+        self.assertEqual(cpu["serviceAccounts"][0]["email"], OPTIONS["service_account"])
+        self.assertFalse(cpu["disks"][1]["autoDelete"])
+        self.assertEqual(cpu["disks"][1]["source"], stage["source"])
+        self.assertNotIn("accessConfigs", cpu["networkInterfaces"][0])
+        script = attribute(cpu, "startup-script")
+        self.assertIn("VIPER_HF_TOKEN_SECRET=" + OPTIONS["token_secret"], script)
+        self.assertIn(
+            'viper.execution._offload_worker "$root" --regional "$VP_OPERATION"', script
+        )
+        self.assertIn("export VIPER_STAGING_BUCKET=" + stage["bucket"], script)
+        self.assertIn("/opt/vp-regional/bin/python", script)
+        self.assertNotIn(".venv", script)
+        self.assertIn("noexec,nosuid,nodev", script)
+        subprocess.run(["bash", "-n"], input=script, text=True, check=True)
+        self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.save.assert_called_once()
+
+    def test_stage_rejects(self):
+        record = self.launch()
+        for item, mutation in [
+            (self.cloud.bucket, {"location": "US"}),
+            (self.cloud.bucket, {"locationType": "dual-region"}),
+            (self.cloud.bucket, {"timeCreated": "replacement"}),
+            (self.cloud.work, {"zone": "asia-east1-c"}),
+            (self.cloud.work, {"id": "88"}),
+            (self.cloud.work, {"multiWriter": True}),
+            (self.cloud.work, {"users": [*self.cloud.work["users"], "second"]}),
+            (self.cloud.vm["disks"][-1], {"autoDelete": True}),
+            (self.cloud.vm["disks"][-1], {"mode": "READ_ONLY"}),
+        ]:
+            with self.subTest(mutation=mutation), patch.dict(item, mutation):
+                with self.assertRaises(RuntimeError):
+                    self.release()
+                self.save.assert_not_called()
+        self.assertEqual(self.cloud.removals, 0)
+        self.assertEqual(self.read(), record)
+
+    def test_replica_zones(self):
+        stage = {
+            "scope": "/regions/asia-east1",
+            "region": "asia-east1",
+            "cpu_zone": "asia-east1-b",
+        }
+        disk = {"region": "asia-east1", "replicaZones": [ZONE, "asia-east1-b"]}
+        regional.check_placement(stage, disk, ZONE)
+        for zone in ("asia-east1-c", "us-east1-a"):
+            with self.assertRaises(RuntimeError):
+                regional.check_placement(dict(stage, cpu_zone=zone), disk, ZONE)
+
+    def test_nonempty_stage_blocks_launch(self):
+        self.cloud.items = [{"name": "stale"}]
+        with self.assertRaisesRegex(RuntimeError, "empty"):
+            self.launch()
+        self.assertEqual(self.cloud.removals, 1)
+        self.assertFalse(self.cloud.policy["bindings"])
+
+    def test_no_ambient_or_shared_identity(self):
+        for change in (
+            {"service_account": self.cloud.service_account},
+            {"token_secret": "hf_test"},
+            {"token": "never"},
+            {"disk_gib": False},
+        ):
+            with self.assertRaises(ValueError):
+                regional.settings(self.cloud, {**OPTIONS, **change})
+
+    def test_no_transfer_without_durable_admission(self):
+        self.launch()
+        for message in (
+            "partial · saved · 123 · handoff " + OPERATION,
+            "saved · 123",
+            "skipped · clean checkout",
+            "saved · handoff bogus",
+        ):
+            self.save.return_value = message
+            with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                self.release()
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+        self.assertNotIn("operation", self.read()["handoff"])
+
+    def test_replay_after_unmount_failure(self):
+        self.launch()
+        self.unmount.side_effect = RuntimeError("busy")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            self.release()
+        self.assertEqual(self.cloud.removals, 0)
+        self.unmount.side_effect = None
+        self.release()
+        self.save.assert_called_once()
+        self.assertEqual(len(self.cloud.requests), 1)
+
+    def test_retry_after_gpu_release(self):
+        self.launch()
+        self.release()
+        self.cloud.insertion.update(status="DONE", error={"message": "stockout"})
+        with patch.object(self.cloud, "call", wraps=self.cloud.call) as call:
+
+            def replace_failed(path, method="GET", body=None, **kwargs):
+                if "/operations/" in path:
+                    return {"status": "DONE", "error": {"message": "failed"}}
+                return RegionalCloud.call(self.cloud, path, method, body, **kwargs)
+
+            call.side_effect = replace_failed
+            self.cloud.insertion = {"name": "second", "targetId": "99"}
+            self.release()
+        first, second = self.cloud.requests
+        self.assertNotEqual(first[0], second[0])
+        self.assertEqual(first[1], second[1])
+        self.save.assert_called_once()
+        self.cloud.boot()
+        self.cloud.guest = {"variableValue": f"75\nRetry after {time.time() + 1000}"}
+        self.release()
+        self.assertNotIn("restart", self.cloud.events)
+        self.cloud.guest = {"variableValue": "75\nRetry after 1"}
+        self.release()
+        self.assertEqual(self.cloud.events.count("restart"), 1)
+        self.cloud.guest = {"variableValue": "0\ncomplete"}
+        self.release()
+        self.assertEqual(self.cloud.events.count("retire"), 1)
+        self.assertEqual(self.read()["handoff"]["cpu_exit"], 0)
+        self.assertEqual(self.cloud.work["id"], "77")
+
+    def test_refuse_replaced_cpu_or_extra_writer(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        self.cloud.guest = {"variableValue": "0"}
+        for obj, change in (
+            (self.cloud.cpu, {"id": "100"}),
+            (self.cloud.work, {"users": ["changed"]}),
+            (self.cloud.cpu["disks"][-1], {"autoDelete": True}),
+        ):
+            with patch.dict(obj, change), self.assertRaises(RuntimeError):
+                self.release()
+        self.assertNotIn("retire", self.cloud.events)
+
+    def test_explicit_private_config(self):
+        from vp import cli
+
+        path = leases.STATE.resolve() / "settings.json"
+        _, args = cli.parse_cli(["gpu", "demo", "--handoff", str(path)])
+        self.assertEqual(args.handoff, path)
+        self.assertIsNone(cli.parse_cli(["gpu", "demo"])[1].handoff)
+        path.write_text(json.dumps(OPTIONS))
+        path.chmod(0o600)
+        self.assertEqual(regional.load(self.cloud, path), OPTIONS)
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            regional.load(self.cloud, path)
+        path.chmod(0o600)
+        path.write_text(json.dumps(dict(OPTIONS, image_id="789")))
+        with self.assertRaisesRegex(ValueError, "image"):
+            regional.load(self.cloud, path)
+        path.write_text(json.dumps(OPTIONS))
+        (path.parent / ".git").mkdir()
+        with self.assertRaises(ValueError):
+            regional.load(self.cloud, path)
+
+    def test_credentialed_vm_requires_trusted_image(self):
+        self.launch()
+        self.unmount.side_effect = RuntimeError("busy")
+        with self.assertRaisesRegex(RuntimeError, "busy"):
+            self.release()
+        self.cloud.cpu_boot["sourceImageId"] = "789"
+        with self.assertRaisesRegex(RuntimeError, "boot disk"):
+            self.release()
+        self.assertNotIn("detach", self.cloud.events)
+        self.assertFalse(self.cloud.requests)
+
+    def test_cpu_failure_retains_source(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        self.cloud.guest = {
+            "queryValue": {
+                "items": [{"namespace": "vp", "key": "exit", "value": "1\nfailed"}]
+            }
+        }
+        self.release()
+        self.release()
+        self.assertEqual(self.read()["handoff"]["cpu_exit"], 1)
+        self.assertEqual(self.cloud.events.count("retire"), 1)
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.assertEqual(self.cloud.work["id"], "77")
+
+    def test_lost_insert_response(self):
+        self.launch()
+        original = self.cloud.call
+
+        def lost(path, method="GET", body=None, **kwargs):
+            result = original(path, method, body, **kwargs)
+            if method == "POST" and "/instances?" in path:
+                raise TimeoutError("lost")
+            return result
+
+        with patch.object(self.cloud, "call", side_effect=lost):
+            self.release()
+        self.assertEqual(self.read()["status"], "released")
+        self.release()
+        self.assertEqual(len(self.cloud.requests), 2)
+        self.assertEqual(*self.cloud.requests)
+        self.save.assert_called_once()
+
+    def test_lost_detach_response(self):
+        self.launch()
+        original = self.cloud.wait
+
+        def lost(scope, op, **kwargs):
+            if op["name"] == "detach":
+                raise TimeoutError("lost")
+            return original(scope, op, **kwargs)
+
+        with (
+            patch.object(self.cloud, "wait", side_effect=lost),
+            self.assertRaises(TimeoutError),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.release()
+        self.save.assert_called_once()
+        self.assertEqual(self.cloud.events.count("detach"), 1)
+        self.assertEqual(len(self.cloud.requests), 1)
+
+    def test_lost_cpu_retirement_response(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        self.cloud.guest = {"variableValue": "0\ncomplete"}
+        with (
+            patch.object(self.cloud, "wait", side_effect=TimeoutError("lost")),
+            self.assertRaises(TimeoutError),
+        ):
+            self.release()
+        self.release()
+        self.assertEqual(self.read()["handoff"]["cpu_exit"], 0)
+        self.assertEqual(len(self.cloud.requests), 1)
+
+    def test_gpu_exports_stage_without_cpu_secret(self):
+        from vp import worker
+
+        record = self.launch()
+        stage = record["handoff"]
+        with (
+            patch.object(worker.progress, "run_setup") as run,
+            patch.object(worker.config, "render_for_worker", return_value=""),
+        ):
+            worker.install(
+                (record, ["ssh"], []),
+                self.path,
+                None,
+                cloud=SimpleNamespace(settings=None),
+                seed=False,
+                match="default",
+            )
+        command = run.call_args.args[0][-1]
+        self.assertIn("VP_STAGE_BUCKET=" + stage["bucket"], command)
+        self.assertNotIn(stage["token_secret"], command)
+        self.assertNotIn(stage["service_account"], command)
+        script = regional.SCRIPT.with_name("worker.sh").read_text()
+        self.assertIn('export VIPER_STAGING_BUCKET="$VP_STAGE_BUCKET"', script)
+        self.assertEqual(script.count("Environment=VIPER_STAGING_BUCKET="), 2)
+        self.assertIn("vp/scripts/regional.sh", worker.tools())
+        for name in ("worker.sh", "regional.sh", "continuation.sh"):
+            subprocess.run(["bash", "-n", regional.SCRIPT.with_name(name)], check=True)
+
+
+class Save(WorkerCase):
+    managed = test_preemption.Preemption.managed
+    pointer = test_preemption.Preemption.pointer
+    autosave_fixture = test_preemption.Preemption.autosave_fixture
+    upload_to = test_preemption.Preemption.upload_to
+
+    def setUp(self):
+        super().setUp()
+        self.managed()
+        self.stage = "vp-stage-" + "e" * 32
+        (self.root / "launch-stage").write_text(self.stage + "\napproved/data\n")
+        self.enterContext(patch.dict(os.environ, VIPER_STAGING_BUCKET=self.stage))
+
+    def handoff(self):
+        with patch.dict(
+            os.environ, VP_HANDOFF="1", VIPER_HF_REPOSITORY="approved/data"
+        ):
+            return preempt.save_project("demo", remote=True)
+
+    def test_release_calls_once(self):
+        self.autosave_fixture()
+        self.publish.return_value = "VIPER complete · handoff " + OPERATION
+        self.assertTrue(self.handoff().endswith(" · handoff " + OPERATION))
+        self.publish.assert_called_once_with(
+            self.repo,
+            dry_run=False,
+            revision=self.revision,
+            bucket=self.stage,
+            handoff=True,
+        )
+
+    def test_release_race(self):
+        self.autosave_fixture()
+        self.publish.return_value = "VIPER complete · handoff " + OPERATION
+        backup = preempt.backup
+
+        def race(*args, **kwargs):
+            result = backup(*args, **kwargs)
+            self.pointer()
+            return result
+
+        with (
+            patch.object(preempt, "backup", side_effect=race),
+            self.assertRaisesRegex(RuntimeError, "changed during save"),
+        ):
+            self.handoff()
+        self.publish.assert_called_once()
+
+    def test_rescue_rechecks(self):
+        self.autosave_fixture()
+
+        def late(*args, **kwargs):
+            if kwargs.get("require_complete"):
+                self.pointer()
+            return ""
+
+        self.publish.side_effect = late
+        result = preempt.save_here(automatic=True, emergency=True)
+        self.assertIn("VIPER handoff incomplete", result)
+        self.assertEqual(self.publish.call_count, 2)
+        self.assertTrue(self.publish.call_args.kwargs["require_complete"])
+        self.assertNotIn("verified", " ".join(self.messages))
+
+    def test_stage_binding(self):
+        self.autosave_fixture()
+        with (
+            patch.dict(
+                os.environ, VIPER_HF_REPOSITORY="another/dataset", VP_HANDOFF="1"
+            ),
+            self.assertRaisesRegex(RuntimeError, "binding changed"),
+        ):
+            preempt.save_project("demo", remote=True)
+        self.publish.assert_not_called()
+        preempt.save_here()
+        self.assertTrue(
+            all(
+                call.kwargs["bucket"] == self.stage and not call.kwargs.get("handoff")
+                for call in self.publish.call_args_list
+            )
+        )
+
+    def test_viper_receipt(self):
+        operation = self.repo / ".viper/publications" / OPERATION / "operation.json"
+        operation.parent.mkdir(parents=True)
+        operation.touch()
+        result = SimpleNamespace(
+            status="complete",
+            handoff_operation=operation,
+            pending_operations=0,
+            resident=1,
+            queued=1,
+        )
+
+        def save(*, handoff, expected_target, **kwargs):
+            self.assertTrue(handoff)
+            self.assertEqual(expected_target.repository.bucket, self.stage)
+            return SimpleNamespace(result=result)
+
+        target = (self.stage, "viper", "viper://owner/models")
+        cloud = SimpleNamespace(
+            GcsRepository=SimpleNamespace,
+            PublicationTarget=SimpleNamespace,
+            ViperCloudDestination=SimpleNamespace,
+        )
+        with (
+            patch.dict(
+                sys.modules,
+                {
+                    "viper": SimpleNamespace(api=SimpleNamespace(save=save)),
+                    "viper.cloud": cloud,
+                },
+            ),
+            patch.object(Path, "cwd", return_value=self.repo),
+            patch("builtins.print") as output,
+        ):
+            preempt.save_viper(False, target, handoff=True)
+            self.assertTrue(
+                output.call_args.args[0].endswith(" · handoff " + OPERATION)
+            )
+            operation.unlink()
+            operation.symlink_to(self.config)
+            with self.assertRaisesRegex(RuntimeError, "durable"):
+                preempt.save_viper(False, target, handoff=True)

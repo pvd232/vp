@@ -88,6 +88,10 @@ EXAMPLES = {
     "gpu": [
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
+        (
+            "gpu --handoff ~/.config/vp/handoff.json --plan",
+            "Preview regional VIPER staging and CPU continuation",
+        ),
         ("gpu --bare --ssh --refresh --plan", "Refresh subnet settings and GPU prices"),
         ("gpu --bare --ssh --nat private --plan", "Only show zones with Private Google Access"),
         ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),

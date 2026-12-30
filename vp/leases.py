@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import capacity_advisor as advisor
-from . import network, pricing, progress
+from . import network, pricing, progress, regional
 from .cloud import ApiError, error_message
 from .ownership import attribute, owner_id, owns
 from .ssh_config import PREFIX, role
@@ -60,7 +60,16 @@ def save(record):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(record, indent=2) + "\n")
+    if "handoff" in record:
+        with tmp.open("rb") as saved:
+            os.fsync(saved.fileno())
     os.replace(tmp, path)
+    if "handoff" in record:
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
 
 
 def insert_body(
@@ -299,6 +308,8 @@ def verify(record, vm, disk, *, project, owner):
 
     labels = vm.get("labels")
     attachments = vm.get("disks")
+    stage = record.get("handoff")
+    attached = bool(stage and not stage.get("detached"))
     link = disk.get("selfLink")
     if (
         not isinstance(labels, dict)
@@ -312,9 +323,12 @@ def verify(record, vm, disk, *, project, owner):
         or not isinstance(attachments, list)
         or len(attachments)
         != (2 if record.get("build_source") or record.get("cache_image") else 1)
+        + int(attached)
         or not _attached(attachments[0], link, boot=True)
     ):
         raise RuntimeError("Instance or disk identity changed, refusing to act")
+    if attached:
+        regional.check_attachment(stage, attachments[-1])
     if record.get("build_source"):
         extra = attachments[1]
         if (
@@ -360,6 +374,8 @@ def release(cloud, name):
             if not matches_resource(target, name + "-target", record.get("target_id")):
                 raise RuntimeError("Image target disk was replaced")
         verify_cache_disk(cloud, record)
+        if "handoff" in record and not record["handoff"].get("detached"):
+            regional.verify_gpu(cloud, record, vm)
         progress.stage(f"Deleting {_vm_label(record)} in {record['zone']}")
         op = cloud.call(f"{scope}/instances/{name}", "DELETE")
         result = cloud.wait(scope, op)
@@ -543,6 +559,17 @@ def admit(cloud, req, report, *, check_cancel=None):
         "build_source": req.build_source,
         "nat": req.nat,
     }
+    if "handoff" in report:
+        if (
+            req.kind != "gpu"
+            or req.test_image
+            or req.build_source
+            or not re.fullmatch(
+                r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", report.get("code_project", "")
+            )
+        ):
+            raise ValueError("Regional handoff requires a GPU project")
+        record["handoff"] = regional.settings(cloud, report["handoff"])
     if req.test_image:
         record["test_image"] = True
     if req.cache_image:
@@ -608,15 +635,16 @@ def admit(cloud, req, report, *, check_cancel=None):
         # A healthy Spot forecast has a ranked zone and a cheaper single insert.
         # Use regional admission for unranked Standard capacity or after a
         # verified Spot stockout, when one provider request can avoid more retries.
-        regional = (
+        bulk = (
             req.kind == "gpu"
+            and "handoff" not in record
             and req.model != "FLEX_START"
             and (req.model == "STANDARD" or bool(tried))
             and req.prefer_ready_network
             and region not in regional_tried
             and len(candidates) > 1
         )
-        if not regional:
+        if not bulk:
             tried.add(zone)
         attempt = {
             "placement": candidate,
@@ -627,6 +655,10 @@ def admit(cloud, req, report, *, check_cancel=None):
         }
         record["attempts"].append(attempt)
         record.update(zone=zone, status="requesting", network=gateway)
+        if "handoff" in record:
+            regional.plan(record, zone)
+            if cloud.call(f"{scope}/disks/{name}-work", missing=True):
+                raise RuntimeError("Unexpected existing workspace disk")
         save(record)
         body = insert_body(
             req,
@@ -640,9 +672,11 @@ def admit(cloud, req, report, *, check_cancel=None):
             tunnel_label=tunnel_label,
             queue_seconds=queue_seconds,
         )
+        if "handoff" in record:
+            body["disks"].append(regional.attachment(record, initialize=True))
         if record.get("save_key"):
             body["labels"]["vp-save-key"] = record["save_key"]
-        if regional:
+        if bulk:
             regional_tried.add(region)
             selected = regional_insert(
                 cloud, req, region, candidates, record, attempt, body
@@ -675,6 +709,12 @@ def admit(cloud, req, report, *, check_cancel=None):
                 f"{scope}/disks/{name}-cache", missing=True
             ):
                 raise RuntimeError(f"Partial cache allocation for {name}. No fallback.")
+            if "handoff" in record and cloud.call(
+                f"{scope}/disks/{name}-work", missing=True
+            ):
+                raise RuntimeError(
+                    f"Partial workspace allocation for {name}. No fallback."
+                )
             if queue_seconds:
                 raise RuntimeError(error_message(terminal["error"]))
             print(error_message(terminal["error"]), file=sys.stderr)
@@ -686,6 +726,9 @@ def admit(cloud, req, report, *, check_cancel=None):
         if not disk:
             raise RuntimeError("Boot disk disappeared during allocation")
         record.update(id=vm["id"], disk_id=disk["id"])
+        if "handoff" in record:
+            regional.disk_info(cloud, record, capture=True)
+            save(record)
         verify(record, vm, disk, project=cloud.project, owner=record["owner"])
         if req.build_source:
             record["target_id"] = cloud.call(f"{scope}/disks/{name}-target")["id"]
@@ -702,6 +745,8 @@ def admit(cloud, req, report, *, check_cancel=None):
         save(record)
         try:
             verify_cache_disk(cloud, record, origin=True)
+            if "handoff" in record:
+                regional.verify_gpu(cloud, record, vm)
             if (
                 vm["scheduling"].get("instanceTerminationAction") != "DELETE"
                 or vm["scheduling"]["provisioningModel"] != req.model
@@ -739,6 +784,8 @@ def admit(cloud, req, report, *, check_cancel=None):
             record["deadline"] = deadline(vm)
             # Recheck in case a previous gateway retired while this VM was starting.
             record["network"] = network.ensure(cloud, region, req.nat)
+            if "handoff" in record:
+                regional.provision(cloud, record)
             save(record)
         except Exception:
             release(cloud, name)

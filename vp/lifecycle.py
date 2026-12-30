@@ -3,13 +3,23 @@
 import fcntl
 import json
 import re
+import shlex
 import socket
 import subprocess
 import sys
 import time
 import uuid
 
-from . import accounts, leases, metadata, network, nomenclature, progress, receipt
+from . import (
+    accounts,
+    leases,
+    metadata,
+    network,
+    nomenclature,
+    progress,
+    receipt,
+    regional,
+)
 from .cloud import Cloud, error_message, instances
 from .leases import deadline, timestamp
 from .ownership import owner_id, owns
@@ -607,6 +617,10 @@ def checked(cloud, record):
         raise RuntimeError("VM disappeared. Check vp status before retrying.")
     leases.verify(record, vm, disk, project=cloud.project, owner=owner_id(cloud))
     leases.verify_cache_disk(cloud, record)
+    if "handoff" in record:
+        if record["handoff"].get("operation"):
+            raise RuntimeError("Regional transfer in progress; retry release")
+        regional.verify_gpu(cloud, record, vm)
     sched = vm["scheduling"]
     if (
         sched.get("provisioningModel") != record["model"]
@@ -924,7 +938,7 @@ def local_name():
     return name
 
 
-def save_one(cloud, vm, *, dry_run=False, mode=None, record=None):
+def save_one(cloud, vm, *, dry_run=False, mode=None, record=None, handoff=False):
     """Contact an exact running instance while preserving the user's SSH aliases."""
     from .preempt import save_here
 
@@ -939,6 +953,8 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None):
     if not ident.isdigit():
         raise ValueError("Expected a numeric VM ID")
     if name == local_name():
+        if handoff:
+            raise RuntimeError("Release a regional GPU from its original launcher")
         if mode:
             return save_notifications(mode, ident)
         return save_here(dry_run=dry_run, instance_id=ident)
@@ -958,9 +974,23 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None):
     if mode is not None and mode not in ("watch", "hush", "status"):
         raise ValueError("Unknown save action")
     action = f" {mode}" if mode else ""
+    prefix = ""
+    if handoff:
+        stage = record["handoff"]
+        prefix = (
+            shlex.join(
+                [
+                    "env",
+                    "VP_HANDOFF=1",
+                    "VIPER_STAGING_BUCKET=" + stage["bucket"],
+                    "VIPER_HF_REPOSITORY=" + stage["repository"],
+                ]
+            )
+            + ' bash "$HOME/tools/vp/vp/scripts/regional.sh" seal '
+        )
     command = (
         f'test "$(hostname -s)" = {name} && '
-        f'exec /usr/bin/python3 -IB "$HOME/tools/vp/vp/cli.py" save{action} --instance-id {ident}'
+        f'exec {prefix}/usr/bin/python3 -IB "$HOME/tools/vp/vp/cli.py" save{action} --instance-id {ident}'
         + (" --plan" if dry_run else "")
     )
     result = subprocess.run(
@@ -1001,7 +1031,7 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None):
                 ) from exc
             command = (
                 f'test "$(hostname -s)" = {name} && '
-                f'exec /usr/bin/python3 -IB "$HOME/tools/vp/vp/preempt.py" --confirm-save {ident} {save_id}'
+                f'exec /usr/bin/python3 -IB "$HOME/tools/vp/vp/preempt.py" --confirm-{"handoff" if handoff else "save"} {ident} {save_id}'
             )
             check = subprocess.run(
                 [*ssh, "--verbosity=error", "--command=" + command, *flags],
@@ -1096,12 +1126,27 @@ def save_before_release(cloud, record, name):
     owner = owner_id(cloud)
     leases.check_lease(record, name, project=cloud.project, owner=owner)
     vm, disk = leases.resources(cloud, "/zones/" + record["zone"], name)
+    stage = record.get("handoff")
+    if stage and stage.get("operation"):
+        return  # Resume only the already admitted infrastructure transfer.
     if not vm:
+        if stage:
+            raise RuntimeError(
+                "GPU expired without confirmed handoff; workspace retained"
+            )
         return  # An expired VM can still have a lease to reconcile.
     leases.verify(record, vm, disk, project=cloud.project, owner=owner)
     leases.verify_cache_disk(cloud, record)
     try:
-        result = save_one(cloud, dict(vm, zone=record["zone"]), record=record)
+        if stage:
+            regional.verify_gpu(cloud, record, vm)
+            regional.verify_bucket(cloud, record)
+        result = save_one(
+            cloud,
+            dict(vm, zone=record["zone"]),
+            record=record,
+            **({"handoff": True} if stage else {}),
+        )
         if " · GitHub pending " in result:
             raise RuntimeError(result)
         if result.startswith("partial · "):
@@ -1110,6 +1155,12 @@ def save_before_release(cloud, record, name):
             )
         if result == "skipped · no project" and record.get("code_project"):
             raise RuntimeError("The worker did not find the expected launch project")
+        if stage:
+            admitted = re.search(r" · handoff ([a-f0-9]{32})\Z", result)
+            if not result.startswith("saved · ") or not admitted:
+                raise RuntimeError("Missing durable Viper handoff receipt")
+            stage["operation"] = admitted[1]
+            leases.save(record)
         print(receipt.save(role(name), result), flush=True)
     except ERRORS as error:
         raise RuntimeError(
@@ -1160,10 +1211,15 @@ def manage(cloud, action, target, *, no_save=False):
             )
         if action == "release":
             if not no_save:
-                save_before_release(cloud, record or json.loads(path.read_text()), name)
+                record = record or json.loads(path.read_text())
+                save_before_release(cloud, record, name)
             # A worker can launch a child while the parent is saving or waiting for the lock.
             check_children(name, inventory(cloud))
+            if not no_save and "handoff" in record:
+                regional.transfer(cloud, record)
             released = leases.release(cloud, name)
+            if not no_save and "handoff" in record:
+                regional.supervise(cloud, record)
             clear(cloud, role(name), name)
             print(f"Released {name} and its boot disk.", flush=True)
             gateway = released.get("network") or {}

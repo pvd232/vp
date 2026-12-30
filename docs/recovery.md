@@ -16,6 +16,42 @@ The CLI uses your account and project’s default bucket or a verified project d
 
 Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, VP uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
 
+## Regional GPU handoff
+
+For a fresh GPU checkout with a committed VIPER GCS destination, preview
+`vp gpu --handoff ~/.config/vp/handoff.json --plan`. Remove the plan flag to launch.
+Keep this private JSON file outside Git and set its permissions to 600.
+
+```json
+{
+  "disk_gib": 250,
+  "repository": "owner/dataset",
+  "service_account": "vp-continuation@example-project.iam.gserviceaccount.com",
+  "token_secret": "projects/example-project/secrets/hub/versions/7",
+  "image": "projects/example-project/global/images/vp-regional",
+  "image_id": "1234567890123456789"
+}
+```
+
+Use the immutable decimal ID of a trusted Linux x86-64 image. It must run GCE
+startup scripts and provide a root-owned, non-editable VIPER installation at
+`/opt/vp-regional/bin/python`. Grant the separate CPU identity access to the
+specified secret version. Keep the GPU identity unable to read the secret,
+impersonate the CPU or modify its image and VM. Never put a token in this file.
+The CPU needs outbound HTTPS through Cloud NAT.
+
+VP exports `VIPER_STAGING_BUCKET` on both workers. Source backups still use
+the original recovery bucket. Stop writers and leave the project directory
+before running `vp release gpu` from the launcher. Release seals the public
+mount read-only, verifies the save, transfers the disk in the same zone and
+requests the CPU without waiting for publication. A failed release can leave
+the mount read-only. Spot rescue alone cannot confirm a handoff.
+
+The launcher logs VIPER status beside the lease and supervises retries. If
+interrupted, repeat release with the original GPU VM name, even after deletion.
+The retained workspace disk and bucket can continue to incur charges. Verify
+publication and recovery before retiring them.
+
 ## GitHub sync
 
 Manual saves, scheduled saves, Spot recovery and normal release use the same GitHub procedure. VP prepares a commit from the exact recovery tree and verifies the cloud archive before advancing the local branch. It pushes only the active branch and verifies the remote commit ID. Branch divergence requires reconciliation. A failed push leaves the local commit and recovery archive available.

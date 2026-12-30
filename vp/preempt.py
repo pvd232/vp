@@ -452,11 +452,17 @@ def retry_failed(dry_run):
         time.sleep(2)
 
 
-def save_viper(dry_run, expected, *, require_complete=False):
+def save_viper(dry_run, expected, *, require_complete=False, handoff=False):
     """Delegate to the exact operation behind viper save in the pinned runtime."""
     from viper import api
 
     save = getattr(api, "save", None)
+    if handoff and (
+        dry_run
+        or not callable(save)
+        or not {"handoff", "expected_target"} <= signature(save).parameters.keys()
+    ):
+        raise RuntimeError("VIPER pin cannot perform a regional handoff")
     if not callable(save) or "expected_target" not in signature(save).parameters:
         # Older pins retain their existing journal recovery. State the boundary
         # explicitly: these runtimes cannot save otherwise unqueued objects.
@@ -472,9 +478,31 @@ def save_viper(dry_run, expected, *, require_complete=False):
         repository=GcsRepository(bucket=bucket, prefix=prefix),
         destination=ViperCloudDestination(owner=owner, workspace=workspace),
     )
-    result = save(
-        root=Path.cwd(), plan=dry_run, timeout_seconds=85, expected_target=target
+    response = save(
+        root=Path.cwd(),
+        plan=dry_run,
+        timeout_seconds=85,
+        expected_target=target,
+        **({"handoff": True} if handoff else {}),
     )
+    result = getattr(response, "result", response)
+    receipt = ""
+    if handoff:
+        operation = getattr(result, "handoff_operation", None)
+        if (
+            not isinstance(operation, Path)
+            or result.pending_operations
+            or not re.fullmatch("[a-f0-9]{32}", operation.parent.name)
+            or operation
+            != Path.cwd()
+            / ".viper/publications"
+            / operation.parent.name
+            / "operation.json"
+            or not operation.is_file()
+            or operation.resolve() != operation
+        ):
+            raise RuntimeError("Missing durable VIPER handoff operation")
+        receipt = " · handoff " + operation.parent.name
     expected = "plan" if dry_run else "complete"
     records = getattr(result, "ontology_records", 0)
     bindings = getattr(result, "ontology_bindings", 0)
@@ -485,17 +513,25 @@ def save_viper(dry_run, expected, *, require_complete=False):
         raise RuntimeError("VIPER save incomplete; pause writes and retry")
     print(
         f"VIPER {result.status} · {result.resident} resident · "
-        f"{result.queued} queued · {records} records · {bindings} bindings"
+        f"{result.queued} queued · {records} records · {bindings} bindings{receipt}"
     )
 
 
 def publications(
-    repo, *, dry_run=False, revision=None, bucket=None, require_complete=False
+    repo,
+    *,
+    dry_run=False,
+    revision=None,
+    bucket=None,
+    require_complete=False,
+    handoff=False,
 ):
     """Save all tracked objects at their launch destination, never an edited target."""
     pinned = viper_settings(_manifest(repo, revision or "HEAD", "viper.toml"))
     configured, prefix, destination = pinned
     managed = bool(configured and destination != "local")
+    if handoff and (not managed or dry_run or require_complete):
+        raise RuntimeError("Invalid regional save request")
     operations = any((repo / ".viper/publications").glob("*/operation.json"))
     if managed:
         path = repo / "viper.toml"
@@ -519,6 +555,8 @@ def publications(
             if require_complete
             else ("--viper-save-plan" if dry_run else "--viper-save")
         )
+        if handoff:
+            mode = "--viper-handoff"
     else:
         mode = "--check-publications" if dry_run else "--retry-failed"
     result = subprocess.run(
@@ -540,6 +578,28 @@ def publications(
             "VIPER save or publication check incomplete. Run viper save in the project."
         )
     return result.stdout.strip()
+
+
+def staging_bucket():
+    """Check the worker launch binding separately from source recovery."""
+    marker = launch_root() / "launch-stage"
+    if not marker.exists() and not marker.is_symlink():
+        if os.environ.get("VP_HANDOFF") or os.environ.get("VIPER_STAGING_BUCKET"):
+            raise RuntimeError("Missing regional launch binding")
+        return None
+    if marker.is_symlink() or not marker.is_file():
+        raise RuntimeError("Invalid regional launch binding")
+    bucket, repository = marker.read_text().splitlines()
+    if (
+        not re.fullmatch("vp-stage-[a-f0-9]{32}", bucket)
+        or os.environ.get("VIPER_STAGING_BUCKET") != bucket
+        or (
+            os.environ.get("VP_HANDOFF")
+            and os.environ.get("VIPER_HF_REPOSITORY") != repository
+        )
+    ):
+        raise RuntimeError("Regional launch binding changed")
+    return bucket
 
 
 def save_project(
@@ -603,12 +663,23 @@ def save_project(
         # The publication worker will report the invalid configuration after
         # source recovery. Never invent a cloud destination.
         managed = False
+    stage = staging_bucket()
+    handoff = os.environ.get("VP_HANDOFF") == "1"
+    if stage and (not managed or (handoff and (automatic or dry_run or not remote))):
+        raise RuntimeError("Invalid regional save mode")
+    target = stage or name
+    initial = recovery.pointers(repo) if emergency and managed else None
     if managed and not automatic:
         # Preserve the manual branch/stash guard before causing any cloud work.
         recovery_inputs(repo)
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         uploads = pool.submit(
-            publications, repo, dry_run=dry_run, revision=rev, bucket=name
+            publications,
+            repo,
+            dry_run=dry_run,
+            revision=rev,
+            bucket=target,
+            **({"handoff": True} if handoff else {}),
         )
         if managed and not automatic and not dry_run:
             progress.stage("Saving tracked VIPER objects")
@@ -673,6 +744,20 @@ def save_project(
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
+            if handoff and not re.search(r" · handoff [0-9a-f]{32}\Z", result):
+                raise RuntimeError("Missing regional handoff receipt")
+            if initial is not None:
+                publications(
+                    repo,
+                    dry_run=True,
+                    revision=rev,
+                    bucket=target,
+                    require_complete=True,
+                )
+                if initial != recovery.pointers(repo):
+                    raise RuntimeError("Pointers changed during rescue")
+                if stage:
+                    raise RuntimeError("Spot rescue before regional handoff")
         except (
             RuntimeError,
             OSError,
@@ -682,9 +767,14 @@ def save_project(
         ) as error:
             if automatic:
                 print(f"VIPER publication check failed. {error}", file=sys.stderr)
+                reason = (
+                    "VIPER handoff incomplete"
+                    if emergency and stage
+                    else "VIPER publication incomplete"
+                )
                 if announce:
-                    notify(f"{archive} · VIPER publication incomplete")
-                return f"{saved} · VIPER publication incomplete"
+                    notify(f"{archive} · {reason}")
+                return f"{saved} · {reason}"
             raise RuntimeError(f"{saved} · {error}") from error
 
         if sync.error:
@@ -747,12 +837,16 @@ def save_project(
             )
         if after[2] != before[2] and not saved.startswith("partial · "):
             saved = f"partial · {saved} · untracked files changed during save"
-        if managed and not saved.startswith("partial · "):
+        if managed and not handoff and not saved.startswith("partial · "):
             # Standalone records created during a Git archive need no operation
             # journal yet. A read-only plan catches these before normal release.
             try:
                 publications(
-                    repo, dry_run=True, revision=rev, bucket=name, require_complete=True
+                    repo,
+                    dry_run=True,
+                    revision=rev,
+                    bucket=target,
+                    require_complete=True,
                 )
             except (
                 RuntimeError,
@@ -810,7 +904,7 @@ def acknowledged(root, key, checksum):
     )
 
 
-def confirm_save(instance, ident):
+def confirm_save(instance, ident, *, admitted=False):
     """Recheck the live checkout after the launcher's GitHub round trip."""
     if metadata("instance/id")[0] != instance or not private_project():
         raise RuntimeError("Worker identity changed")
@@ -819,9 +913,17 @@ def confirm_save(instance, ident):
     revision = (root / "launch-revision").read_text().strip()
     bucket = (root / "launch-bucket").read_text().strip()
     journals = set((repo / ".viper/publications").glob("*/operation.json"))
-    plan = publications(
-        repo, dry_run=True, revision=revision, bucket=bucket, require_complete=True
-    )
+    if admitted:
+        # The public mount remains read-only. Never reopen the closed epoch.
+        plan = ""
+    else:
+        plan = publications(
+            repo,
+            dry_run=True,
+            revision=revision,
+            bucket=staging_bucket() or bucket,
+            require_complete=True,
+        )
     if re.search(r"\b[1-9][0-9]* (pending|to retry)\b", plan):
         raise RuntimeError("VIPER publications still incomplete")
     with (root / "checkpoint.lock").open("a") as lock:
@@ -873,8 +975,8 @@ def rescue(project):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--confirm-save":
-        confirm_save(*sys.argv[2:])
+    if len(sys.argv) == 4 and sys.argv[1] in ("--confirm-save", "--confirm-handoff"):
+        confirm_save(*sys.argv[2:], admitted=sys.argv[1] == "--confirm-handoff")
         print("verified")
         sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--check-bucket":
@@ -885,13 +987,15 @@ if __name__ == "__main__":
         sys.exit(0)
     if len(sys.argv) == 5 and sys.argv[1] in (
         "--viper-save",
+        "--viper-handoff",
         "--viper-save-plan",
         "--viper-save-verify",
     ):
         sys.exit(
             save_viper(
-                sys.argv[1] != "--viper-save",
+                sys.argv[1] not in ("--viper-save", "--viper-handoff"),
                 sys.argv[2:],
+                handoff=sys.argv[1] == "--viper-handoff",
                 require_complete=sys.argv[1] == "--viper-save-verify",
             )
         )
@@ -903,7 +1007,11 @@ if __name__ == "__main__":
     wait()
     print("Spot preemption notice received")
     # Leave a margin for shutdown and a late metadata response.
-    signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+    def incomplete(*_):
+        os.write(2, b"Spot rescue incomplete: verification or handoff timed out\n")
+        os._exit(1)
+
+    signal.signal(signal.SIGALRM, incomplete)
     signal.alarm(105)
     project = sys.argv[1] if len(sys.argv) > 1 else ""
     notify(
