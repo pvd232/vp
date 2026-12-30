@@ -356,7 +356,7 @@ def _vm_label(record):
     return role(record["name"]).upper() + " worker"
 
 
-def release(cloud, name):
+def release(cloud, name, *, require_absent=False):
     """Delete a verified worker and confirm removal of its attached disks."""
     progress.stage("Checking VM and disk ownership")
     owner = owner_id(cloud)
@@ -368,6 +368,8 @@ def release(cloud, name):
     scope = "/zones/" + record["zone"]
     vm, disk = resources(cloud, scope, name)
     if vm:
+        if require_absent:
+            raise RuntimeError("GPU is present again. Retry release for a fresh save.")
         verify(record, vm, disk, project=cloud.project, owner=owner)
         if record.get("build_source"):
             target = cloud.call(f"{scope}/disks/{name}-target")

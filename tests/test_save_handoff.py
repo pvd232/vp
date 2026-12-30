@@ -407,6 +407,37 @@ class Regional(unittest.TestCase):
         regional.supervise.assert_not_called()
         self.save.assert_called_once()
 
+    def test_empty_release_reconciles_lost_gpu_delete_response(self):
+        stage = self.launch()["handoff"]
+        self.save.return_value = (
+            "saved · 0123456789ab · gs://source-bucket · "
+            + regional.empty_receipt(stage["bucket"])
+        )
+        original = self.cloud.call
+
+        def lost(path, method="GET", body=None, **kwargs):
+            result = original(path, method, body, **kwargs)
+            if method == "DELETE" and path.endswith("/instances/" + self.name):
+                raise TimeoutError("lost GPU delete response")
+            return result
+
+        with (
+            patch.object(self.cloud, "call", side_effect=lost),
+            self.assertRaisesRegex(TimeoutError, "lost GPU delete"),
+        ):
+            self.release()
+        self.assertIsNone(self.cloud.vm)
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
+        self.release()
+        self.assertEqual(self.read()["status"], "released")
+        self.assertEqual(self.cloud.events, ["gpu", "bucket", "release"])
+        self.assertEqual(self.cloud.work["id"], stage["disk_id"])
+        self.assertEqual(self.cloud.bucket["name"], stage["bucket"])
+        self.assertFalse(self.cloud.boot_requests or self.cloud.requests)
+        self.save.assert_called_once()
+        regional.supervise.assert_not_called()
+
     def test_empty_requires_verified_source_and_empty_staging(self):
         stage = self.launch()["handoff"]
         receipt = regional.empty_receipt(stage["bucket"])
@@ -440,6 +471,16 @@ class Regional(unittest.TestCase):
         with (
             patch.object(leases, "release", side_effect=RuntimeError("interrupted")),
             self.assertRaisesRegex(RuntimeError, "interrupted"),
+        ):
+            self.release()
+        # A transient missing response must not authorize a later live DELETE.
+        with (
+            patch.object(
+                leases,
+                "resources",
+                side_effect=[(None, None), (self.cloud.vm, self.cloud.disk)],
+            ),
+            self.assertRaisesRegex(RuntimeError, "fresh save"),
         ):
             self.release()
         self.save.side_effect = RuntimeError("admission failed")
