@@ -137,24 +137,102 @@ def verified_refs(repo, repository, launch_branch):
     sync.target(repo, repository, launch_branch)
     if not sync.slug:
         return {}
+    return _live_refs(repo, sync.slug, _transport)
+
+
+def _live_refs(repo, slug, transport):
     refs = {}
     for line in (
-        _transport(repo, sync.slug, "ls-remote", "--refs", "refs/*")
-        .decode()
-        .splitlines()
+        transport(repo, slug, "ls-remote", "--refs", "refs/*").decode().splitlines()
     ):
-        oid, ref = line.split("\t", 1)
-        if not recovery.OID.fullmatch(oid) or ref in refs:
+        oid, _, ref = line.partition("\t")
+        if not ref or not recovery.OID.fullmatch(oid) or ref in refs:
             raise ValueError("Unexpected GitHub ref advertisement")
         if ref.startswith(("refs/heads/", "refs/tags/")):
             refs[ref] = oid
     return refs
 
 
+def _already_published(repo, slug, ref, commit, tip, transport):
+    """Prove containment on this exact branch before retiring an older save."""
+    if not tip:
+        return False
+    if tip == commit:
+        return True
+    try:
+        # The ordinary fast-forward needs no additional history.
+        _git(repo, "merge-base", "--is-ancestor", tip, commit)
+    except ValueError:
+        transport(repo, slug, "fetch", "--no-tags", "--no-recurse-submodules", ref)
+        if _git(repo, "rev-parse", "FETCH_HEAD").strip() != tip.encode():
+            raise RuntimeError("GitHub branch changed during save")
+        try:
+            _git(repo, "merge-base", "--is-ancestor", commit, tip)
+        except ValueError as exc:
+            raise RuntimeError(
+                "Cannot verify saved commit on divergent GitHub branch"
+            ) from exc
+        if (
+            transport(repo, slug, "ls-remote", "--refs", ref)
+            != f"{tip}\t{ref}\n".encode()
+        ):
+            raise RuntimeError("GitHub branch changed during save")
+        return True
+    return False
+
+
+def _check_history(repo, commit, refs):
+    """Scan every new commit, including merged branches and later reversions."""
+    # Exclude only live remote history we can resolve. Neither the launch
+    # revision nor a remote-tracking ref proves that a commit was published.
+    tips = sorted(set(refs.values()))
+    known = _git(
+        repo,
+        "cat-file",
+        "--batch-check",
+        data=b"".join(tip.encode() + b"\n" for tip in tips),
+    )
+    revisions = [commit]
+    for row in known.decode().splitlines():
+        oid, kind, *_ = row.split()
+        if kind == "commit":
+            revisions.append("^" + oid)
+    history = _git(
+        repo,
+        "rev-list",
+        "--parents",
+        "--stdin",
+        data=("\n".join(revisions) + "\n").encode(),
+    )
+    for row in history.decode().splitlines():
+        oid, *parents = row.split()
+        message = _git(repo, "cat-file", "commit", oid).partition(b"\n\n")[2]
+        if recovery.PRIVATE_DATA.search(message):
+            raise ValueError("Potential credential in Git commit message")
+        # All parents are traversed. Compare the merge result with its first
+        # parent to catch changes introduced during conflict resolution.
+        parent = (
+            parents[0] if parents else _git(repo, "mktree", data=b"").decode().strip()
+        )
+        publishable_changes(repo, parent, oid)
+
+
 def publish(repo, slug, branch, commit, *, transport=None):
     """Push one immutable object without force, then verify the exact remote tip."""
     ref = "refs/heads/" + branch
+    launcher = transport is not None
     transport = transport or _transport
+    try:
+        refs = _live_refs(repo, slug, transport)
+    except ValueError as exc:
+        raise RuntimeError(
+            "GitHub branch changed during save. Could not verify refs."
+        ) from exc
+    if launcher and _already_published(
+        repo, slug, ref, commit, refs.get(ref), transport
+    ):
+        return False
+    _check_history(repo, commit, refs)
     try:
         transport(
             repo,
@@ -174,6 +252,7 @@ def publish(repo, slug, branch, commit, *, transport=None):
             "GitHub branch changed during save. Check the remote before retrying."
         )
     _git(repo, "update-ref", "refs/remotes/origin/" + branch, commit)
+    return True
 
 
 def publishable_changes(repo, parent, tree):

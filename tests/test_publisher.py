@@ -136,6 +136,41 @@ class PrivatePublisher(WorkerCase):
             return b""
         return b"wrong" if self.wrong_tip else f"{self.tip}\trefs/heads/main\n".encode()
 
+    def assert_history_blocked(self):
+        message = preempt.save_here(instance_id="42")
+        self.tip = self.revision
+        with self.assertRaisesRegex(ValueError, "credential"):
+            publisher.finish(self.cloud, self.record, message)
+        self.assertEqual(self.tip, self.revision)
+        self.assertEqual(self.item["metadata"]["vp-publish"], "pending")
+        self.assertNotIn("push", [call.args[2] for call in self.github.call_args_list])
+
+    def test_committed_env_never_reaches_push(self):
+        (self.repo / ".env").write_text("EXAMPLE=fixture")
+        git(self.repo, "add", "-f", ".env")
+        git(self.repo, "commit", "-qm", "worker settings")
+        self.assert_history_blocked()
+
+    def test_removed_env_in_intermediate_commit_never_reaches_push(self):
+        (self.repo / ".env").write_text("EXAMPLE=fixture")
+        git(self.repo, "add", "-f", ".env")
+        git(self.repo, "commit", "-qm", "worker settings")
+        git(self.repo, "rm", "-q", ".env")
+        git(self.repo, "commit", "-qm", "remove settings")
+        self.assert_history_blocked()
+
+    def test_merged_and_reverted_credential_never_reaches_push(self):
+        git(self.repo, "switch", "-qc", "topic")
+        (self.repo / "sample.txt").write_text("password=fixture")
+        git(self.repo, "add", "sample.txt")
+        git(self.repo, "commit", "-qm", "temporary edit")
+        git(self.repo, "rm", "-q", "sample.txt")
+        git(self.repo, "commit", "-qm", "remove edit")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "--no-ff", "-qm", "merge topic", "topic")
+        git(self.repo, "branch", "-d", "topic")
+        self.assert_history_blocked()
+
     def test_pending_ancestor_is_verified_without_push(self):
         preempt.save_here(automatic=True)
         ident = restore.recovery_id(self.item["name"])

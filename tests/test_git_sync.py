@@ -47,6 +47,25 @@ class GitSyncTests(WorkerCase):
             )
         )
 
+    def test_unpublished_message_checked_even_on_new_branch(self):
+        git(self.repo, "commit", "--allow-empty", "-qm", "password=fixture")
+        git(self.repo, "commit", "--allow-empty", "-qm", "later work")
+        head = git(self.repo, "rev-parse", "HEAD")
+        # A stale local remote-tracking tip cannot exempt the first commit.
+        git(self.repo, "update-ref", "refs/remotes/origin/topic", head)
+        with (
+            patch.object(
+                git_sync,
+                "_transport",
+                return_value=f"{self.revision}\trefs/heads/main\n".encode(),
+            ) as transport,
+            self.assertRaisesRegex(ValueError, "credential in Git commit"),
+        ):
+            git_sync.publish(self.repo, "example/demo", "topic", head)
+        transport.assert_called_once_with(
+            self.repo, "example/demo", "ls-remote", "--refs", "refs/*"
+        )
+
     def test_manual_save_and_restore(self):
         (self.repo / "file").write_text("staged")
         git(self.repo, "add", "file")

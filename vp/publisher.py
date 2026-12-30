@@ -140,36 +140,6 @@ def _reconstruct(repo, archive, slug, branch, base, commit, raw, checkout):
         raise ValueError("Saved GitHub commit differs from verified recovery")
 
 
-def _already_published(repo, slug, branch, commit):
-    """Prove containment on this exact branch before retiring an older save."""
-    ref = "refs/heads/" + branch
-    remote = _github(repo, slug, "ls-remote", "--refs", ref)
-    if not remote:
-        return False
-    tip = remote.partition(b"\t")[0].decode("ascii")
-    if not recovery.OID.fullmatch(tip) or remote != f"{tip}\t{ref}\n".encode():
-        raise RuntimeError("GitHub branch changed during save")
-    if tip == commit:
-        return True
-    try:
-        # The ordinary fast-forward needs no additional history.
-        _git(repo, "merge-base", "--is-ancestor", tip, commit)
-    except ValueError:
-        _github(repo, slug, "fetch", "--no-tags", "--no-recurse-submodules", ref)
-        if _git(repo, "rev-parse", "FETCH_HEAD").strip() != tip.encode():
-            raise RuntimeError("GitHub branch changed during save")
-        try:
-            _git(repo, "merge-base", "--is-ancestor", commit, tip)
-        except ValueError as exc:
-            raise RuntimeError(
-                "Cannot verify saved commit on divergent GitHub branch"
-            ) from exc
-        if _github(repo, slug, "ls-remote", "--refs", ref) != remote:
-            raise RuntimeError("GitHub branch changed during save")
-        return True
-    return False
-
-
 def _publish(
     cloud,
     bucket,
@@ -223,9 +193,7 @@ def _publish(
             meta.get("vp-commit", ""),
             checkout,
         )
-        included = _already_published(repo, slug, branch, commit)
-        if not included:
-            git_sync.publish(repo, slug, branch, commit, transport=_github)
+        pushed = git_sync.publish(repo, slug, branch, commit, transport=_github)
     # Only acknowledge the exact object and metadata version just verified.
     ack = cloud.call(
         f"{endpoint}?ifGenerationMatch={generation}&ifMetagenerationMatch={version}",
@@ -238,7 +206,7 @@ def _publish(
         or (ack.get("metadata") or {}).get("vp-publish") != "verified"
     ):
         raise RuntimeError("Could not verify GitHub acknowledgement in GCS")
-    outcome = "already published" if included else "pushed"
+    outcome = "pushed" if pushed else "already published"
     return f"GitHub {branch} {commit[:7]} {outcome}"
 
 
