@@ -261,11 +261,10 @@ def publishable_changes(repo, parent, tree):
     if not changes:
         return False
     for name in changes:
-        if recovery.PRIVATE_NAME.search(name) or Path(name).name in {
-            ".env",
-            ".netrc",
-            ".git-credentials",
-        }:
+        if recovery.PRIVATE_NAME.search(name) or any(
+            part in {".env", ".netrc", ".git-credentials"} or part.startswith(".env.")
+            for part in Path(name.casefold()).parts
+        ):
             raise ValueError("Potential credential path in Git changes")
     added = _git(repo, *recovery.PATCH, "-U0", parent, tree, "--")
     if any(
