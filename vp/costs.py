@@ -25,6 +25,7 @@ class Workload:
     egress_destination: str | None = None
     storage_hours: float | None = None
     egress_usd_per_gib: float | None = None
+    publisher_nat: bool = False
 
     def __post_init__(self):
         if not isinstance(self.location, str) or type(self.handoff) is not bool:
@@ -43,8 +44,12 @@ class Workload:
             raise ValueError(
                 "Expected input bytes and a positive disk size if supplied"
             )
-        if self.publisher_seconds is not None and not self.handoff:
-            raise ValueError("Publisher duration requires a handoff")
+        if type(self.publisher_nat) is not bool:
+            raise ValueError("Expected boolean publisher_nat")
+        if (
+            self.publisher_seconds is not None or self.publisher_nat
+        ) and not self.handoff:
+            raise ValueError("Publisher settings require a handoff")
         for value in (self.storage_hours, self.egress_usd_per_gib):
             if value is not None and (
                 type(value) not in (int, float) or not math.isfinite(value) or value < 0
@@ -205,7 +210,7 @@ def estimate(req, row, disk_rate, publisher_rate=None):
     elif output:
         if work.handoff or not private:
             egress = _egress(region, output, work)
-            if not work.handoff:
+            if not work.handoff or work.publisher_nat:
                 nat += output * 0.045
         else:
             # A private-only worker has no direct public route.
@@ -221,13 +226,24 @@ def estimate(req, row, disk_rate, publisher_rate=None):
                 else None
             )
     if work.handoff:
-        # A Standard publisher uses its own ephemeral IPv4 address, never
-        # the worker gateway. Its boot disk size depends on the pinned image.
+        # Private Google Access skips gateway discovery. In that case we
+        # cannot tell whether a NAT publisher needs an additional address.
+        new_ip = not work.publisher_nat or network["create"]
         if work.publisher_seconds is None:
             publisher = None
-            missing.extend(("publisher_seconds", "publisher_ip"))
+            missing.append("publisher_seconds")
+            if work.publisher_nat:
+                missing.append("publisher_nat_hours")
+            if new_ip or private:
+                missing.append("publisher_ip")
         elif work.publisher_seconds:
-            ip += 0.005 * work.publisher_seconds / 3600
+            publisher_hours = work.publisher_seconds / 3600
+            if work.publisher_nat:
+                nat += 0.0014 * publisher_hours
+            if new_ip:
+                ip += 0.005 * publisher_hours
+            elif private:
+                missing.append("publisher_ip")
             publisher = (
                 publisher_rate * max(60, work.publisher_seconds) / 3600
                 if publisher_rate is not None

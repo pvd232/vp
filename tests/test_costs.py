@@ -43,9 +43,12 @@ class Costs(unittest.TestCase):
             {"storage_hours": -1},
             {"workspace_disk_gib": 0},
             {"publisher_seconds": -1},
+            {"publisher_nat": 1},
         ):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 replace(Workload("US", 0, handoff=True), **options)
+        with self.assertRaises(ValueError):
+            Workload("US", 0, publisher_nat=True)
 
     def quote(self, work, region=IOWA, network=None, seconds=3600, **options):
         req = Request("gpu", "STANDARD", seconds, workload=work, **options)
@@ -89,6 +92,44 @@ class Costs(unittest.TestCase):
         self.assertEqual(private["nat"], 0)
         self.assertEqual(private["ip"], 0.0025)
         self.assertEqual(private["egress"], parts["egress"])
+
+    def test_publisher_nat_new_shared_and_private_worker(self):
+        work = Workload(
+            "US",
+            GIB,
+            3 * GIB,
+            True,
+            publisher_seconds=1800,
+            publisher_nat=True,
+            egress_usd_per_gib=0.12,
+        )
+        for network, hours, ip_hours, unknown_ip in (
+            ({"create": True}, 1.5, 1.5, False),
+            ({"create": False}, 1.5, 0, False),
+            ({"create": False, "private_google_access": True}, 0.5, 0, True),
+        ):
+            with self.subTest(network=network):
+                parts = self.quote(work, network=network)
+                self.assertAlmostEqual(parts["nat"], hours * 0.0014 + 3 * 0.045)
+                self.assertAlmostEqual(parts["ip"], ip_hours * 0.005)
+                self.assertEqual("publisher_ip" in parts["missing"], unknown_ip)
+                self.assertAlmostEqual(parts["egress"], 0.36)
+
+    def test_publisher_nat_partial_estimates(self):
+        work = Workload("US", GIB, GIB, True, publisher_nat=True)
+        parts = self.quote(work, network={"create": False})
+        self.assertAlmostEqual(parts["nat"], 0.0014 + 0.045)
+        self.assertIn("publisher_nat_hours", parts["missing"])
+        self.assertNotIn("publisher_ip", parts["missing"])
+        self.assertIsNone(parts["egress"])
+        self.assertIn("publisher_ip", self.quote(work)["missing"])
+        unknown = self.quote(replace(work, output_bytes=None, publisher_seconds=1800))
+        self.assertIn("output_bytes", unknown["missing"])
+        self.assertAlmostEqual(unknown["nat"], 1.5 * 0.0014)
+        empty = self.quote(replace(work, output_bytes=0, publisher_seconds=0))
+        self.assertEqual(empty["nat"], 0.0014)
+        self.assertEqual(empty["ip"], 0.005)
+        self.assertNotIn("publisher_ip", empty["missing"])
 
     def test_no_implied_publisher_runtime_or_public_rate(self):
         work = Workload("US", GIB, handoff=True)
