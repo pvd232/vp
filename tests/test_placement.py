@@ -245,6 +245,16 @@ class PricedPlacement(unittest.TestCase):
         self.assertEqual(set(self.order(req)), {EAST, WEST, MID})
         self.assertEqual(self.order(replace(req, prefer_ready_network=False))[0], WEST)
 
+    def test_explicit_zero_never_receives_the_unknown_forecast(self):
+        def advise(cloud, req, *, regions):
+            report = self.recommend(cloud, req, regions=regions)
+            for row, probability in zip(report["ranked"], (0.25, 0, None), strict=True):
+                row["obtainability"] = probability
+            return report
+
+        self.plan.side_effect = advise
+        self.assertEqual(self.order(), [MID, EAST, WEST])
+
     def test_price_and_capacity_dominate_latency(self):
         self.recent.return_value = {WEST: 329.5, EAST: 1}
         for kind in ("cpu", "gpu"):

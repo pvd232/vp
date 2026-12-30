@@ -124,7 +124,7 @@ def recommendations(response, req, zones):
     for item in response.get("recommendations", []):
         scores = item.get("scores", {})
         prob = scores.get("obtainability")
-        if type(prob) not in (int, float) or not 0 < prob <= 1:
+        if type(prob) not in (int, float) or not 0 <= prob <= 1:
             continue
         shards = item.get("shards", [])
         if len(shards) != 1:
@@ -196,6 +196,8 @@ def forecast(cloud, req, region, zones):
             if matches:
                 rows.append(max(matches, key=lambda x: (x[1], x[2])))
         return rows, "\n".join(unavailable) or "zonal capacity advisor"
+    if req.zone:
+        body["distributionPolicy"]["zones"] = [{"zone": "zones/" + req.zone}]
     try:
         reply = cloud.call(url, "POST", body)
     except ApiError as error:
