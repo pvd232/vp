@@ -63,7 +63,7 @@ class PlacementLocations(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             cli.show_plan(result)
         self.assertIn("distance from New York (time zone)", out.getvalue())
-        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +— +— +90% +1h")
+        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +— +— +— +90% +1h")
         self.assertRegex(out.getvalue(), r"Obtainable +Forecast")
         self.assertEqual(out.getvalue().count("temporary Cloud NAT"), 1)
         self.assertIn("outbound internet access", out.getvalue())
@@ -120,7 +120,7 @@ class PlacementLocations(unittest.TestCase):
             redirect_stdout(io.StringIO()) as out,
         ):
             cli.show_plan(result)
-        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +— +— +90% +1h")
+        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +— +— +— +90% +1h")
 
     def test_unobserved_columns_stay_in_cpu_and_gpu_plans(self):
         data = report("us-east4-a")
@@ -131,9 +131,15 @@ class PlacementLocations(unittest.TestCase):
                 header, row = cli.plan_table(data)
                 self.assertEqual(
                     header.split(),
-                    "Rank Zones City Distance Latency Cost Obtainable Forecast NAT".split(),
+                    "Rank Zones City Distance Latency USD/h Cost Obtainable Forecast NAT".split(),
                 )
-                self.assertEqual(row.split(), ["1", "us-east4-a", *["—"] * 6, "New"])
+                self.assertEqual(row.split(), ["1", "us-east4-a", *["—"] * 7, "New"])
+
+    def test_cost_uses_unrounded_rate_and_fractional_hours(self):
+        data = report("us-east4-a")
+        data["seconds"] = 5400
+        data["ranked"][0]["compute_usd_per_hour"] = 0.123456
+        self.assertRegex(cli.plan_table(data)[1], r"0\.12346 +\$0\.18518")
 
     def test_clock_and_missing_observations_align_in_every_row(self):
         data = locations.annotate(
@@ -160,7 +166,8 @@ class PlacementLocations(unittest.TestCase):
             if width == 120:
                 header, first, second, third = body.splitlines()
                 for label, values in (
-                    ("Cost", ["$0.00988/h", "$0.04505/h", "—"]),
+                    ("USD/h", ["0.00988", "0.04505", "—"]),
+                    ("Cost", ["$0.03952", "$0.18020", "—"]),
                     ("Latency", ["82.3 ms", "—", "42.6 ms"]),
                     ("Obtainable", ["90%"] * 3),
                     ("Forecast", ["1h"] * 3),
