@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install a new worker from the bundle streamed over IAP.
+# Install a pinned checkout and the worker tools streamed over IAP.
 set -euo pipefail
 umask 077
 infra=$PWD
@@ -11,6 +11,7 @@ cleanup() {
         wait "$tunnel_pid" 2>/dev/null || true
     fi
     rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"
+    rm -f -- "$infra/source.bundle.zst" "$infra/viper.bundle.zst" "$infra/source.url"
 }
 trap cleanup EXIT
 settings=$1 model=$2 seed=$3
@@ -99,6 +100,9 @@ packages=()
 for command in git curl rsync; do
     command -v "$command" >/dev/null || packages+=("$command")
 done
+if [[ -f source.bundle.zst || -f viper.bundle.zst ]]; then
+    command -v zstd >/dev/null || packages+=(zstd)
+fi
 if (( ${#packages[@]} )); then
     sudo -n apt-get -o DPkg::Lock::Timeout=120 update -qq
     sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "${packages[@]}"
@@ -108,7 +112,18 @@ workspace="$HOME/projects/$project"
 mkdir -p "$HOME/projects"
 [[ ! -e $workspace && ! -L $workspace ]]
 echo "VP_STAGE Checking out project"
-git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
+for bundle in source.bundle.zst viper.bundle.zst; do
+    if [[ -f $bundle ]]; then zstd -dq --long=28 --rm "$bundle"; fi
+done
+if [[ -f source.url ]]; then
+    echo "VP_STAGE Fetching pinned GitHub commit"
+    git init -q --initial-branch="$branch" "$workspace"
+    git -C "$workspace" remote add -t "$branch" origin "$origin"
+    python3 -IB "$infra/vp/git_sync.py" "$workspace" "$origin" "$revision" "$branch"
+    git -C "$workspace" checkout -q -B "$branch" --track "origin/$branch"
+else
+    git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
+fi
 cd "$workspace"
 if [[ $(git rev-parse HEAD) != "$revision" ]]; then
     echo 'Git checkout differs from the selected launch revision.' >&2

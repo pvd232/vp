@@ -1,15 +1,20 @@
-"""Publish the verified recovery tree to the worker's original GitHub repository."""
+"""Fetch and publish verified commits on the worker's launch repository."""
 
 import os
 import shlex
 import shutil
+import sys
 import tempfile
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import recovery, restore
-from .git_access import _github_slug
-from .recovery import _git
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from vp import progress, recovery, restore
+from vp.git_access import _github_slug
+from vp.recovery import _git
 
 # GitHub's published Ed25519 host key. Never learn it from an untrusted connection.
 HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -25,6 +30,69 @@ def github_origin(repo):
     return value if "github.com" in value.lower() else ""
 
 
+@contextmanager
+def _ssh(key):
+    """Share the pinned GitHub host and scoped identity across reads and saves."""
+    with tempfile.NamedTemporaryFile(mode="w") as hosts:
+        hosts.write(HOST_KEY + "\n")
+        hosts.flush()
+        command = (
+            "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 "
+            "-o UpdateHostKeys=no -o UserKnownHostsFile=" + shlex.quote(hosts.name)
+        )
+        if key:
+            command += (
+                " -F /dev/null -o GlobalKnownHostsFile=/dev/null "
+                "-o IdentitiesOnly=yes -o IdentityAgent=none -i "
+                + shlex.quote(str(key))
+            )
+        yield command
+
+
+def fetch(repo, origin, revision, branch):
+    """Fetch an immutable GitHub commit without user config or forwarded keys."""
+    slug = _github_slug(origin)
+    url = Path("source.url").read_text()
+    if not slug or url not in (
+        f"https://github.com/{slug}.git",
+        f"git@github.com:{slug}.git",
+    ):
+        raise ValueError("GitHub fetch URL differs from launch repository")
+    key = None
+    if url.startswith("git@"):
+        key = Path.home() / ".ssh/vp-save"
+        if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
+            raise ValueError("Missing or unsafe worker deploy key")
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(Path.home()),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_ALLOW_PROTOCOL": "ssh" if key else "https",
+    }
+    with _ssh(key) if key else nullcontext() as command:
+        if command:
+            env["GIT_SSH_COMMAND"] = command
+        progress.run_git(
+            [
+                "git",
+                "-C",
+                repo,
+                "-c",
+                "fetch.fsckObjects=true",
+                "fetch",
+                "--progress",
+                "--no-tags",
+                "--",
+                url,
+                f"{revision}:refs/remotes/origin/{branch}",
+            ],
+            Path(repo) / ".git",
+            env=env,
+        )
+
+
 def _transport(repo, slug, *args):
     """Use worker credentials or a forwarded agent, without persisting credentials."""
     env = {
@@ -36,19 +104,9 @@ def _transport(repo, slug, *args):
     agent = Path.home() / "tools/vp/save-agent"
     if not os.environ.get("SSH_AUTH_SOCK") and agent.is_socket():
         env["SSH_AUTH_SOCK"] = str(agent)
-    with tempfile.NamedTemporaryFile(mode="w") as hosts:
-        hosts.write(HOST_KEY + "\n")
-        hosts.flush()
-        env["GIT_SSH_COMMAND"] = (
-            "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=6 "
-            "-o UpdateHostKeys=no -o UserKnownHostsFile=" + shlex.quote(hosts.name)
-        )
-        key = Path.home() / ".ssh/vp-save"
-        if key.is_file():
-            env["GIT_SSH_COMMAND"] += (
-                " -o IdentitiesOnly=yes -o IdentityAgent=none -i "
-                + shlex.quote(str(key))
-            )
+    key = Path.home() / ".ssh/vp-save"
+    with _ssh(key if key.is_file() else None) as command:
+        env["GIT_SSH_COMMAND"] = command
         url = f"git@github.com:{slug}.git"
         options = []
         if (
@@ -230,3 +288,7 @@ class Sync:
             except BaseException:
                 lock.unlink(missing_ok=True)
                 raise
+
+
+if __name__ == "__main__":
+    fetch(*sys.argv[1:])

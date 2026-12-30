@@ -6,11 +6,14 @@ import io
 import json
 import os
 import runpy
+import shlex
+import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -64,7 +67,7 @@ class WorkerCase(unittest.TestCase):
         self.enterContext(patch.object(preempt, "ROOT", self.root))
         self.enterContext(patch.object(Path, "home", return_value=self.root))
 
-    def _install(self, source):
+    def _install(self, source, *, compressed=False, transport=None):
         """Run the actual remote command in a temporary HOME with synthetic SSH."""
         home = self.root / "worker"
         home.mkdir()
@@ -82,12 +85,24 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
             path = home / name
             path.write_text("#!/bin/sh\n" + command + "\n")
             path.chmod(0o700)
+        if transport:
+            transport(home)
         archive = worker.package(self.root, source)
         with tarfile.open(archive) as payload:
             self.assertIn("vp/nat.yaml", payload.getnames())
             self.assertIn("vp/environment.py", payload.getnames())
             self.assertIn("vp/config.py", payload.getnames())
-            self.assertEqual("source.bundle" in payload.getnames(), source is not None)
+            member = "source.bundle.zst" if compressed else "source.bundle"
+            if source and source.fetch_url:
+                self.assertFalse(source.bundle.exists())
+                self.assertNotIn("source.bundle", payload.getnames())
+                self.assertNotIn("source.bundle.zst", payload.getnames())
+                member = "source.url"
+            self.assertEqual(member in payload.getnames(), source is not None)
+            if compressed:
+                self.assertLess(
+                    payload.getmember(member).size, source.bundle.stat().st_size
+                )
             self.assertFalse(
                 any(
                     "/.git" in name or "config.toml" in name
@@ -145,6 +160,7 @@ runpy.run_path("vp/preempt.py", run_name="__main__")
                 check=False,
             )
         self.assertFalse((home / "tools/vp/source.bundle").exists())
+        self.assertFalse((home / "tools/vp/source.bundle.zst").exists())
         self.assertFalse((home / "tools/vp/recovery.tar.gz").exists())
         with (
             patch.object(Path, "home", return_value=home),
@@ -188,7 +204,7 @@ runpy.run_path("vp/preempt.py", run_name="__main__")
 class GitWorker(WorkerCase):
     def test_preview_reads_the_commit_without_writing_a_bundle(self):
         (self.repo / "file").write_text("edited")
-        source = worker.prepare(self.repo, "main", self.root, bundle=False)
+        source = worker.prepare(self.repo, "main", self.root)
         self.assertEqual(source.revision, self.revision)
         self.assertEqual(source.bucket, "original-bucket")
         self.assertTrue(source.dirty)
@@ -221,7 +237,7 @@ class GitWorker(WorkerCase):
         self.assertEqual(source.bucket, "original-bucket")
         self.assertEqual(source.revision, self.revision)
         self.assertEqual(
-            git(self.root, "bundle", "list-heads", source.bundle),
+            git(self.root, "bundle", "list-heads", worker.ensure_source_bundle(source)),
             self.revision + " refs/heads/main",
         )
         copy = self.root / "copy"
@@ -239,7 +255,190 @@ class GitWorker(WorkerCase):
         )
         self.assertEqual(source.revision, self.revision)
         self.assertFalse(source.dirty)
-        self.assertTrue(source.bundle.is_file())
+        self.assertTrue(worker.ensure_source_bundle(source).is_file())
+
+    def test_github_borrows_matching_objects_but_remote_selects_the_commit(self):
+        url = "git@github.com:Team/demo.git"
+        git(self.repo, "remote", "add", "origin", "https://github.com/team/demo")
+        remote = self.root / "server"
+        git(self.root, "clone", "-q", self.repo, remote)
+        git(self.root, "config", "--global", f"url.{remote.as_uri()}.insteadOf", url)
+        (self.repo / "file").write_text("local only")
+        trace = self.root / "packets"
+        with patch.dict(os.environ, GIT_TRACE_PACKET=str(trace)):
+            source = worker.prepare(url, None, self.root)
+        self.assertNotIn("want ", trace.read_text())
+        self.assertEqual((source.origin, source.revision), (url, self.revision))
+        self.assertFalse((self.root / "source/objects/info/alternates").exists())
+        git(remote, "switch", "-qc", "experiment")
+        (remote / "file").write_text("remote change")
+        git(
+            remote,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=t@example.org",
+            "commit",
+            "-qam",
+            "new tip",
+        )
+        other = self.root / "next"
+        other.mkdir()
+        latest = worker.prepare(url, "experiment", other)
+        self.assertEqual(latest.revision, git(remote, "rev-parse", "HEAD"))
+        self.repo.rename(self.root / "moved")
+        git(
+            other,
+            "clone",
+            "-q",
+            "-b",
+            latest.branch,
+            worker.ensure_source_bundle(latest),
+            "copy",
+        )
+        self.assertEqual((other / "copy/file").read_text(), "remote change")
+        self.assertEqual(git(other / "copy", "rev-parse", "HEAD^"), self.revision)
+
+    def test_ignores_unrelated_ambiguous_and_partial_references(self):
+        url = "git@github.com:team/demo.git"
+        git(self.repo, "remote", "add", "origin", "git@github.com:fork/demo.git")
+        self.assertIsNone(worker._reference("demo", url))
+        git(self.repo, "remote", "set-url", "origin", url)
+        self.assertEqual(worker._reference("demo", url), self.repo)
+        git(self.repo, "config", "remote.origin.promisor", "true")
+        self.assertIsNone(worker._reference("demo", url))
+        git(self.repo, "config", "--unset", "remote.origin.promisor")
+        (self.root / "Developer/demo/.git").mkdir(parents=True)
+        self.assertIsNone(worker._reference("demo", url))
+
+    @unittest.skipUnless(shutil.which("zstd"), "optional zstd unavailable")
+    def test_compressed_transfer_preserves_full_checkout(self):
+        # Repetition beyond Git's deflate window.
+        data = os.urandom(4 * 1024**2) * 2
+        (self.repo / "file").write_bytes(data)
+        git(self.repo, "commit", "-qam", "large file")
+        source = worker.prepare(self.repo, "main", self.root)
+        with (
+            patch("vp.worker.shutil.which", return_value=None),
+            tarfile.open(worker.package(self.root, source)) as payload,
+        ):
+            self.assertIn("source.bundle", payload.getnames())
+        home, result = self._install(source, compressed=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        repo = home / "projects/demo"
+        self.assertEqual((repo / "file").read_bytes(), data)
+        self.assertEqual(git(repo, "rev-parse", "HEAD^"), self.revision)
+
+    def _direct_checkout(self, private):
+        # Keep all network traffic offline. For SSH, let Git invoke the actual
+        # deploy-key command with a test endpoint serving git-upload-pack.
+        origin = "git@github.com:team/demo.git"
+        https = "https://github.com/team/demo.git"
+        git(self.repo, "remote", "add", "origin", origin)
+        source = worker.prepare(self.repo, "main", self.root)
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "later")
+
+        def transport(home):
+            if private:
+                key = home / ".ssh/vp-save"
+                key.parent.mkdir()
+                key.touch(mode=0o600)
+                tool = home / "ssh"
+                script = f"""
+case "$*" in
+  *StrictHostKeyChecking=yes*IdentitiesOnly=yes*IdentityAgent=none*"$HOME/.ssh/vp-save"*git@github.com*team/demo.git*) ;;
+  *) exit 1 ;;
+esac
+exec git-upload-pack {shlex.quote(str(self.repo))}
+"""
+            else:
+                tool = home / "git"
+                script = f"""
+if [ "$GIT_ALLOW_PROTOCOL" = https ]; then
+    test -z "$GIT_SSH_COMMAND" || exit 1
+    export GIT_ALLOW_PROTOCOL=file
+    exec {shlex.quote(shutil.which("git"))} -c url.{self.repo.as_uri()}.insteadOf={https} "$@"
+fi
+exec {shlex.quote(shutil.which("git"))} "$@"
+"""
+            tool.write_text("#!/bin/sh\n" + script)
+            tool.chmod(0o700)
+
+        with patch.object(worker, "ensure_source_bundle", side_effect=AssertionError):
+            home, result = self._install(
+                replace(source, fetch_url=origin if private else https),
+                transport=transport,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        repo = home / "projects/demo"
+        self.assertEqual(git(repo, "rev-parse", "HEAD"), self.revision)
+        self.assertEqual(git(repo, "rev-parse", "@{u}"), self.revision)
+        self.assertEqual(git(repo, "config", "--get", "remote.origin.url"), origin)
+        self.assertFalse((home / "tools/vp/source.url").exists())
+
+    def test_public_fetch_pins_history_without_bundle(self):
+        self._direct_checkout(False)
+
+    def test_private_fetch_pins_history_without_bundle(self):
+        self._direct_checkout(True)
+
+    def test_fetch_requires_an_exact_public_or_authenticated_tip(self):
+        origin = "git@github.com:team/demo.git"
+        git(self.repo, "remote", "add", "origin", origin)
+        source = worker.prepare(self.repo, "main", self.root)
+        with (
+            patch("vp.worker.subprocess.run") as request,
+            patch("vp.git_access._probe") as api,
+        ):
+            request.return_value.returncode = 0
+            request.return_value.stdout = b"different\trefs/heads/main\n"
+            self.assertIsNone(worker.fetch_url(source))
+            request.return_value.stdout = (
+                f"{source.revision}\trefs/heads/main\n".encode()
+            )
+            self.assertEqual(
+                worker.fetch_url(source), "https://github.com/team/demo.git"
+            )
+            self.assertEqual(
+                request.call_args.kwargs["env"]["GIT_CONFIG_GLOBAL"], os.devnull
+            )
+            api.assert_not_called()
+            request.return_value.returncode = 128
+            api.return_value = (source.revision, "")
+            self.assertEqual(worker.fetch_url(source), origin)
+            request.side_effect = subprocess.TimeoutExpired("git", 10)
+            self.assertEqual(worker.fetch_url(source), origin)
+            api.return_value = (None, "unknown")
+            self.assertIsNone(worker.fetch_url(source))
+            api.return_value = ("b" * 40, "")
+            self.assertIsNone(worker.fetch_url(source))
+        self.assertFalse(source.bundle.exists())
+        home, result = self._install(source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            git(home / "projects/demo", "rev-parse", "HEAD"), self.revision
+        )
+
+    def test_fetch_rejects_a_different_repository_before_connecting(self):
+        source = worker.prepare(self.repo, "main", self.root)
+        _, result = self._install(
+            replace(
+                source,
+                origin="git@github.com:team/demo.git",
+                fetch_url="git@github.com:team/another.git",
+            )
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("GitHub fetch URL differs", result.stderr)
+
+    def test_private_fetch_never_uses_an_unrelated_key_or_agent(self):
+        url = "git@github.com:team/demo.git"
+        source = worker.prepare(self.repo, "main", self.root)
+        source = replace(source, origin=url, fetch_url=url)
+        home, result = self._install(source)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing or unsafe worker deploy key", result.stderr)
+        self.assertFalse((home / "tools/vp/source.url").exists())
 
     def test_rejects_unsafe_url_tag_and_ambiguous_name(self):
         for value in (
@@ -298,9 +497,8 @@ class GitWorker(WorkerCase):
         self.assertNotIn("Automatic saves", result.stdout)
 
     def test_shell_rejects_revision_mismatch_before_setup(self):
-        from dataclasses import replace
-
         source = worker.prepare(self.repo, None, self.root)
+        worker.ensure_source_bundle(source)
         home, result = self._install(replace(source, revision="0" * 40))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("differs", result.stderr)

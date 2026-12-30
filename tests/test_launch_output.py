@@ -17,6 +17,45 @@ SYNC = Path(__file__).resolve().parents[1] / "vp/scripts/sync_environment.sh"
 
 
 class SetupOutput(unittest.TestCase):
+    def test_git_progress_and_pack_writes_extend_the_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            pack = repo / "objects/pack/tmp_pack_test"
+            pack.parent.mkdir(parents=True)
+            # Each phase exceeds the deadline, first with CR-only progress,
+            # then with silent pack growth.
+            progress.run_git(
+                [
+                    "bash",
+                    "-c",
+                    """
+                    for i in {1..8}; do printf '%s\\r' "$i" >&2; sleep .1; done
+                    for i in {1..8}; do echo "$i" >> "$1"; sleep .1; done
+                """,
+                    "git",
+                    str(pack),
+                ],
+                repo,
+                idle=0.6,
+            )
+
+    def test_git_stall_stops_the_process_group_and_preserves_native_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            with patch.object(os, "killpg", wraps=os.killpg) as stop:
+                with self.assertRaisesRegex(RuntimeError, "stalled"):
+                    progress.run_git(["bash", "-c", "sleep 60 & wait"], repo, idle=0.2)
+                self.assertEqual(stop.call_args_list[0].args[1], signal.SIGTERM)
+            with (
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(subprocess.CalledProcessError) as failure,
+            ):
+                progress.run_git(
+                    ["bash", "-c", "echo fatal: denied >&2; exit 128"], repo
+                )
+            self.assertEqual(failure.exception.returncode, 128)
+            self.assertEqual(err.getvalue(), "fatal: denied\n")
+
     def test_receipt_is_independent_of_verbose_and_stdout_stays_clean(self):
         script = """
         echo 'Reading package lists...'

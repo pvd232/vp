@@ -133,6 +133,9 @@ def emit(kind, lease, direct, *, as_json=False):
 
     def show_network(net):
         field("Subnet", net["subnet"])
+        if net.get("private_google_access"):
+            field("Google APIs", "Private Google Access")
+            return
         field("Router", net.get("router", "—"))
         field("Router ID", net.get("id", "—"))
         field("Cloud NAT", net.get("nat", "create temporary gateway"))

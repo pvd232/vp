@@ -14,6 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vp import __version__, lifecycle, onboarding, restore
+from vp.cloud import ApiError
 from vp.config import Settings
 from vp.examples import EXAMPLES
 from vp.worker import Source, tunnel_label
@@ -185,6 +186,7 @@ class ExampleInvocations(unittest.TestCase):
         stub("restore.prepare", (self.restored, self.saved))
         stub("buckets.ensure")
         stub("buckets.run").side_effect = lambda cloud, args: print("{}")
+        stub("worker.fetch_url")
         stub("worker.package")
         stub("worker.install", [])
         net = {"create": False, "subnet": "default", "nat": "shared"}
@@ -315,7 +317,13 @@ class ExampleInvocations(unittest.TestCase):
             self.effects["pricing.placement"].assert_called_once()
             req = self.effects["pricing.placement"].call_args.args[1]
             self.assertEqual(req.kind, command)
-            self.assertEqual(req.nat, "existing" if "--nat" in words else "ephemeral")
+            default = (
+                "auto" if "--bare" in words and "--tunnel" not in words else "ephemeral"
+            )
+            self.assertEqual(
+                req.nat,
+                words[words.index("--nat") + 1] if "--nat" in words else default,
+            )
             if "--region" in words:
                 self.assertEqual(req.region, words[words.index("--region") + 1])
             for flag, model in (
@@ -369,9 +377,8 @@ class ExampleInvocations(unittest.TestCase):
                 self.effects["onboarding.repository"].assert_not_called()
             else:
                 prepare.assert_called_once()
-                self.assertEqual(
-                    prepare.call_args.kwargs["bundle"], "--plan" not in words
-                )
+                if "--plan" in words:
+                    self.effects["worker.fetch_url"].assert_not_called()
                 self.assertEqual(
                     prepare.call_args.args[:2],
                     (
@@ -459,7 +466,7 @@ class ExampleInvocations(unittest.TestCase):
             if "." in words:
                 prepare = self.effects["worker.prepare"]
                 prepare.assert_called_once()
-                self.assertFalse(prepare.call_args.kwargs["bundle"])
+                self.effects["worker.package"].assert_not_called()
         elif command == "nat":
             if words[1:2] == ["setup"]:
                 if "--plan" in words:
@@ -563,6 +570,55 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
+    def test_region_denial_keeps_provider_message(self):
+        """An explicit region denial reaches the caller without a retry elsewhere."""
+        message = "Location asia-east1 denied by policy.\nRequest ID: abc."
+        placement = self.effects["pricing.placement"]
+        placement.side_effect = ApiError(403, message)
+        argv = [str(CLI), "gpu", "--bare", "--ssh", "--region", "asia-east1"]
+        for flags in ([], ["--json"]):
+            with (
+                patch.object(sys, "argv", argv + flags),
+                redirect_stdout(io.StringIO()) as out,
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as caught,
+            ):
+                runpy.run_path(str(CLI), run_name="__main__")
+            if flags:
+                self.assertEqual(json.loads(out.getvalue()), {"error": message})
+                self.assertEqual(caught.exception.code, 1)
+            else:
+                self.assertEqual(caught.exception.code, message)
+            placement.assert_called_once()
+            placement.reset_mock()
+        self.effects["leases.admit"].assert_not_called()
+
+    def test_bare_network_defaults_and_location_overrides(self):
+        """Keep pinned placements intact while allowing a forced NAT policy."""
+        self.launch_json(
+            "gpu", "--bare", "--ssh", "--region", "asia-east1", "--refresh", "--plan"
+        )
+        placement = self.effects["pricing.placement"]
+        request = placement.call_args.args[1]
+        self.assertEqual(
+            (request.nat, request.region, request.refresh), ("auto", "asia-east1", True)
+        )
+        self.launch_json(
+            "cpu",
+            "--bare",
+            "--ssh",
+            "--zone",
+            "us-east4-a",
+            "--nat",
+            "ephemeral",
+            "--plan",
+        )
+        request = placement.call_args.args[1]
+        self.assertEqual(
+            (request.nat, request.zone, request.refresh),
+            ("ephemeral", "us-east4-a", False),
+        )
+
     def test_github_grant_runs_during_install_and_failure_rolls_back(self):
         from threading import Event
 
@@ -595,6 +651,27 @@ class ExampleInvocations(unittest.TestCase):
             self.cloud, VALUES["VM_NAME"]
         )
         self.effects["lifecycle.connect"].assert_not_called()
+
+    def test_private_fetch_waits_for_grant_and_rolls_back_on_denial(self):
+        url = "git@github.com:example/demo.git"
+        self.effects["worker.prepare"].return_value = replace(self.source, origin=url)
+        self.effects["worker.fetch_url"].return_value = url
+        self.effects["leases.release"].side_effect = None
+        with (
+            patch("vp.deploy_keys.reap"),
+            patch("vp.deploy_keys.provision", side_effect=RuntimeError("denied")),
+            self.assertRaises(SystemExit),
+        ):
+            self.launch_json("cpu", ".", "--ssh")
+        self.effects["worker.install"].assert_not_called()
+        self.effects["leases.release"].assert_called_once_with(
+            self.cloud, VALUES["VM_NAME"]
+        )
+
+    def test_private_google_access_does_not_require_github_connectivity(self):
+        self.launch_json("cpu", "--bare", "--ssh", "--nat", "auto")
+        self.effects["worker.fetch_url"].assert_not_called()
+        self.assertIsNone(self.effects["worker.install"].call_args.args[2])
 
     def test_packaging_runs_during_placement_but_finishes_before_admission(self):
         from threading import Event
@@ -644,7 +721,7 @@ class ExampleInvocations(unittest.TestCase):
                     self.effects["onboarding.repository"].assert_called_with(url)
                     call = self.effects["worker.prepare"].call_args
                     self.assertEqual(call.args[:2], (url, "topic"))
-                    self.assertIs(call.kwargs["bundle"], not preview)
+                    self.assertNotIn("bundle", call.kwargs)
                     self.assertEqual(admit.call_count, int(not preview))
 
     def test_direct_worker_access_skips_setup(self):

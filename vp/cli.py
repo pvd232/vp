@@ -200,7 +200,11 @@ def show_plan(report, *, github=None):
         print(diagnostic)
     if gateways:
         print()
-        if gateways == {"New"}:
+        if gateways == {"Private"}:
+            print(
+                "Private Google Access supplies Google APIs without requiring Cloud NAT."
+            )
+        elif gateways == {"New"}:
             print(
                 "At launch, VP creates temporary Cloud NAT for outbound internet access."
             )
@@ -214,7 +218,10 @@ def show_plan(report, *, github=None):
                 "The VM uses an existing Cloud NAT gateway for outbound internet access."
             )
         else:
-            print("Cloud NAT provides outbound internet access for the private VM.")
+            if "Private" in gateways:
+                print("Private uses Google APIs directly. Other zones use Cloud NAT.")
+            else:
+                print("Cloud NAT provides outbound internet access for the private VM.")
             if "New" in gateways:
                 print(
                     "New means VP creates a temporary gateway in the selected region."
@@ -493,11 +500,18 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--nat",
-            choices=("ephemeral", "existing"),
-            help="Use ephemeral (default) for automatic cleanup or existing to require a gateway already in place.",
+            choices=("ephemeral", "existing", "auto"),
+            help="Bare SSH workers prefer Private Google Access (auto). Use ephemeral for managed internet access or existing to require a gateway.",
+        )
+        p.add_argument(
+            "--refresh",
+            action="store_true",
+            help="Refresh cached subnet settings and compute prices",
         )
         location = p.add_mutually_exclusive_group()
-        location.add_argument("--zone", type=region_name, metavar="ZONE", help="Exact Google Cloud zone")
+        location.add_argument(
+            "--zone", type=region_name, metavar="ZONE", help="Exact Google Cloud zone"
+        )
         location.add_argument(
             "--region",
             type=region_name,
@@ -849,6 +863,8 @@ def dispatch(cli, args):
         args.image = args.image or args.image_arg
         if args.bare and (args.project or args.branch):
             cli.error("--bare excludes a project and branch")
+        if args.nat == "auto" and not args.bare:
+            cli.error("--nat auto requires --bare and a Google API-only workload")
         if args.kind == "cpu" and args.model == "FLEX_START":
             cli.error("Use --standard or --spot for a CPU.")
         if getattr(args, "flex_wait", None) is not None and args.model != "FLEX_START":
@@ -890,6 +906,7 @@ def dispatch(cli, args):
             or args.model
             or args.region
             or args.nat
+            or args.refresh
             or getattr(args, "machine", None)
         ):
             cli.error(
@@ -1038,7 +1055,12 @@ def _run_configured(cli, args, settings, repo, launching):
         args.model = args.model or ("SPOT" if options.get("spot", True) else "STANDARD")
         if args.model == "SPOT" and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
-        args.nat = args.nat or settings.nat
+        if args.nat == "auto" and args.tunnel:
+            cli.error("Use --ssh with --nat auto. Tunnels require internet access.")
+        if args.bare and not args.tunnel and settings.nat == "ephemeral":
+            args.nat = args.nat or "auto"
+        else:
+            args.nat = args.nat or settings.nat
         args.image = args.image or settings.image
         args.machine = getattr(args, "machine", None) or options.get("machine")
         if args.kind == "gpu":
@@ -1164,11 +1186,12 @@ def launch(args, cloud, directory):
         zone=getattr(args, "zone", None),
         data_region=upload_source["zone"].rsplit("-", 1)[0] if upload_source else None,
         prefer_ready_network=True,
+        refresh=getattr(args, "refresh", False),
     )
 
     def inputs():
         source = (
-            worker.prepare(args.project, args.branch, directory, bundle=not args.plan)
+            worker.prepare(args.project, args.branch, directory)
             if args.project
             else None
         )
@@ -1192,11 +1215,17 @@ def launch(args, cloud, directory):
             else buckets.select(cloud, source.bucket)
         )
         source = replace(source, bucket=name)
-    # Package the frozen checkout while provider placement is evaluated. The
-    # transfer is still fully prepared before admission; a failed package cannot
-    # strand a VM or be confused with a concurrently changed working tree.
+
+    def package(selected):
+        # Auto NAT can select a subnet with Google access only.
+        if selected and args.nat in ("existing", "ephemeral"):
+            selected = replace(selected, fetch_url=worker.fetch_url(selected))
+        return selected, worker.package(directory, selected)
+
+    # Overlap ref verification and any fallback packaging with placement.
+    # Both must succeed before we admit a billable worker.
     with ThreadPoolExecutor(max_workers=1) as packaging:
-        packaged = None if args.plan else packaging.submit(worker.package, directory, source)
+        packaged = None if args.plan else packaging.submit(package, source)
         req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
         req = environment_cache_request(req, selection)
         report = placement(cloud, req)
@@ -1221,6 +1250,9 @@ def launch(args, cloud, directory):
             and not args.plan
         ):
             region = report["ranked"][0]["region"]
+            if seed.MARKER in source.manifests:
+                # A separate offline builder may need the same frozen bundle.
+                packaged.result()
             with redirect_stdout(sys.stderr):
                 print(selection["reason"], flush=True)
                 project.build(
@@ -1336,7 +1368,7 @@ def launch(args, cloud, directory):
             report["tunnel_label"] = label
         if inherited:
             report["save_key"] = inherited.fingerprint
-        archive = packaged.result()
+        source, archive = packaged.result()
     match = selection["match"]
     if match not in ("exact", "compatible"):
         match = "fallback"
@@ -1366,15 +1398,17 @@ def launch(args, cloud, directory):
             deploy_keys.reap(cloud, lease)
             deploy_keys.provision(host, lease, source.origin)
 
-        # GitHub grants affect saves, not the streamed source checkout or locked
-        # environment. Run independent setup concurrently but join both before
-        # publishing the launch receipt. The lease rollback owns both failures.
+        # Only a private fetch depends on the grant. Public and bundled
+        # installs still overlap authorization, with the same lease rollback.
         with ThreadPoolExecutor(max_workers=1) as access:
             grant = (
                 access.submit(authorize_checkout)
                 if not inherited and source and git_access._github_slug(source.origin)
                 else None
             )
+            if grant and source.fetch_url and source.fetch_url.startswith("git@"):
+                grant.result()
+                grant = None
             messages = worker.install(
                 host,
                 archive,

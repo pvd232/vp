@@ -512,6 +512,7 @@ def compare(
 
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
+    refresh = refresh or req.refresh
     if regions is None:
         region = req.zone.rsplit("-", 1)[0] if req.zone else req.region
         regions = search_regions(cloud, req.kind, region)
@@ -570,6 +571,10 @@ def placement(cloud, req, *, regions=None, refresh=False):
         score = rate / probability * (1 + 0.15 * ms / (ms + 100)) if probability else math.inf
         return (
             score,
+            bool(
+                req.prefer_ready_network
+                and not row["network"].get("private_google_access")
+            ),
             bool(req.prefer_ready_network and row["network"]["create"]),
             bool(req.data_region and req.data_region != row["region"]),
         )
