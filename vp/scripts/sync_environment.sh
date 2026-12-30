@@ -17,8 +17,12 @@ case $match in
     exact|compatible|fallback) ;;
     *) echo "Unknown image match: $match" >&2; exit 2 ;;
 esac
+if [[ ${VP_REQUIRE_OFFLINE:-0} == 1 ]]; then
+    [[ $match != fallback ]] || { echo "Offline sync requires a cache" >&2; exit 1; }
+    export UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never
+fi
 if [[ $match == fallback ]] || ! UV_OFFLINE=1 install_locked "$@"; then
-    if [[ $match == exact && ${VP_REQUIRE_OFFLINE:-0} == 1 ]]; then
+    if [[ ${VP_REQUIRE_OFFLINE:-0} == 1 ]]; then
         cat "$log" >&2
         echo "Verified project image failed offline synchronization" >&2
         exit 1

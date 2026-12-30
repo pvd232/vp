@@ -264,6 +264,8 @@ def claim(root, *, strict=False, seed=None):
     donor_layers = (
         seed_json(seed / LAYERS) if seed_exists(seed / LAYERS, "-f") else None
     )
+    if strict and donor_layers is None:
+        raise ValueError("Missing exact image cache layer identity")
     if donor_layers is not None:
         if (
             donor_layers.get("schema") != 1
@@ -401,6 +403,10 @@ def python_check(work, root, mode, target):
             dest.symlink_to(source)
             links.append(dest)
     env = {**os.environ, "PATH": f"{work}:{os.environ['PATH']}"}
+    if mode == "verify":
+        # The public check explicitly runs uv python install --no-bin. It
+        # needs manual installs enabled even to discover a cached runtime.
+        env.update(UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="manual")
     try:
         run(
             [
@@ -412,28 +418,34 @@ def python_check(work, root, mode, target):
             cwd=root,
             env=env,
         )
-        # Also verify the editable root install offline; a cache hit is not enough
-        # if the seed cannot reconstruct the actual locked project environment.
-        if mode == "seed":
-            env.update(
-                UV_PYTHON_INSTALL_DIR=str(target / "python"),
-                UV_CACHE_DIR=str(target / "cache"),
-                UV_PROJECT_ENVIRONMENT=str(target / "check"),
-            )
-        run(
-            ["uv", "sync", "--locked", *(["--offline"] if mode == "verify" else [])],
-            cwd=root,
-            env=env,
-        )
-        if mode == "verify":
-            run(
-                ["uv", "pip", "check", "--python", root / ".venv/bin/python"],
-                cwd=root,
-                env=env,
-            )
     finally:
         for dest in links:
             dest.unlink()
+
+    # Build the actual checkout without temporary recipe files. On the
+    # verifier discard the partial install to exercise a cold worker sync.
+    if mode == "seed":
+        env.update(
+            UV_PYTHON_INSTALL_DIR=str(target / "python"),
+            UV_CACHE_DIR=str(target / "cache"),
+            UV_PROJECT_ENVIRONMENT=str(target / "check"),
+        )
+    else:
+        shutil.rmtree(root / ".venv")
+        env.update(
+            UV_PYTHON_DOWNLOADS="never", UV_PROJECT_ENVIRONMENT=str(root / ".venv")
+        )
+    run(
+        ["uv", "sync", "--locked", *(["--offline"] if mode == "verify" else [])],
+        cwd=root,
+        env=env,
+    )
+    if mode == "verify":
+        run(
+            ["uv", "pip", "check", "--python", root / ".venv/bin/python"],
+            cwd=root,
+            env=env,
+        )
 
 
 def image_check(mode, target=SEED):

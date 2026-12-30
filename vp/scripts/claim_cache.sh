@@ -41,7 +41,7 @@ mkdir -p "$HOME/.local/share/uv" "$HOME/.cache" "$HOME/.local/bin"
 [[ ! -e $HOME/.cache/uv && ! -L $HOME/.cache/uv ]]
 ln -s "$seed/python" "$HOME/.local/share/uv/python"
 ln -s "$seed/cache" "$HOME/.cache/uv"
-install -m 755 "$mountpoint/usr/local/bin/uv" "$HOME/.local/bin/uv"
+bash "$(dirname "$0")/project_seed.sh" tools "$mountpoint" "$HOME/.local/bin"
 # The public tunnel recipe expects this path. It refers only to this private clone.
 [[ ! -e /opt/vp-seed && ! -L /opt/vp-seed ]]
 sudo -n ln -s "$seed" /opt/vp-seed
