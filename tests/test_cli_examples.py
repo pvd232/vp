@@ -1257,6 +1257,22 @@ class ExampleInvocations(unittest.TestCase):
                 self.effects["config.resolve"].assert_not_called()
                 self.client.assert_not_called()
 
+    def test_machine_plans_forward_exact_hardware_without_admission(self):
+        for kind, machine, flags, gpu, count in (
+            ("cpu", "e2-standard-8", ["--zone", "us-west4-a"], None, 1),
+            ("gpu", "a3-highgpu-1g", ["--region", "us-central1"], None, 1),
+            ("gpu", "n1-standard-8", ["--gpu", "nvidia-tesla-t4", "--count", "2"], "nvidia-tesla-t4", 2),
+        ):
+            with self.subTest(machine=machine):
+                self.launch_json(kind, "--plan", "--machine", machine, *flags)
+                req = self.effects["pricing.placement"].call_args.args[1]
+                self.assertEqual((req.kind, req.machine), (kind, machine))
+                self.assertEqual((req.accelerator, req.accelerator_count), (gpu, count))
+                self.assertEqual(req.zone, "us-west4-a" if "--zone" in flags else None)
+                self.assertEqual(req.region, "us-central1" if "--region" in flags else None)
+                self.effects["leases.admit"].assert_not_called()
+                self.effects["worker.package"].assert_not_called()
+
     def test_gpu_uses_configured_defaults_before_cli_overrides(self):
         """The same launch accepts inferred settings and explicit replacements."""
         self.settings.gpu.update(duration="2h", spot=False)

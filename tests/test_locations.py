@@ -63,13 +63,14 @@ class PlacementLocations(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             cli.show_plan(result)
         self.assertIn("distance from New York (time zone)", out.getvalue())
-        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +90% +1h")
+        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +— +— +90% +1h")
         self.assertRegex(out.getvalue(), r"Obtainable +Forecast")
         self.assertEqual(out.getvalue().count("temporary Cloud NAT"), 1)
         self.assertIn("outbound internet access", out.getvalue())
         result["usd_per_hour"] = {"us-east4": {"spot": 0.01, "standard": 0.04}}
         table = pricing.table(result)
         self.assertRegex(table, r"us-east4 +Ashburn, VA +~217 mi")
+        self.assertIn("Latency", table)
         self.assertIn("b 90%", table)
         self.assertIn("75%", table)
 
@@ -119,7 +120,20 @@ class PlacementLocations(unittest.TestCase):
             redirect_stdout(io.StringIO()) as out,
         ):
             cli.show_plan(result)
-        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +90% +1h")
+        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +— +— +90% +1h")
+
+    def test_unobserved_columns_stay_in_cpu_and_gpu_plans(self):
+        data = report("us-east4-a")
+        data["ranked"][0].update(obtainability=None, estimated_spot_seconds=None)
+        for machine, model in (("e2-standard-8", "STANDARD"), ("a3-highgpu-1g", "FLEX_START")):
+            with self.subTest(machine=machine):
+                data.update(machine=machine, model=model)
+                header, row = cli.plan_table(data)
+                self.assertEqual(
+                    header.split(),
+                    "Rank Zones City Distance Latency Cost Obtainable Forecast NAT".split(),
+                )
+                self.assertEqual(row.split(), ["1", "us-east4-a", *["—"] * 6, "New"])
 
     def test_clock_and_missing_observations_align_in_every_row(self):
         data = locations.annotate(
@@ -146,8 +160,8 @@ class PlacementLocations(unittest.TestCase):
             if width == 120:
                 header, first, second, third = body.splitlines()
                 for label, values in (
-                    ("USD/h", ["0.00988", "0.04505", "—"]),
-                    ("SSH", ["82.3 ms", "—", "42.6 ms"]),
+                    ("Cost", ["$0.00988/h", "$0.04505/h", "—"]),
+                    ("Latency", ["82.3 ms", "—", "42.6 ms"]),
                     ("Obtainable", ["90%"] * 3),
                     ("Forecast", ["1h"] * 3),
                 ):
