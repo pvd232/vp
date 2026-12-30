@@ -30,6 +30,101 @@ ZONE = "asia-east1-a"
 OPERATION = "b" * 32
 
 
+class RegionalMounts(unittest.TestCase):
+    """Run the seal script with no host tools or mount privileges available."""
+
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        tools = self.home / "tools/vp"
+        tools.mkdir(parents=True)
+        (tools / "launch-project").write_text("rico\n")
+        self.projects = self.home / "projects"
+        self.project = f"{self.projects}/rico/lean/.lake"
+        self.sibling = f"{self.projects}/viper/lean/.lake"
+        self.first = f"{self.project} 8:1 /opt/vp-seed/project-lake"
+        self.second = f"{self.sibling} 8:1 /opt/vp-seed/viper-lake"
+        self.stub("lsblk", "echo 8:1")
+        self.stub("realpath", 'echo "${!#}"')
+        self.stub("id", "echo 1001")
+        self.stub(
+            "findmnt",
+            """
+case ${!#} in
+    SOURCE) echo /dev/disk/by-id/google-vp-workspace ;;
+    MAJ:MIN,FSROOT) echo '8:1 /' ;;
+    TARGET,MAJ:MIN,FSROOT)
+        echo "$HOME/projects 8:2 /"
+        if [[ -n $BINDS ]]; then echo "$BINDS"; fi ;;
+    TARGET) echo "$HOME/projects" ;;
+    *) exit 2 ;;
+esac
+""",
+        )
+        self.stub(
+            "sudo",
+            """
+case $2 in
+    blkid) echo aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa ;;
+    umount) [[ $3 == -- && $# == 4 ]] || exit 2
+        echo "unmount $4"
+        [[ $4 != "$BUSY" ]] ;;
+    unshare) echo sealed ;;
+    *) exit 2 ;;
+esac
+""",
+        )
+
+    def stub(self, name, script):
+        path = self.home / name
+        path.write_text("#!/bin/bash\nset -eu\n" + script + "\n")
+        path.chmod(0o700)
+
+    def seal(self, *binds, busy=""):
+        return subprocess.run(
+            ["/bin/bash", regional.SCRIPT.with_name("regional.sh"), "seal"],
+            env={
+                "HOME": str(self.home),
+                "PATH": str(self.home),
+                "VIPER_STAGING_BUCKET": "vp-stage-" + "a" * 32,
+                "VIPER_HF_REPOSITORY": "owner/data",
+                "BINDS": "\n".join(binds),
+                "BUSY": busy,
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+
+    def test_busy_bind_stops_seal_and_retry_skips_detached_mount(self):
+        first = self.seal(self.first, self.second, busy=self.sibling)
+        self.assertNotEqual(first.returncode, 0)
+        self.assertEqual(
+            first.stdout.splitlines(),
+            [
+                "unmount " + self.project,
+                "unmount " + self.sibling,
+            ],
+        )
+        retry = self.seal(self.second)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(
+            retry.stdout.splitlines(), ["unmount " + self.sibling, "sealed"]
+        )
+        self.assertEqual(self.seal().stdout, "sealed\n")
+
+    def test_verify_every_bind_before_unmount(self):
+        for bad in (
+            self.first,
+            self.second.replace("8:1", "8:3"),
+            self.second.replace("viper-lake", "project-lake"),
+            self.second.replace(".lake", "other"),
+        ):
+            with self.subTest(bad=bad):
+                result = self.seal(self.first, bad)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+
 class RegionalCloud(Simulated):
     def __init__(self):
         super().__init__()
@@ -551,6 +646,107 @@ class Regional(unittest.TestCase):
         self.assertEqual(len(self.cloud.requests), 2)
         self.assertEqual(*self.cloud.requests)
         self.save.assert_called_once()
+
+    def test_gpu_lost_after_admission(self):
+        self.launch()
+        with (
+            patch.object(regional, "_boot_disk", side_effect=TimeoutError("lost")),
+            self.assertRaises(TimeoutError),
+        ):
+            self.release()
+        stage = self.read()["handoff"]
+        self.assertEqual(stage["operation"], OPERATION)
+        self.assertNotIn("detach_request", stage)
+        self.cloud.work.update(users=[], status="READY")
+        with self.assertRaisesRegex(RuntimeError, "outside the release"):
+            self.release()
+        self.cloud.vm = self.cloud.disk = None
+        for change in ({"id": "123"}, {"users": ["other"]}, {"status": "RESTORING"}):
+            with patch.dict(self.cloud.work, change), self.assertRaises(RuntimeError):
+                self.release()
+        self.assertFalse(self.cloud.requests)
+        self.assertFalse(self.cloud.boot_requests)
+
+        def attach_during_setup(*args):
+            self.cloud.work["users"] = ["other"]
+            return GATEWAY
+
+        with (
+            patch.object(regional, "_gateway", side_effect=attach_during_setup),
+            self.assertRaisesRegex(RuntimeError, "changed before CPU insertion"),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.cloud.work["users"] = []
+        self.release()
+        self.release()
+        self.save.assert_called_once()
+        self.unmount.assert_not_called()
+        self.assertNotIn("detach", self.cloud.events)
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.assertEqual(
+            self.cloud.requests[0][1]["disks"][1]["source"], stage["source"]
+        )
+        self.assertTrue(self.read()["handoff"]["gpu_lost_after_admission"])
+        self.assertTrue(self.read()["handoff"]["detached"])
+
+    def test_unscheduled_restarts_stop_without_claiming_success(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        for report in ("75", "", '75\n{"status":"pending"}'):
+            self.cloud.guest = {"variableValue": report}
+            self.cloud.cpu["lastStartTimestamp"] = report
+            self.release()
+        self.cloud.cpu["lastStartTimestamp"] = "final"
+        for _ in range(2):
+            with self.assertRaisesRegex(regional.RetryLimit, "retained disk"):
+                self.release()
+        self.assertEqual(self.cloud.events.count("restart"), 3)
+        self.assertNotIn("retire", self.cloud.events)
+        self.assertNotIn("cpu_exit", self.read()["handoff"])
+        # Losing the stopped VM does not reset the persistent retry budget.
+        self.cloud.cpu = self.cloud.cpu_boot = None
+        self.cloud.work["users"] = []
+        self.cloud.insertion["status"] = "DONE"
+        with self.assertRaises(regional.RetryLimit):
+            self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+
+    def test_busy_and_scheduled_retries_have_a_shared_limit(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        for attempt in range(regional.MAX_CPU_RETRIES):
+            self.cloud.cpu["lastStartTimestamp"] = str(attempt)
+            delay = 3600 if attempt % 2 else 1
+            self.cloud.guest = {"variableValue": f"75\nRetry after {1000 + delay}"}
+            with patch.object(regional.time, "time", return_value=1000):
+                self.release()
+                self.assertEqual(self.cloud.events.count("restart"), attempt)
+            with patch.object(regional.time, "time", return_value=1000 + delay):
+                self.release()
+                self.release()
+            self.assertEqual(self.cloud.events.count("restart"), attempt + 1)
+        self.cloud.cpu["lastStartTimestamp"] = "last"
+        with self.assertRaises(regional.RetryLimit):
+            self.release()
+        self.assertNotIn("unscheduled_retries", self.read()["handoff"])
+        self.assertNotIn("retire", self.cloud.events)
+        self.cloud.guest = {"variableValue": "1\nfailed proof"}
+        self.release()
+        self.assertEqual(self.read()["handoff"]["cpu_exit"], 1)
+
+    def test_excessive_delay_never_restarts_early(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        self.cloud.guest = {"variableValue": f"75\nRetry after {time.time() + 90000}"}
+        for _ in range(2):
+            with self.assertRaisesRegex(regional.RetryLimit, "24 hours"):
+                self.release()
+            self.cloud.guest = None
+        self.assertNotIn("restart", self.cloud.events)
 
     def test_lost_detach_response(self):
         self.launch()

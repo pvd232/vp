@@ -48,13 +48,27 @@ project administration privileges.
 
 VP exports `VIPER_STAGING_BUCKET` on both workers. Source backups still use
 the original recovery bucket. Stop writers and leave the project directory
-before running `vp release gpu` from the launcher. Release marks the workspace
+before running `vp release gpu` from the launcher. VP unmounts only verified
+project and VIPER Lean cache binds. A busy cache blocks release. Close its
+users and repeat release. Unexpected mounts also block release.
+Release marks the workspace
 mount read-only, verifies the save, transfers the disk in the same zone and
 requests the CPU without waiting for publication. A failed release can leave
 the mount read-only. Spot rescue alone cannot confirm a handoff.
 
 The launcher logs VIPER status beside the lease and supervises retries. If
 interrupted, repeat release with the original GPU VM name, even after deletion.
+If the GPU disappears after admission but before detach, VP checks that
+the GPU is gone and the original workspace disk is ready with no attached
+writer before continuing. Without a saved admission, the disk stays put.
+
+VP honors VIPER retry deadlines up to 24 hours while the CPU is stopped.
+The lease allows eight additional CPU starts or replacements in total,
+including at most three without a scheduled retry. Replaying the same
+request after a lost response does not consume another attempt. At the
+limit VP stops automatic recovery and retains the workspace and staging
+data. Inspect the CPU log and publication status before intervening.
+
 If the CPU disappears, VP waits for the previous insertion to settle and
 checks that the workspace has no writer. It can recreate a missing disposable
 boot disk from the same pinned image. A replacement disk blocks recovery.

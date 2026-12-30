@@ -19,6 +19,9 @@ from .cloud import TROUBLESHOOT, ApiError, error_message
 from .ownership import attribute
 
 DEVICE = "vp-workspace"
+MAX_CPU_RETRIES = 8
+MAX_UNSCHEDULED_RETRIES = 3
+MAX_RETRY_WAIT = 24 * 3600
 SCRIPT = Path(__file__).with_name("scripts") / "continuation.sh"
 FIELDS = {
     "service_account",
@@ -435,10 +438,22 @@ def transfer(cloud, record):
         raise RuntimeError("Missing durable Viper handoff")
     verify_bucket(cloud, record)
     disk = disk_info(cloud, record)
+    gpu = _instance(record)
     if not stage.get("detached"):
         check_isolation(cloud, stage)
-        _boot_disk(cloud, record, create=True)
-    gpu = _instance(record)
+        if not _users(disk) and not stage.get("detach_request"):
+            # Spot deletion may win after the admission receipt is synced.
+            # Never adopt a manual detach from a surviving GPU.
+            if cloud.call(gpu, missing=True) is not None:
+                raise RuntimeError("Workspace was detached outside the release")
+            disk = disk_info(cloud, record)
+            if _users(disk) or disk.get("status") != "READY":
+                raise RuntimeError("Surviving workspace is not ready or in use")
+            stage["gpu_lost_after_admission"] = True
+        elif _users(disk):
+            if _users(disk) != [_resource(record, gpu)]:
+                raise RuntimeError("Workspace disk still in use")
+            _boot_disk(cloud, record, create=True)
     if _users(disk) == [_resource(record, gpu)]:
         if stage.get("detached"):
             raise RuntimeError("Workspace reattached to GPU")
@@ -460,10 +475,12 @@ def transfer(cloud, record):
             raise RuntimeError(error_message(result["error"]))
         disk = disk_info(cloud, record)
     if not stage.get("detached"):
-        if not stage.get("detach_request"):
-            raise RuntimeError("Workspace was detached outside the release")
         if _users(disk):
             raise RuntimeError("Workspace disk still in use")
+        if not stage.get("detach_request") and not stage.get(
+            "gpu_lost_after_admission"
+        ):
+            raise RuntimeError("Missing workspace transfer evidence")
         stage["detached"] = True
         leases.save(record)
     return _request_cpu(cloud, record, disk)
@@ -580,6 +597,36 @@ def _cpu_body(record, subnet):
     return body
 
 
+class RetryLimit(ValueError):
+    """Stop the observer without claiming publication or removing evidence."""
+
+
+def _reserve_retry(stage, *, scheduled):
+    """Count distinct CPU requests, including replacements, across launcher restarts."""
+    total = stage.get("cpu_retries", 0)
+    unscheduled = stage.get("unscheduled_retries", 0)
+    if total >= MAX_CPU_RETRIES or (
+        not scheduled and unscheduled >= MAX_UNSCHEDULED_RETRIES
+    ):
+        raise RetryLimit(
+            f"Regional CPU retry limit reached for {stage['operation']}. "
+            f"Inspect the CPU log and retained disk {stage['disk']} before recovery."
+        )
+    stage["cpu_retries"] = total + 1
+    if not scheduled:
+        stage["unscheduled_retries"] = unscheduled + 1
+
+
+def _retry_wait(stage):
+    """Never start ahead of a saved deadline, even if guest attributes disappear."""
+    delay = stage.get("retry_at", 0) - time.time()
+    if delay > MAX_RETRY_WAIT:
+        raise RetryLimit(
+            "Regional retry exceeds 24 hours. Inspect the CPU log and retained workspace."
+        )
+    return min(delay, 3600) if delay > 0 else None
+
+
 def _request_cpu(cloud, record, disk):
     """Use the original GPU lease as the retry handle. Never wait for CPU boot."""
     from .leases import save
@@ -637,8 +684,8 @@ def _request_cpu(cloud, record, disk):
         stage["cpu_exit"] = stage.pop("terminal_exit")
         save(record)
         return None
-    if (delay := stage.get("retry_at", 0) - time.time()) > 0:
-        return min(delay, 3600)
+    if delay := _retry_wait(stage):
+        return delay
     if operation := stage.get("insert_operation"):
         prior = cloud.call(scope + "/operations/" + operation, missing=True)
         if prior and prior.get("status") != "DONE":
@@ -652,6 +699,7 @@ def _request_cpu(cloud, record, disk):
             raise RuntimeError("Continuation insertion target changed")
     check_isolation(cloud, stage)
     if stage.get("insert_operation") or stage.get("cpu_id"):
+        _reserve_retry(stage, scheduled=False)
         # A deleted VM normally takes its boot disk with it. Only forget the
         # pinned ID after proving absence, never on a same-name replacement.
         boot_path = scope + "/disks/" + stage["cpu"]
@@ -677,6 +725,15 @@ def _request_cpu(cloud, record, disk):
         save(record)
     _boot_disk(cloud, record, create=True)
     gateway = _gateway(cloud, record)
+    if stage.get("gpu_lost_after_admission"):
+        # Provisioning the boot disk and gateway may take minutes.
+        disk = disk_info(cloud, record)
+        if (
+            disk.get("status") != "READY"
+            or _users(disk)
+            or cloud.call(_instance(record), missing=True) is not None
+        ):
+            raise RuntimeError("Surviving workspace changed before CPU insertion")
     body = _cpu_body(record, gateway["subnet"])
     digest = hashlib.sha256(attribute(body, "startup-script").encode()).hexdigest()
     if stage.get("insert_request") and digest != stage.get("startup_hash"):
@@ -750,18 +807,17 @@ def _stopped(cloud, record, vm):
         return None
     if code == "75" and lines[1:]:
         print(*lines[1:], sep="\n", flush=True)
-    if (
-        code == "75"
-        and lines
-        and re.fullmatch(r"Retry after [0-9]+(?:[.][0-9]+)?", lines[-1])
-    ):
+    scheduled = code == "75" and bool(
+        re.fullmatch(r"Retry after [0-9]{1,12}(?:[.][0-9]+)?", lines[-1])
+    )
+    if scheduled:
         retry_at = float(lines[-1].split()[-1])
         if stage.get("retry_at") != retry_at:
             stage["retry_at"] = retry_at
             save(record)
     # Guest attributes may disappear while the CPU remains stopped.
-    if (delay := stage.get("retry_at", 0) - time.time()) > 0:
-        return min(delay, 3600)
+    if delay := _retry_wait(stage):
+        return delay
     if stage.get("restart_boot") == vm.get("lastStartTimestamp") and stage.get(
         "restart_request"
     ):
@@ -771,15 +827,18 @@ def _stopped(cloud, record, vm):
         )
         if op and not op.get("error"):
             return 30
-    check_isolation(cloud, stage)
-    _gateway(cloud, record)
     # If a response was lost but the guest ran, the next stopped boot needs
     # its own request ID. Reuse the ID only while reconciling the same boot.
     if stage.get("restart_boot") != vm.get("lastStartTimestamp"):
         stage.pop("start_id", None)
     stage["restart_boot"] = vm.get("lastStartTimestamp")
     stage.pop("restart_request", None)
-    request = stage.setdefault("start_id", str(uuid.uuid4()))
+    if "start_id" not in stage:
+        _reserve_retry(stage, scheduled=scheduled)
+        stage["start_id"] = str(uuid.uuid4())
+    request = stage["start_id"]
+    check_isolation(cloud, stage)
+    _gateway(cloud, record)
     save(record)
     op = cloud.call(cpu + "/start?requestId=" + request, "POST")
     stage.pop("start_id")
@@ -850,6 +909,9 @@ def _observe(name, project, account, service, workflow_region):
                     raise RuntimeError("Unconfirmed workspace transfer")
                 try:
                     interval = transfer(cloud, record)
+                except RetryLimit as exc:
+                    print(exc, flush=True)
+                    return
                 except (ValueError, subprocess.SubprocessError) as exc:
                     print(f"{exc}\nRetry with vp release {name}", flush=True)
                     return
