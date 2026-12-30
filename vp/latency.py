@@ -1,7 +1,7 @@
 """Recent SSH round trips on this client, with conservative regional interpolation."""
 
+import fcntl
 import json
-import math
 import os
 import socket
 import time
@@ -11,32 +11,79 @@ from tempfile import NamedTemporaryFile
 
 from . import locations
 
-TTL = 24 * 60 * 60
+TTL = 30 * 86400
+HALF_LIFE = 7 * 86400
+MAX_HISTORY = 64
 
 
 def _cache():
     return Path.home() / ".cache/vp/ssh-rtt-v1"
 
 
+def _valid_ms(ms):
+    return type(ms) in (int, float) and 0 < ms <= 2000
+
+
+def _history(path, now):
+    try:
+        entries = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return []
+    # The original cache stored a single session per destination.
+    if not isinstance(entries, list):
+        entries = [entries]
+    return [
+        entry
+        for entry in entries
+        if isinstance(entry, dict)
+        and isinstance(entry.get("client"), str)
+        and isinstance(entry.get("origin"), list)
+        and type(entry.get("time")) in (int, float)
+        and now - TTL < entry["time"] <= now
+        and _valid_ms(entry.get("ms"))
+    ]
+
+
 def record(region, samples, *, measured=None):
-    """Keep one local median per region. A failed cache write cannot block SSH."""
+    """Persist one median per SSH session, best effort."""
     if region not in locations.REGIONS or not samples:
         return
     origin = locations.origin(False)
     if not origin:
         return
+    now = time.time()
+    measured = now if measured is None else measured
+    if type(measured) not in (int, float) or not now - TTL < measured <= now:
+        return
+    valid = [ms for ms in samples if _valid_ms(ms)]
+    if not valid:
+        return
     try:
+        client = socket.gethostname()
+        origin = list(origin)
         directory = _cache()
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        entry = {
-            "client": socket.gethostname(),
-            "origin": list(origin),
-            "time": time.time() if measured is None else measured,
-            "ms": median(samples),
-        }
-        with NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
-            json.dump(entry, tmp)
-        os.replace(tmp.name, directory / (region + ".json"))
+        path = directory / (region + ".json")
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            local, others = [], []
+            for entry in _history(path, time.time()):
+                if entry["client"] == client and entry["origin"] == origin:
+                    local.append(entry)
+                else:
+                    others.append(entry)
+            local.append(
+                {
+                    "client": client,
+                    "origin": origin,
+                    "time": measured,
+                    "ms": median(valid),
+                }
+            )
+            local.sort(key=lambda entry: entry["time"])
+            with NamedTemporaryFile(mode="w", dir=directory, delete=False) as tmp:
+                json.dump(others + local[-MAX_HISTORY:], tmp)
+            os.replace(tmp.name, path)
     except OSError:
         pass
 
@@ -47,23 +94,26 @@ def _recent(origin):
     directory = _cache()
     if not directory.is_dir():
         return result
+    try:
+        client = socket.gethostname()
+    except OSError:
+        return result
+    origin = list(origin)
     for region in locations.REGIONS:
-        path = directory / (region + ".json")
-        try:
-            entry = json.loads(path.read_text())
-            ms = entry["ms"]
-            if (
-                entry["client"] == socket.gethostname()
-                and entry["origin"] == list(origin)
-                and 0 <= now - entry["time"] < TTL
-                and type(ms) in (int, float)
-                and math.isfinite(ms)
-                and 0 < ms <= 2000
-            ):
-                result[region] = ms
-        except (OSError, ValueError, KeyError, TypeError, OverflowError):
-            continue
+        total = weights = 0.0
+        for entry in _history(directory / (region + ".json"), now):
+            if entry["client"] == client and entry["origin"] == origin:
+                weight = 2 ** ((entry["time"] - now) / HALF_LIFE)
+                total += weight * entry["ms"]
+                weights += weight
+        if weights:
+            result[region] = total / weights
     return result
+
+
+def shared_estimates(origin):
+    """Return cached destination region to RTT (ms) estimates for this origin."""
+    return {}
 
 
 def fit(pairs):
@@ -88,7 +138,8 @@ def annotate(rows):
     if not rows or not (origin := locations.origin(False)):
         return
     recent = _recent(origin)
-    if not recent:
+    shared = shared_estimates(origin)
+    if not recent and not shared:
         return
     miles = {
         r: locations.miles(origin, place) for r, place in locations.REGIONS.items()
@@ -99,6 +150,8 @@ def annotate(rows):
     for region, candidates in by_region.items():
         if region in recent:
             value, key = recent[region], "ssh_rtt_ms"
+        elif region in miles and _valid_ms(shared.get(region)):
+            value, key = shared[region], "estimated_ssh_rtt_ms"
         elif region in miles:
             area = region.split("-", 1)[0] + "-"
             pairs = [(miles[r], ms) for r, ms in recent.items() if r.startswith(area)]

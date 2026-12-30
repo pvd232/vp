@@ -43,9 +43,65 @@ class LocalTimings(unittest.TestCase):
             self.assertFalse(latency._recent(("Chicago", 42, -88)))
             with patch.object(socket, "gethostname", return_value="other-host"):
                 self.assertFalse(latency._recent(ORIGIN))
+            with patch.object(socket, "gethostname", side_effect=OSError):
+                self.assertFalse(latency._recent(ORIGIN))
             with patch.object(Path, "mkdir", side_effect=PermissionError):
                 latency.record(EAST, [120])
             self.assertEqual(latency._recent(ORIGIN), {EAST: 12})
+
+    @patch.object(latency.time, "time", return_value=100000)
+    def test_weighted_sessions_are_isolated_by_route_and_client(self, clock):
+        latency.record(EAST, [39, 40, 500])
+        latency.record(EAST, [10], measured=clock() - latency.HALF_LIFE)
+        latency.record(MID, [60])
+        chicago = ("Chicago", 42, -88)
+        self.origin.return_value = chicago
+        latency.record(EAST, [70])
+        with patch.object(socket, "gethostname", return_value="other-host"):
+            latency.record(EAST, [80])
+            self.assertEqual(latency._recent(chicago), {EAST: 80})
+        self.assertEqual(latency._recent(chicago), {EAST: 70})
+        self.assertEqual(latency._recent(ORIGIN), {EAST: 30, MID: 60})
+        clock.return_value += latency.TTL - latency.HALF_LIFE
+        self.assertEqual(latency._recent(ORIGIN), {EAST: 40, MID: 60})
+
+    @patch.object(latency.time, "time", return_value=100000)
+    def test_legacy_history_invalid_entries_and_bounded_retention(self, clock):
+        path = self.directory / (EAST + ".json")
+        old = {
+            "client": socket.gethostname(),
+            "origin": ORIGIN,
+            "time": clock(),
+            "ms": 10,
+        }
+        path.write_text(json.dumps(old))
+        latency.record(EAST, [20])
+        self.assertEqual(latency._recent(ORIGIN), {EAST: 15})
+        entries = json.loads(path.read_text())
+        entries.extend([None, {}, dict(old, ms=True), dict(old, time=clock() + 1)])
+        path.write_text(json.dumps(entries))
+        latency.record(EAST, [0, -1, math.nan, math.inf, 2001])
+        self.assertEqual(latency._recent(ORIGIN), {EAST: 15})
+        with patch.object(latency, "MAX_HISTORY", 2):
+            latency.record(EAST, [30])
+            latency.record(EAST, [50], measured=clock() - 1)
+        self.assertEqual(len(json.loads(path.read_text())), 2)
+        self.assertEqual(latency._recent(ORIGIN), {EAST: 25})
+
+    def test_shared_estimates_are_distinct_and_local_readings_win(self):
+        with patch.object(
+            latency, "shared_estimates", return_value={EAST: 55, MID: -1}
+        ) as shared:
+            rows = [{"region": EAST}, {"region": MID}]
+            latency.annotate(rows)
+            shared.assert_called_once_with(ORIGIN)
+            self.assertEqual(
+                rows, [{"region": EAST, "estimated_ssh_rtt_ms": 55}, {"region": MID}]
+            )
+            latency.record(EAST, [20])
+            rows = [{"region": EAST}]
+            latency.annotate(rows)
+            self.assertEqual(rows, [{"region": EAST, "ssh_rtt_ms": 20}])
 
     def test_distance_interpolation_and_direct_override(self):
         for region in (EAST, "us-east5", MID, "us-west1"):
