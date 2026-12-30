@@ -7,6 +7,7 @@ import runpy
 import shlex
 import signal
 import sys
+import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
@@ -245,6 +246,10 @@ class ExampleInvocations(unittest.TestCase):
         if command == "--version":
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
+            return
+        if command == "handoff":
+            self.client.assert_not_called()
+            self.effects["config.resolve"].assert_called_once_with(gcp_project=None)
             return
         if command == "access":
             self.effects["gcp_setup.worker_is_owner"].assert_called_once_with(self.cloud)
@@ -773,6 +778,155 @@ class ExampleInvocations(unittest.TestCase):
                     self.assertEqual(call.args[:2], (url, "topic"))
                     self.assertNotIn("bundle", call.kwargs)
                     self.assertEqual(admit.call_count, int(not preview))
+
+    def configure_handoff(self):
+        from tests.test_save_handoff import OPTIONS
+
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, "home", return_value=home))
+        path = home / "private.json"
+        options = dict(
+            OPTIONS,
+            service_account="vp-continuation@research-lab.iam.gserviceaccount.com",
+            token_secret="projects/research-lab/secrets/hub/versions/7",
+        )
+        path.write_text(json.dumps(options))
+        path.chmod(0o600)
+        self.launch_json("handoff", "configure", "Owner/Rico-Rebuild", str(path))
+        self.client.assert_not_called()
+        self.effects["onboarding.repository"].assert_not_called()
+        self.effects["worker.prepare"].return_value = replace(
+            self.source,
+            origin="git@github.com:owner/rico-rebuild.git",
+            viper_manifest=(
+                b'[viper_cloud]\nprovider="gcs"\nbucket="demo-bucket"\n'
+                b'[storage]\ndestination="viper://owner/demo"\n'
+            ),
+        )
+        self.cloud.call.return_value = {"id": options["image_id"], "status": "READY"}
+        return path, options
+
+    def test_handoff_matches_remote_and_checkout_for_plan_and_admission(self):
+        _, options = self.configure_handoff()
+        prepare = self.effects["worker.prepare"]
+        url = "https://github.com/OWNER/rico-rebuild.git"
+        with (
+            patch("vp.regional.check_isolation") as check,
+            patch("vp.deploy_keys.provision"),
+            patch("vp.deploy_keys.reap"),
+        ):
+            for project in ("rico-rebuild", "."):
+                remote = project != "."
+                self.effects["onboarding.repository"].return_value = (
+                    None if remote else REPO
+                )
+                prepare.return_value = replace(
+                    prepare.return_value,
+                    origin=url if remote else "git@github.com:owner/rico-rebuild.git",
+                )
+                with patch(
+                    "vp.git_access.github_project", return_value=url if remote else "."
+                ):
+                    plan = self.launch_json("gpu", project, "--plan")
+                    self.assertEqual(plan["handoff"], options)
+                    check.assert_called_with(self.cloud, options)
+                    self.launch_json("gpu", project)
+                    report = self.effects["leases.admit"].call_args.args[2]
+                    self.assertEqual(report["handoff"], options)
+            self.assertEqual(check.call_count, 2)
+
+    def test_handoff_override_and_only_fresh_gpu(self):
+        path, options = self.configure_handoff()
+        override = path.with_name("override.json")
+        override.write_text(json.dumps(dict(options, disk_gib=300)))
+        override.chmod(0o600)
+        path.unlink()
+        with patch("vp.regional.check_isolation"):
+            report = self.launch_json("gpu", ".", "--plan", "--handoff", str(override))
+            self.assertEqual(report["handoff"]["disk_gib"], 300)
+        for args in (
+            ("gpu", ".", "--no-handoff"),
+            ("cpu", "."),
+            ("gpu", "--bare"),
+            ("gpu", ".", "--restore"),
+            ("gpu", ".", "--scp", str(CLI)),
+        ):
+            with self.subTest(args=args):
+                self.assertNotIn("handoff", self.launch_json(*args, "--plan"))
+        with self.assertRaises(SystemExit):
+            self.launch_json("gpu", ".", "--plan")
+        with self.assertRaises(SystemExit) as conflict:
+            self.launch_json("gpu", ".", "--no-handoff", "--handoff", str(override))
+        self.assertEqual(conflict.exception.code, 2)
+
+    def test_handoff_scope_and_removal(self):
+        path, _ = self.configure_handoff()
+        resolve = self.effects["config.resolve"]
+        for other in (
+            replace(self.settings, account="another@example.org"),
+            Settings(project="other-project", account=self.settings.account),
+        ):
+            resolve.return_value = other
+            self.assertEqual(self.launch_json("handoff", "show")["defaults"], {})
+        resolve.return_value = self.settings
+        self.assertEqual(
+            self.launch_json("handoff", "show", "--account", "lab")["defaults"],
+            {"owner/rico-rebuild": str(path)},
+        )
+        resolve.assert_called_with(gcp_project=None, account_label="lab")
+        self.launch_json(
+            "handoff", "remove", "ssh://git@github.com/owner/rico-rebuild.git"
+        )
+        self.assertEqual(self.launch_json("handoff", "show")["defaults"], {})
+        self.assertTrue(path.exists())
+        self.client.assert_not_called()
+
+    def test_handoff_rejects_checkout_and_unsafe_reference(self):
+        path, _ = self.configure_handoff()
+        checkout = path.parent / "checkout"
+        checkout.mkdir()
+        (checkout / ".git").mkdir()
+        local = checkout / "settings.json"
+        local.write_bytes(path.read_bytes())
+        local.chmod(0o600)
+        alias = path.with_name("link.json")
+        alias.symlink_to(path)
+        for repo, file in (
+            ("owner/rico-rebuild", local),
+            ("owner/rico-rebuild", alias),
+            ("rico-rebuild", path),
+            ("https://example.org/owner/rico-rebuild", path),
+        ):
+            with self.subTest(repo=repo, file=file), self.assertRaises(SystemExit):
+                self.launch_json("handoff", "configure", repo, str(file))
+        (binding,) = (path.parent / ".config/vp/handoffs").glob("*/*.json")
+        self.assertEqual(binding.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(binding.read_text()), str(path))
+        binding.chmod(0o644)
+        with self.assertRaises(SystemExit):
+            self.launch_json("gpu", "--plan")
+        self.effects["pricing.placement"].assert_not_called()
+
+    def test_handoff_rechecks_trust_and_ignores_forks(self):
+        path, _ = self.configure_handoff()
+        path.chmod(0o644)
+        with self.assertRaises(SystemExit):
+            self.launch_json("gpu", ".", "--plan")
+        prepare = self.effects["worker.prepare"]
+        original = prepare.return_value
+        for origin in (
+            "",
+            "git@github.com:fork/rico-rebuild.git",
+            "https://elsewhere/owner/rico-rebuild",
+        ):
+            prepare.return_value = replace(original, origin=origin)
+            self.assertNotIn("handoff", self.launch_json("gpu", ".", "--plan"))
+        prepare.return_value = original
+        path.chmod(0o600)
+        self.cloud.service_account = "other@research-lab.iam.gserviceaccount.com"
+        with self.assertRaises(SystemExit):
+            self.launch_json("gpu", ".")
+        self.effects["leases.admit"].assert_not_called()
 
     def test_direct_worker_access_skips_setup(self):
         change = self.effects["gcp_setup.set_worker_owner"]
@@ -1598,6 +1752,8 @@ class ExampleInvocations(unittest.TestCase):
         self.check_invocations(commands)
 
     def check_invocations(self, commands):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(Path, "home", return_value=home))
         for command in commands:
             words = [VALUES.get(token, token) for token in command]
             for mock in [self.client, *self.effects.values()]:
@@ -1615,6 +1771,7 @@ class ExampleInvocations(unittest.TestCase):
                 self.effects["worker.prepare"].return_value = self.source
             with (
                 self.subTest(command=command),
+                patch("vp.regional.manage") as manage,
                 patch("vp.regional.load", return_value={"disk_gib": 120}) as handoff,
                 patch("vp.regional.check_isolation") as isolation,
                 patch.object(sys, "argv", ["vp", *words]),
@@ -1626,6 +1783,9 @@ class ExampleInvocations(unittest.TestCase):
                 except SystemExit as stop:
                     self.assertEqual(stop.code, 0, err.getvalue())
                 self.check_route(words)
+                if words[0] == "handoff":
+                    manage.assert_called_once()
+                    self.assertEqual(manage.call_args.args[1].action, words[1])
                 if "--handoff" in words:
                     handoff.assert_called_once_with(
                         self.cloud, Path(words[words.index("--handoff") + 1])

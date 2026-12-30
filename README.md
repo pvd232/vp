@@ -154,6 +154,8 @@ From any directory, use a short name such as `vp cpu model --plan` or `vp gpu mo
 
 With no GitHub match or no signed-in GitHub CLI, VP looks for a local checkout in the current directory, `~/projects` and `~/Developer`, including one level of project folders. Use `.`, `./model`, an absolute path or a full URL to select the source directly. Omitting the project uses the current checkout.
 
+To reuse a [regional GPU handoff](docs/recovery.md#save-a-default-for-a-github-repository), run `vp handoff configure owner/rico-rebuild ~/.config/vp/handoff.json`. Preview with `vp gpu rico-rebuild --plan` or `vp gpu . --plan` in the matching checkout. Use `--no-handoff` to skip it once.
+
 For a GitHub project, VP checks these locations for a full checkout with the same owner and repository. Git selects the live remote branch and reuses local objects by ID. A matching checkout needs no pack download. A checkout behind GitHub only needs the missing objects. Local edits and unpushed commits stay local. Clones and pinned VIPER fetches time out after 180 seconds without Git output or pack activity.
 
 ## What gets copied

@@ -303,6 +303,20 @@ def _parse_command(argv):
     def json_output(parser):
         parser.add_argument("--json", action="store_true", help="Print JSON")
 
+    handoff = resource_actions("handoff", "Manage regional GPU handoff defaults")
+    for action, description in (
+        ("configure", "Use a private JSON file for a GitHub repository"),
+        ("show", "List saved defaults for this account and project"),
+        ("remove", "Forget a default without deleting its JSON file"),
+    ):
+        p = handoff.add_parser(action, help=description, allow_abbrev=False)
+        if action != "show":
+            p.add_argument("repo", help="GitHub OWNER/REPO or repository URL")
+        if action == "configure":
+            p.add_argument("file", type=Path, help="Private handoff JSON outside Git")
+        p.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
+        json_output(p)
+
     tunnel = resource_actions("tunnel", "List, set or clear configured tunnel names")
     tunnel.add_parser("list", help="List configured tunnel names")
     tunnel.add_parser("clear", help="Remove the local default and keep the cloud secret")
@@ -467,11 +481,16 @@ def _parse_command(argv):
             help="Upload only this data, skip VIPER hydration and configured inputs, then connect over SSH",
         )
         if kind == "gpu":
-            p.add_argument(
+            handoff_options = p.add_mutually_exclusive_group()
+            handoff_options.add_argument(
+                "--no-handoff", action="store_true",
+                help="Skip the saved regional handoff for this launch",
+            )
+            handoff_options.add_argument(
                 "--handoff",
                 type=Path,
                 metavar="JSON",
-                help="Use private local settings for regional VIPER staging and CPU continuation on release",
+                help="Override the saved regional VIPER handoff with a private JSON file",
             )
         p.add_argument("--branch", help="Committed branch of the selected project")
         tunnel_options = p.add_mutually_exclusive_group()
@@ -762,7 +781,7 @@ def _parse_command(argv):
             )
         p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
-        ("Setup", ("init", "account", "project", "access", "tunnel", "doctor")),
+        ("Setup", ("init", "account", "project", "access", "tunnel", "handoff", "doctor")),
         ("Launch", ("cpu", "gpu", "region", "zone", "spot")),
         ("Monitor", ("target", "status", "time", "cost")),
         (
@@ -862,7 +881,7 @@ def main():
                 else {}
             ),
         )
-    if args.kind == "save" and args.save_mode:
+    if args.kind == "handoff" or (args.kind == "save" and args.save_mode):
         return dispatch(cli, args)
     with progress.reporting("Checking Google Cloud access"):
         return dispatch(cli, args)
@@ -874,6 +893,8 @@ def dispatch(cli, args):
     resolve = (
         partial(config.resolve, account_label=override) if override else config.resolve
     )
+    if args.kind == "handoff":
+        return regional.manage(resolve(gcp_project=args.gcp_project), args)
     launching = args.kind in ("cpu", "gpu")
     if launching:
         if args.project_arg and args.project or args.image_arg and args.image:
@@ -931,6 +952,7 @@ def dispatch(cli, args):
             or args.nat
             or args.refresh
             or getattr(args, "handoff", None)
+            or getattr(args, "no_handoff", False)
             or getattr(args, "machine", None)
         ):
             cli.error(
@@ -977,6 +999,20 @@ def dispatch(cli, args):
         if args.kind in ("init", "doctor") or isinstance(error, config.ContextError):
             return onboarding.configuration_error(error, getattr(args, "json", False))
         raise ValueError(str(error)) from error
+    if (
+        args.kind == "gpu"
+        and (project or repo)
+        and not args.bare
+        and not args.scp
+        and args.restore is None
+        and not args.handoff
+        and not args.no_handoff
+        and regional.defaults_root().exists()
+    ):
+        # A checkout cannot select a different launcher's saved defaults.
+        args.handoff_identity = (
+            resolve(gcp_project=args.gcp_project) if repo else settings
+        )
     # Confirm the very same target used by setup. Never accept a different
     # recipient supplied by the checkout or a concurrent account switch.
     existing = getattr(args, "existing", None)
@@ -993,7 +1029,11 @@ def dispatch(cli, args):
             )
         )
     ):
-        trusted = existing or resolve(gcp_project=args.gcp_project)
+        trusted = (
+            existing
+            or getattr(args, "handoff_identity", None)
+            or resolve(gcp_project=args.gcp_project)
+        )
         if (trusted.project, trusted.account, trusted.service_account) != (
             settings.project,
             settings.account,
@@ -1252,6 +1292,13 @@ def launch(args, cloud, directory):
         "Checking project and image" if args.project else "Checking the VM image"
     )
     source, image, revision, selection, saved = inputs()
+    trusted = getattr(args, "handoff_identity", None)
+    if source and trusted and (path := regional.default_file(trusted, source.origin)):
+        if (trusted.project, trusted.account, trusted.service_account) != (
+            cloud.project, cloud.account, cloud.service_account
+        ):
+            raise ValueError("Checkout changes the selected handoff identity")
+        handoff = regional.load(cloud, path)
     if handoff:
         regional.check_project(source)
         if args.plan:

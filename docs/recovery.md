@@ -33,6 +33,40 @@ Keep this private JSON file outside Git and set its permissions to 600.
 }
 ```
 
+### Save a default for a GitHub repository
+
+Replace `owner` with the GitHub owner of your code. The JSON field
+`repository` names the destination dataset and is independent of the GitHub repository.
+
+```sh
+chmod 600 ~/.config/vp/handoff.json
+vp handoff configure owner/rico-rebuild ~/.config/vp/handoff.json
+vp handoff show
+vp gpu rico-rebuild --plan
+```
+
+Check the Handoff row before launching. Both `vp gpu rico-rebuild` and
+`vp gpu .` from its checkout use the saved settings. VP matches the full
+GitHub owner and repository from the selected origin, ignoring case and
+SSH versus HTTPS. A fork under another owner gets no default. The rule
+covers all branches of that repository. Only configure repositories and
+local checkouts you trust. The local origin is a matching rule, not proof
+of the contents of a local commit.
+
+VP stores the absolute file path under `~/.config/vp/handoffs` for the
+selected Google account and project. Management ignores checkout settings.
+Use `--account NAME` or `--gcp PROJECT_ID` to select the same context as
+the launch. Configuration validates the file locally. Each plan and launch
+reads it again and checks the image and permissions. A missing or unsafe
+file stops a matching launch. Run configure again to replace a path.
+
+Use `vp gpu rico-rebuild --no-handoff` for a single ordinary launch or
+`--handoff FILE` to override the default. CPU, bare, upload and restore
+launches skip defaults. `vp handoff remove owner/rico-rebuild` forgets only
+the local association. It leaves the JSON, existing leases and cloud resources intact.
+
+### Prepare the continuation
+
 Use the immutable decimal ID of a trusted Linux x86-64 image. It must run GCE
 startup scripts and provide a root-owned, non-editable VIPER installation at
 `/opt/vp-regional/bin/python`. Grant the separate CPU identity access to the

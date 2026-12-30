@@ -85,7 +85,16 @@ EXAMPLES = {
             "Check for existing NAT and print the plan as JSON",
         ),
     ],
+    "handoff": [
+        (
+            "handoff configure owner/rico-rebuild ~/.config/vp/handoff.json",
+            "Save the private settings path for this GitHub repository",
+        ),
+        ("handoff show", "List defaults for the selected account and project"),
+        ("handoff remove owner/rico-rebuild", "Forget the default and keep the file"),
+    ],
     "gpu": [
+        ("gpu . --no-handoff --plan", "Preview without the saved regional handoff"),
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
         (

@@ -9,6 +9,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import tomllib
 import uuid
@@ -33,15 +34,15 @@ FIELDS = {
 }
 
 
-def load(cloud, path):
-    """Trust only an explicitly selected launcher file outside any Git checkout."""
-    if cloud.account == cloud.service_account:
-        raise ValueError("Regional handoff requires a trusted launcher")
-    path = Path(path).expanduser().absolute()
-    if path.resolve(strict=True) != path or any(
-        (p / ".git").exists() for p in path.parents
+def _outside_checkout(path):
+    if path.resolve() != path or any(
+        os.path.lexists(p / ".git") for p in (path, *path.parents)
     ):
         raise ValueError("Keep --handoff settings outside checkouts and symlinks")
+
+
+def _private_json(path):
+    _outside_checkout(path)
     with os.fdopen(
         os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     ) as stream:
@@ -62,7 +63,114 @@ def load(cloud, path):
                 raise ValueError("Duplicate regional handoff setting")
             return dict(pairs)
 
-        return settings(cloud, json.load(stream, object_pairs_hook=unique), check_access=False)
+        return json.load(stream, object_pairs_hook=unique)
+
+
+def load(cloud, path):
+    """Recheck the selected private file and image on every launch and plan."""
+    if cloud.account == cloud.service_account:
+        raise ValueError("Regional handoff requires a trusted launcher")
+    options = _private_json(Path(path).expanduser().absolute())
+    return settings(cloud, options, check_access=False)
+
+
+def defaults_root():
+    return Path.home() / ".config/vp/handoffs"
+
+
+def _scope(identity):
+    if not identity.account or not identity.project:
+        raise ValueError("Select a Google account and project first.")
+    if identity.account.lower() == identity.service_account.lower():
+        raise ValueError("Regional handoff requires a trusted launcher")
+    key = json.dumps([identity.account.lower(), identity.project]).encode()
+    directory = defaults_root() / hashlib.sha256(key).hexdigest()
+    _outside_checkout(directory)
+    return directory
+
+
+def _repository(value):
+    from .git_access import _github_slug
+
+    slug = _github_slug(value) or _github_slug("https://github.com/" + value)
+    if not slug:
+        raise ValueError("Expected a GitHub OWNER/REPO or GitHub URL")
+    return slug.lower()
+
+
+def _binding(directory, slug):
+    # Neither GitHub component can contain a plus sign.
+    return directory / (slug.replace("/", "+") + ".json")
+
+
+def _reference(path):
+    value = _private_json(path)
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError("Invalid handoff settings path")
+    return Path(value)
+
+
+def manage(identity, args):
+    """Manage launcher-only references without contacting cloud services."""
+    directory = _scope(identity)
+    if args.action == "show":
+        entries = {}
+        if directory.exists():
+            for path in sorted(directory.iterdir()):
+                if path.suffix == ".json":
+                    slug = _repository(path.stem.replace("+", "/"))
+                    entries[slug] = str(_reference(path))
+    else:
+        slug = _repository(args.repo)
+        path = _binding(directory, slug)
+        if args.action == "remove":
+            path.unlink(missing_ok=True)
+            entries = {}
+        else:
+            source = args.file.expanduser().absolute()
+            _validate_settings(identity, _private_json(source))
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=directory) as temporary:
+                pending = Path(temporary) / "binding"
+                pending.write_text(json.dumps(str(source)))
+                pending.chmod(0o600)
+                pending.replace(path)
+            entries = {slug: str(source)}
+    if args.json:
+        result = {
+            "account": identity.account,
+            "project": identity.project,
+            "defaults": entries,
+        }
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"{identity.account} · {identity.project}")
+        if args.action == "remove":
+            print(f"Removed handoff default for {slug}")
+        elif not entries:
+            print("No handoff defaults configured.")
+        for name, filename in entries.items():
+            print(f"{name}  {filename}")
+
+
+def default_file(identity, origin):
+    """Use only the frozen source's GitHub owner and repository, never its basename."""
+    from .git_access import _github_slug
+
+    slug = _github_slug(origin)
+    if (
+        not slug
+        or not identity.account
+        or not identity.project
+        or identity.account == identity.service_account
+    ):
+        return None
+    path = _binding(_scope(identity), slug.lower())
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    return _reference(path)
 
 
 def check_project(source):
@@ -170,7 +278,7 @@ def check_isolation(cloud, stage):
     require(cpu, secret, "secretmanager.versions.access", "CAN_ACCESS")
 
 
-def settings(cloud, options, *, check_access=True):
+def _validate_settings(cloud, options):
     """Accept only infrastructure settings and an explicit, nonsecret target binding."""
     if not isinstance(options, dict) or set(options) != FIELDS:
         raise ValueError("Invalid regional handoff configuration")
@@ -206,6 +314,10 @@ def settings(cloud, options, *, check_access=True):
         raise ValueError(
             "Expected a separate CPU identity, disk size, approved dataset and Secret Manager version"
         )
+
+
+def settings(cloud, options, *, check_access=True):
+    _validate_settings(cloud, options)
     if check_access:
         check_isolation(cloud, options)
     _check_image(cloud, options)
