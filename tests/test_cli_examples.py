@@ -528,6 +528,13 @@ class ExampleInvocations(unittest.TestCase):
             self.cloud.call.assert_called_once_with(
                 "/global/images/" + VALUES["IMAGE_NAME"], "DELETE"
             )
+        elif command == "gpu" and "--handoff" in words:
+            self.cloud.call.assert_called_once_with(
+                f"https://cloudresourcemanager.googleapis.com/v1/projects/{self.cloud.project}"
+                ":getEffectiveOrgPolicy",
+                "POST",
+                {"constraint": "constraints/compute.vmExternalIpAccess"},
+            )
         else:
             self.cloud.call.assert_not_called()
 
