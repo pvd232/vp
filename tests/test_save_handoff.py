@@ -81,7 +81,7 @@ esac
 
     def seal(self, *binds, busy=""):
         return subprocess.run(
-            ["/bin/bash", regional.SCRIPT.with_name("regional.sh"), "seal"],
+            ["/bin/bash", "-x", regional.SCRIPT.with_name("regional.sh"), "seal"],
             env={
                 "HOME": str(self.home),
                 "PATH": str(self.home),
@@ -104,6 +104,7 @@ esac
                 "unmount " + self.project,
                 "unmount " + self.sibling,
             ],
+            first.stderr,
         )
         retry = self.seal(self.second)
         self.assertEqual(retry.returncode, 0, retry.stderr)
