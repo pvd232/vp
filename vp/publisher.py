@@ -193,7 +193,7 @@ def _publish(
             meta.get("vp-commit", ""),
             checkout,
         )
-        git_sync.publish(repo, slug, branch, commit, transport=_github)
+        pushed = git_sync.publish(repo, slug, branch, commit, transport=_github)
     # Only acknowledge the exact object and metadata version just verified.
     ack = cloud.call(
         f"{endpoint}?ifGenerationMatch={generation}&ifMetagenerationMatch={version}",
@@ -206,7 +206,8 @@ def _publish(
         or (ack.get("metadata") or {}).get("vp-publish") != "verified"
     ):
         raise RuntimeError("Could not verify GitHub acknowledgement in GCS")
-    return f"GitHub {branch} {commit[:7]} pushed"
+    outcome = "pushed" if pushed else "already published"
+    return f"GitHub {branch} {commit[:7]} {outcome}"
 
 
 def finish(cloud, record, message):

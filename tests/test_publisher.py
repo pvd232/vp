@@ -96,7 +96,9 @@ class PrivatePublisher(WorkerCase):
             self.assertTrue(
                 url.endswith("?ifGenerationMatch=17&ifMetagenerationMatch=2")
             )
-            self.assertEqual(self.tip, self.item["metadata"]["vp-head"])
+            saved = self.item["metadata"]["vp-head"]
+            if self.tip != saved:
+                git(self.repo, "merge-base", "--is-ancestor", saved, self.tip)
             self.item["metadata"].update(body["metadata"])
         if "/o?" in url:
             return {"items": [self.item]}
@@ -105,6 +107,15 @@ class PrivatePublisher(WorkerCase):
     def transport(self, repo, slug, action, *args):
         self.assertEqual(slug, "example/demo")
         if action == "fetch":
+            if args[-1] == "refs/heads/main":
+                return recovery._git(
+                    repo,
+                    "fetch",
+                    "--no-tags",
+                    self.repo,
+                    args[-1],
+                    env={"GIT_ALLOW_PROTOCOL": "file"},
+                )
             self.assertEqual(args[-1], self.revision)
             return recovery._git(
                 repo,
@@ -121,7 +132,72 @@ class PrivatePublisher(WorkerCase):
             self.assertEqual(git(repo, "show", self.tip + ":file"), "edited")
             return b""
         self.assertEqual(action, "ls-remote")
+        if self.tip is None:
+            return b""
         return b"wrong" if self.wrong_tip else f"{self.tip}\trefs/heads/main\n".encode()
+
+    def assert_history_blocked(self):
+        message = preempt.save_here(instance_id="42")
+        self.tip = self.revision
+        with self.assertRaisesRegex(ValueError, "credential"):
+            publisher.finish(self.cloud, self.record, message)
+        self.assertEqual(self.tip, self.revision)
+        self.assertEqual(self.item["metadata"]["vp-publish"], "pending")
+        self.assertNotIn("push", [call.args[2] for call in self.github.call_args_list])
+
+    def test_committed_env_never_reaches_push(self):
+        (self.repo / ".env").write_text("EXAMPLE=fixture")
+        git(self.repo, "add", "-f", ".env")
+        git(self.repo, "commit", "-qm", "worker settings")
+        self.assert_history_blocked()
+
+    def test_removed_env_in_intermediate_commit_never_reaches_push(self):
+        (self.repo / ".env").write_text("EXAMPLE=fixture")
+        git(self.repo, "add", "-f", ".env")
+        git(self.repo, "commit", "-qm", "worker settings")
+        git(self.repo, "rm", "-q", ".env")
+        git(self.repo, "commit", "-qm", "remove settings")
+        self.assert_history_blocked()
+
+    def test_merged_and_reverted_credential_never_reaches_push(self):
+        git(self.repo, "switch", "-qc", "topic")
+        (self.repo / "sample.txt").write_text("password=fixture")
+        git(self.repo, "add", "sample.txt")
+        git(self.repo, "commit", "-qm", "temporary edit")
+        git(self.repo, "rm", "-q", "sample.txt")
+        git(self.repo, "commit", "-qm", "remove edit")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "--no-ff", "-qm", "merge topic", "topic")
+        git(self.repo, "branch", "-d", "topic")
+        self.assert_history_blocked()
+
+    def test_pending_ancestor_is_verified_without_push(self):
+        preempt.save_here(automatic=True)
+        ident = restore.recovery_id(self.item["name"])
+        git(self.repo, "commit", "--allow-empty", "-qm", "newer save")
+        self.tip = git(self.repo, "rev-parse", "HEAD")
+        with redirect_stdout(io.StringIO()) as output:
+            publisher.run(self.cloud, self.launcher, ident)
+        self.assertIn("already published", output.getvalue())
+        self.assertEqual(self.item["metadata"]["vp-publish"], "verified")
+        self.assertEqual(
+            [call.args[2] for call in self.github.call_args_list],
+            ["ls-remote", "fetch", "ls-remote"],
+        )
+        self.assertEqual(git(self.launcher, "rev-parse", "HEAD"), self.revision)
+
+    def test_divergent_or_moving_branch_stays_pending(self):
+        preempt.save_here(automatic=True)
+        ident = restore.recovery_id(self.item["name"])
+        git(self.repo, "commit", "--amend", "-qm", "other history")
+        self.tip = git(self.repo, "rev-parse", "HEAD")
+        with self.assertRaisesRegex(RuntimeError, "divergent"):
+            publisher.run(self.cloud, self.launcher, ident)
+        git(self.repo, "commit", "--allow-empty", "-qm", "moved during fetch")
+        with self.assertRaisesRegex(RuntimeError, "changed during save"):
+            publisher.run(self.cloud, self.launcher, ident)
+        self.assertEqual(self.item["metadata"]["vp-publish"], "pending")
+        self.assertNotIn("push", [call.args[2] for call in self.github.call_args_list])
 
     def test_spot_retry_without_worker(self):
         result = preempt.save_here(automatic=True, emergency=True)
