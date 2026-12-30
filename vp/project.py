@@ -338,10 +338,10 @@ def connection(cloud, vm, *, control_path=None):
             ]
         )
     progress.stage("Waiting for SSH through IAP")
-    # A long connect timeout just delays observing a boot that became ready.
+    # Allow IAP proxy startup to finish even on a busy launch computer.
     # Retain a generous retry window and use the original route for real work.
     probe_flags = [
-        "ConnectTimeout=5" if flag == "ConnectTimeout=20" else flag for flag in flags
+        "ConnectTimeout=15" if flag == "ConnectTimeout=20" else flag for flag in flags
     ]
     deadline = time.monotonic() + 240
     for attempt in range(1, 31):
@@ -431,13 +431,7 @@ def bootstrap(files, archives=None, *, offline=False):
             or not archives
             or "url" not in json.loads(archives.get("build-source.json", b"{}"))
         ):
-            if archives and "source.json" in archives:
-                from . import source_cache
-                required.add("source.json")
-                private["source_cache.py"] = Path(source_cache.__file__).read_bytes()
-                setup += "python3 -IB source_cache.py source.json source.bundle; "
-            else:
-                required.add("source.bundle")
+            required.add("source.bundle")
         if json.loads(files[seed.MARKER])["viper_revision"]:
             required.add("viper.bundle")
         if not archives or set(archives) != required:
@@ -904,19 +898,16 @@ def build(
         and not preview
         and (image is None or image.get("labels", {}).get("verified") != "yes")
     ):
-        from . import buckets, source_cache, worker
+        from . import worker
 
         if source is None:
             raise ValueError(
                 "Project image build requires the selected committed source"
             )
         launch = {"branch": source.branch, "revision": source.revision}
-        # Share one generation across the builder, verifier and private workers.
-        bucket = buckets.select(cloud, source.bucket)
-        if bucket == buckets.default(cloud):
-            buckets.ensure(cloud, bucket)
-        descriptor = source_cache.stage(cloud, source, bucket)
-        archives = {"source.json": json.dumps(descriptor).encode()}
+        # Builders and verifiers deliberately have no service account. Only
+        # actual project workers can retrieve the staged bundle from GCS.
+        archives = {"source.bundle": worker.ensure_source_bundle(source).read_bytes()}
         archives["build-source.json"] = json.dumps(launch).encode()
         if sibling := worker.adjacent_viper(source):
             with tempfile.TemporaryDirectory() as tmp:
