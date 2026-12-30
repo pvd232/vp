@@ -122,6 +122,15 @@ class PlacementLocations(unittest.TestCase):
             cli.show_plan(result)
         self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +— +— +— +90% +1h")
 
+    def test_narrow_spot_comparison_wraps_long_zone_lists(self):
+        data = report("us-east4-a", "us-east4-b", "us-east4-c", "us-east4-d")
+        data["usd_per_hour"] = {"us-east4": {"spot": 0.01, "standard": 0.04}}
+        with patch.dict(os.environ, COLUMNS="42"):
+            rows = pricing.table(data).splitlines()[2:]
+        self.assertLessEqual(max(map(len, rows)), 42)
+        self.assertRegex(rows[0], r"^Region +us-east4$")
+        self.assertIn("d 90%", " ".join(" ".join(rows).split()))
+
     def test_unobserved_columns_stay_in_cpu_and_gpu_plans(self):
         data = report("us-east4-a")
         data["ranked"][0].update(obtainability=None, estimated_spot_seconds=None)
@@ -162,20 +171,20 @@ class PlacementLocations(unittest.TestCase):
             body = (
                 text.split("Ranked zones", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
             )
-            self.assertLessEqual(max(map(len, body.splitlines())), width)
             if width == 120:
-                header, first, second, third = body.splitlines()
-                for label, values in (
-                    ("USD/h", ["0.00988", "0.04505", "—"]),
-                    ("Cost", ["$0.03952", "$0.18020", "—"]),
-                    ("Latency", ["82.3 ms", "—", "42.6 ms"]),
-                    ("Obtainable", ["90%"] * 3),
-                    ("Forecast", ["1h"] * 3),
-                ):
-                    end = header.index(label) + len(label)
-                    for line, value in zip((first, second, third), values, strict=True):
-                        self.assertEqual(line[end - len(value) : end], value)
-                self.assertEqual(text.count("New means"), 1)
-                self.assertEqual(text.count("Shared means"), 1)
+                self.assertLessEqual(max(map(len, body.splitlines())), width)
+            header, first, second, third = body.splitlines()
+            for label, values in (
+                ("USD/h", ["0.00988", "0.04505", "—"]),
+                ("Cost", ["$0.03952", "$0.18020", "—"]),
+                ("Latency", ["82.3 ms", "—", "42.6 ms"]),
+                ("Obtainable", ["90%"] * 3),
+                ("Forecast", ["1h"] * 3),
+            ):
+                end = header.index(label) + len(label)
+                for line, value in zip((first, second, third), values, strict=True):
+                    self.assertEqual(line[end - len(value) : end], value)
+            self.assertEqual(text.count("New means"), 1)
+            self.assertEqual(text.count("Shared means"), 1)
         self.assertEqual(pricing.compact_time(5415), "1h 30m 15s")
         self.assertEqual(pricing.compact_time(0), "0s")
