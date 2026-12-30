@@ -282,6 +282,10 @@ class PricedPlacement(unittest.TestCase):
         self.plan.side_effect = gateways
         req = Request("gpu", "SPOT", 3600, nat="auto", prefer_ready_network=True)
         self.assertEqual(self.order(req), [WEST, MID, EAST])
+        # A slightly higher compute quote wins when it avoids a dedicated NAT IP.
+        self.rates[WEST]["spot"] = 0.029
+        self.rates[EAST]["spot"] = 0.0305
+        self.assertEqual(self.order(req), [MID, EAST, WEST])
         for region in self.rates:
             self.rates[region]["spot"] = 0.03
         self.assertEqual(self.order(req), [EAST, MID, WEST])

@@ -98,6 +98,13 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(cloud.call.call_count, 1)
         self.assertEqual(network.ensure(cloud, REGION, "auto")["nat"], NAME)
 
+    def test_private_rechecks_access_without_falling_back_to_nat(self):
+        cloud = client(dict(SUB, privateIpGoogleAccess=True), SUB)
+        self.assertFalse(network.egress(cloud, REGION, "private")["create"])
+        with self.assertRaisesRegex(ValueError, "Private Google Access is disabled"):
+            network.ensure(cloud, REGION, "private")
+        self.assertEqual(cloud.call.call_count, 2)
+
     def test_private_access_does_not_replace_existing_policy(self):
         """A job requiring general internet access still needs the requested gateway."""
         cloud = client(dict(SUB, privateIpGoogleAccess=True), {})

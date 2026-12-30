@@ -29,7 +29,7 @@ case ":$PATH:" in
     *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
 # Share only an explicitly forwarded session with this worker's save timer.
-if [[ -S ${SSH_AUTH_SOCK:-} ]]; then
+if [[ ! -e $HOME/tools/vp/private-project && -S ${SSH_AUTH_SOCK:-} ]]; then
     ln -sfnT -- "$SSH_AUTH_SOCK" "$HOME/tools/vp/save-agent"
 fi
 PATHS
@@ -75,6 +75,11 @@ elif [[ $seed == 1 ]]; then
     test -d /opt/vp-seed
     bash "$scripts/claim_image.sh"
 fi
+if [[ ${VP_REQUIRE_OFFLINE:-0} == 1 ]]; then
+    hash -r
+    export UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never
+    for tool in git rsync curl zstd uv; do "$tool" --version >/dev/null; done
+fi
 # The cache is mounted before the tunnel tools may claim their private seed.
 # Tunnel health is independent of checkout, Python, Lean and input restoration.
 # Wait for its verified control-plane connection before declaring readiness.
@@ -102,6 +107,12 @@ for command in git curl rsync; do
 done
 if [[ -f source.bundle.zst || -f viper.bundle.zst ]]; then
     command -v zstd >/dev/null || packages+=(zstd)
+fi
+if [[ -f source.json ]]; then
+    [[ ${VP_REQUIRE_OFFLINE:-0} == 1 && ! -e source.url && ! -e source.bundle ]]
+    echo "VP_STAGE Verifying staged project source"
+    python3 -IB vp/source_cache.py source.json source.bundle
+    touch private-project
 fi
 if (( ${#packages[@]} )); then
     sudo -n apt-get -o DPkg::Lock::Timeout=120 update -qq

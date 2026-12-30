@@ -47,6 +47,7 @@ class Source:
     recovery: Path | None = None
     viper_manifest: bytes | None = None
     fetch_url: str | None = None
+    cached_source: dict | None = None
 
 
 def credential_free_remote(value):
@@ -256,6 +257,9 @@ def ensure_source_bundle(source):
                 "git",
                 "-C",
                 repo,
+                "-c", "pack.threads=1",
+                "-c", "pack.window=0",
+                "-c", "pack.compression=1",
                 "bundle",
                 "create",
                 "--quiet",
@@ -560,10 +564,12 @@ _MODULES = (
     "progress",
     "project",
     "provision",
+    "publisher",
     "receipt",
     "recovery",
     "restore",
     "seed",
+    "source_cache",
     "ssh_config",
     "peers",
     "transfer",
@@ -702,7 +708,11 @@ def package(directory, source=None):
                 raise ValueError(f"Missing or unsafe worker resource: {name}")
             archive.add(path, arcname=name, recursive=False)
         if source:
-            if source.fetch_url:
+            if source.cached_source:
+                marker = directory / "source.json"
+                marker.write_text(json.dumps(source.cached_source))
+                archive.add(marker, arcname=marker.name, recursive=False)
+            elif source.fetch_url:
                 marker = directory / "source.url"
                 marker.write_text(source.fetch_url)
                 archive.add(marker, arcname=marker.name, recursive=False)

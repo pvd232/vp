@@ -203,18 +203,20 @@ def machine(cloud, region, *, base=None, image=None, nat=None, machine_type=None
         print(f"Released {role}  {vm['name']} and its disks", flush=True)
 
 
-def verify_gpu_cache(cloud, source, region, directory, *, verbose=False, kind="gpu", with_tunnel=False):
+def verify_gpu_cache(
+    cloud, source, region, directory, *, verbose=False, kind="gpu", with_tunnel=False
+):
     """Exercise cache-disk worker setup without changing aliases or restoring data."""
     from dataclasses import replace
 
     from . import worker
 
-    _, _, choice = worker.select_image(cloud, "gpu", "auto", source, with_tunnel=with_tunnel)
+    _, _, choice = worker.select_image(
+        cloud, "gpu", "auto", source, with_tunnel=with_tunnel
+    )
     if not choice or not choice.get("cache_image") or choice["match"] != "exact":
         raise ValueError("Build a verified project environment image first")
-    url = worker.fetch_url(source)
-    public = url if url and url.startswith("https://github.com/") else None
-    source = replace(source, bucket=None, fetch_url=public)
+    source = replace(source, bucket=None, fetch_url=None, recovery=None)
     archive = worker.package(directory, source)
     req = Request(
         kind,
@@ -251,8 +253,11 @@ def verify_gpu_cache(cloud, source, region, directory, *, verbose=False, kind="g
         )
         command = (
             'set -eu; cd "$HOME/projects/' + source.name + '"; '
-            'test -L .venv; findmnt -T "$(realpath .venv)"; '
-            'export PATH="$HOME/.local/bin:$PATH"; uv sync --locked --offline; '
+            'test -L .venv; test "$(realpath .venv)" = /mnt/vp-cache/opt/vp-seed/environment; '
+            'test "$(findmnt -n -o TARGET -T "$(realpath .venv)")" = /mnt/vp-cache; '
+            'export PATH="$HOME/.local/bin:$PATH" UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never; '
+            'for tool in git rsync curl zstd uv; do "$HOME/.local/bin/$tool" --version >/dev/null; done; '
+            "uv sync --locked --offline; uv pip check --python .venv/bin/python; "
         )
         if kind == "gpu":
             command += (
@@ -333,10 +338,10 @@ def connection(cloud, vm, *, control_path=None):
             ]
         )
     progress.stage("Waiting for SSH through IAP")
-    # A long connect timeout just delays observing a boot that became ready.
+    # Allow IAP proxy startup to finish even on a busy launch computer.
     # Retain a generous retry window and use the original route for real work.
     probe_flags = [
-        "ConnectTimeout=5" if flag == "ConnectTimeout=20" else flag for flag in flags
+        "ConnectTimeout=15" if flag == "ConnectTimeout=20" else flag for flag in flags
     ]
     deadline = time.monotonic() + 240
     for attempt in range(1, 31):
@@ -393,7 +398,7 @@ def project_recipe():
     }
 
 
-def bootstrap(files, archives=None):
+def bootstrap(files, archives=None, *, offline=False):
     """Send only private manifests and the verifier through IAP."""
     pin, inputs = recipe_inputs()
     tunnel = "check_python.sh" in files
@@ -407,21 +412,35 @@ def bootstrap(files, archives=None):
         expected.update(project_recipe())
     if files != {**private, **expected}:
         raise ValueError("Image recipe changed after planning")
-    private["image_recipe.py"] = Path(image_recipe.__file__).read_bytes()
-    setup = f"python3 -IB image_recipe.py {pin} {' '.join(names)}; "
+    if offline:
+        # The launcher already authenticated these bytes. The fresh verifier
+        # must be able to run without reaching the recipe or source hosts.
+        private.update({key: inputs[key] for key in names})
+        setup = ""
+    else:
+        private["image_recipe.py"] = Path(image_recipe.__file__).read_bytes()
+        setup = f"python3 -IB image_recipe.py {pin} {' '.join(names)}; "
     if tunnel:
         setup += (
             "mv check_image.sh check_python.sh; mv check_tunnel.sh check_image.sh; "
         )
     if seed.MARKER in files:
         required = {"build-source.json"}
-        if not archives or "url" not in json.loads(archives.get("build-source.json", b"{}")):
+        if (
+            offline
+            or not archives
+            or "url" not in json.loads(archives.get("build-source.json", b"{}"))
+        ):
             required.add("source.bundle")
         if json.loads(files[seed.MARKER])["viper_revision"]:
             required.add("viper.bundle")
         if not archives or set(archives) != required:
             raise ValueError("Missing private image build sources")
+        if offline and "url" in json.loads(archives["build-source.json"]):
+            raise ValueError("Offline verification requires a bundled checkout")
         private.update(project_recipe(), **archives)
+        if not offline:
+            setup += "bash project_seed.sh prepare; "
         setup += (
             "mv check_image.sh base_check_image.sh; mv project_seed.sh check_image.sh; "
         )
@@ -435,7 +454,9 @@ def run_remote(host, files, script, *, verbose=False, archives=None):
         if script == "build_image.sh"
         else "Checking dependencies offline on a fresh boot"
     )
-    archive_data, setup = bootstrap(files, archives)
+    archive_data, setup = bootstrap(
+        files, archives, offline=script == "check_image.sh" and seed.MARKER in files
+    )
     vm, ssh, flags = host
     command = (
         f'set -eu; test "$(hostname -s)" = {vm["name"]}; '
@@ -729,6 +750,8 @@ def resolve(
             if (
                 timedelta() <= age < timedelta(days=7)
                 and candidate["labels"].get("environment-cache") == "yes"
+                and candidate["labels"].get("offline-tools") == "v1"
+                and (not with_tunnel or candidate["labels"].get("tunnel") == "yes")
             ):
                 return (
                     candidate,
@@ -882,13 +905,9 @@ def build(
                 "Project image build requires the selected committed source"
             )
         launch = {"branch": source.branch, "revision": source.revision}
-        archives = {}
-        # Image workers never receive private repository credentials.
-        url = worker.fetch_url(source)
-        if url and url.startswith("https://github.com/"):
-            launch["url"] = url
-        else:
-            archives["source.bundle"] = worker.ensure_source_bundle(source).read_bytes()
+        # Builders and verifiers deliberately have no service account. Only
+        # actual project workers can retrieve the staged bundle from GCS.
+        archives = {"source.bundle": worker.ensure_source_bundle(source).read_bytes()}
         archives["build-source.json"] = json.dumps(launch).encode()
         if sibling := worker.adjacent_viper(source):
             with tempfile.TemporaryDirectory() as tmp:
@@ -921,7 +940,11 @@ def build(
     complete = (
         labels.get("runtime") == runtime
         and re.fullmatch("[0-9a-f]{40}", labels.get("revision", ""))
-        and (seed.MARKER not in files or labels.get("environment-cache") == "yes")
+        and (
+            seed.MARKER not in files
+            or labels.get("environment-cache") == "yes"
+            and labels.get("offline-tools") == "v1"
+        )
     )
     if preview:
         action = "Verify"
@@ -943,7 +966,11 @@ def build(
                     **labels,
                     "verified": "yes",
                     **({"tunnel": "yes"} if with_tunnel else {}),
-                    **({"environment-cache": "yes"} if seed.MARKER in files else {}),
+                    **(
+                        {"environment-cache": "yes", "offline-tools": "v1"}
+                        if seed.MARKER in files
+                        else {}
+                    ),
                     "runtime": runtime,
                     "revision": revision,
                 },

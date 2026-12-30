@@ -309,15 +309,17 @@ def _subnet(cloud, region, *, cached):
 
 def egress(cloud, region, policy="ephemeral", *, cached=False):
     """Inspect with policy=None. Enforce the launch policy again at admission."""
-    if policy not in (None, "ephemeral", "existing", "auto"):
-        raise ValueError("Expected ephemeral, existing or auto NAT")
+    if policy not in (None, "ephemeral", "existing", "auto", "private"):
+        raise ValueError("Expected auto, private, ephemeral or existing NAT")
     sub = _subnet(cloud, region, cached=cached if policy == "auto" else None)
     if not sub["network"].endswith("/global/networks/default"):
         raise ValueError("Expected the regional default-network subnet")
     result = {"subnet": sub["selfLink"], "create": True}
-    if policy == "auto":
-        if sub["privateIpGoogleAccess"]:
+    if policy in ("auto", "private"):
+        if sub.get("privateIpGoogleAccess") is True:
             return dict(result, create=False, private_google_access=True)
+        if policy == "private":
+            raise ValueError(f"Private Google Access is disabled on the default subnet in {region}")
         policy = "ephemeral"
     path = f"/regions/{region}/routers"
     query = ""

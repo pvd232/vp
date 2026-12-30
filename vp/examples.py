@@ -89,6 +89,7 @@ EXAMPLES = {
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
         ("gpu --bare --ssh --refresh --plan", "Refresh subnet settings and GPU prices"),
+        ("gpu --bare --ssh --nat private --plan", "Only show zones with Private Google Access"),
         ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),
         ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two attached GPUs on your configured machine"),
         ("gpu --machine a3-highgpu-1g --region us-central1 --plan", "Preview a Google Cloud GPU machine type"),
@@ -180,6 +181,8 @@ EXAMPLES = {
     "save": [
         ("save watch", "Print future periodic saves"),
         ("save hush", "Silence future periodic saves"),
+        ("save pending", "List private saves awaiting GitHub publication"),
+        ("save pending SAVE_ID", "Retry a verified save from its original checkout"),
         ("save status", "Check the latest autosave"),
         ("save", "Save this worker or all running workers from the launch computer"),
         ("save --plan", "Check what would be saved without uploading"),
@@ -383,7 +386,7 @@ for topic in ("gpu", "cpu", "region", "zone", "target", "access", "restore", "tu
     for command, note in EXAMPLES[topic]:
         words = command.split()
         if words[0] == topic and words[1:2] and words[1] in {
-            "list", "owner", "worker", "clear", "set", "watch", "hush", "status"
+            "list", "owner", "worker", "clear", "set", "watch", "hush", "status", "pending"
         }:
             EXAMPLES.setdefault(" ".join(words[:2]), []).append((command, note))
 

@@ -45,6 +45,7 @@ from vp import (
     receipt,
     restore,
     seed,
+    source_cache,
     ssh_config,
     telemetry,
     transfer,
@@ -500,8 +501,8 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--nat",
-            choices=("ephemeral", "existing", "auto"),
-            help="Bare SSH workers prefer Private Google Access (auto). Use ephemeral for managed internet access or existing to require a gateway.",
+            choices=("auto", "private", "ephemeral", "existing"),
+            help="Bare and verified offline project SSH workers use Private Google Access when available (auto). Use private to require it, ephemeral for managed internet access or existing to require a gateway.",
         )
         p.add_argument(
             "--refresh",
@@ -627,6 +628,9 @@ def _parse_command(argv):
         )
         if action == "save":
             p.set_defaults(save_mode=None)
+            pending = p.operation("pending", "List or publish private GitHub saves from this checkout")
+            pending.set_defaults(save_mode="pending", plan=False, targets=[], instance_id=None)
+            pending.add_argument("selector", nargs="?", metavar="SAVE_ID")
             for mode, note in (
                 ("hush", "Silence periodic save messages"),
                 ("status", "Show notifications and latest save ID"),
@@ -863,8 +867,6 @@ def dispatch(cli, args):
         args.image = args.image or args.image_arg
         if args.bare and (args.project or args.branch):
             cli.error("--bare excludes a project and branch")
-        if args.nat == "auto" and not args.bare:
-            cli.error("--nat auto requires --bare and a Google API-only workload")
         if args.kind == "cpu" and args.model == "FLEX_START":
             cli.error("Use --standard or --spot for a CPU.")
         if getattr(args, "flex_wait", None) is not None and args.model != "FLEX_START":
@@ -874,7 +876,7 @@ def dispatch(cli, args):
     if args.kind == "save":
         if args.instance_id and args.targets:
             cli.error("Cannot combine a local instance ID with remote targets")
-        if args.instance_id or (not args.targets and lifecycle.local_name()):
+        if args.save_mode != "pending" and (args.instance_id or (not args.targets and lifecycle.local_name())):
             if override:
                 cli.error(
                     "Local saves use the attached VM identity. Specify a remote save target with --account."
@@ -1055,12 +1057,12 @@ def _run_configured(cli, args, settings, repo, launching):
         args.model = args.model or ("SPOT" if options.get("spot", True) else "STANDARD")
         if args.model == "SPOT" and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
-        if args.nat == "auto" and args.tunnel:
-            cli.error("Use --ssh with --nat auto. Tunnels require internet access.")
-        if args.bare and not args.tunnel and settings.nat == "ephemeral":
-            args.nat = args.nat or "auto"
-        else:
-            args.nat = args.nat or settings.nat
+        if args.tunnel and args.nat == "private":
+            cli.error("Tunnels require internet access. Use --ssh with --nat private.")
+        if args.nat is None:
+            args.nat = "existing" if settings.nat == "existing" else "auto"
+        if args.tunnel and args.nat == "auto":
+            args.nat = "ephemeral"
         args.image = args.image or settings.image
         args.machine = getattr(args, "machine", None) or options.get("machine")
         if args.kind == "gpu":
@@ -1086,6 +1088,9 @@ def _run_configured(cli, args, settings, repo, launching):
     if args.kind == "restore":
         return restore.run(cloud, repo, args)
     if args.kind == "save":
+        if args.save_mode == "pending":
+            from vp import publisher
+            return publisher.run(cloud, repo, args.selector)
         return lifecycle.save(
             args.targets,
             dry_run=args.plan,
@@ -1161,6 +1166,19 @@ def environment_cache_request(req, selection):
     return req
 
 
+def project_network(req, source, selection):
+    """Only an exact, source-bound seed can provision a project without internet."""
+    if not source or req.nat not in ("auto", "private"):
+        return req
+    if (selection and selection["match"] == "exact"
+            and seed.MARKER in source.manifests
+            and (selection.get("cache_image") if req.kind == "gpu" else selection.get("link"))):
+        return req
+    if req.nat == "private":
+        raise ValueError("--nat private requires a verified exact project image. Build the image first.")
+    return replace(req, nat="ephemeral")
+
+
 def launch(args, cloud, directory):
     """Share one pipeline from source selection through SSH for every worker."""
     upload = getattr(args, "scp", None)
@@ -1216,28 +1234,31 @@ def launch(args, cloud, directory):
         )
         source = replace(source, bucket=name)
 
-    def package(selected):
-        # Auto NAT can select a subnet with Google access only.
-        if selected and args.nat in ("existing", "ephemeral"):
+    def package(selected, private=False):
+        if selected and private:
+            descriptor = source_cache.stage(cloud, selected, selected.bucket)
+            selected = replace(selected, cached_source=descriptor)
+        elif selected:
             selected = replace(selected, fetch_url=worker.fetch_url(selected))
         return selected, worker.package(directory, selected)
+
+    if source and cloud.account == cloud.service_account:
+        if req.nat == "private":
+            raise ValueError("Private project saves require an internet-connected launch computer")
+        if req.nat == "auto":
+            req = replace(req, nat="ephemeral")
+    requested = req
+    req = project_network(requested, source, selection)
 
     # Overlap ref verification and any fallback packaging with placement.
     # Both must succeed before we admit a billable worker.
     with ThreadPoolExecutor(max_workers=1) as packaging:
-        packaged = None if args.plan else packaging.submit(package, source)
+        packaged = None
+        if not args.plan and (not source or req.nat in ("ephemeral", "existing")):
+            packaged = packaging.submit(package, source)
         req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
         req = environment_cache_request(req, selection)
         report = placement(cloud, req)
-        inherited = None
-        if (
-            source
-            and git_access._github_slug(source.origin)
-            and cloud.account == cloud.service_account
-            and not args.plan
-            and report["ranked"]
-        ):
-            inherited = deploy_keys.nested_identity(cloud, source)
         if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
             buckets.ensure(cloud, name)
         label = None
@@ -1281,6 +1302,7 @@ def launch(args, cloud, directory):
                 raise RuntimeError(
                     "Check the verified environment image or use the native base image."
                 )
+            req = project_network(replace(req, nat=requested.nat), source, selection)
             req = environment_cache_request(req, selection)
             # Building and testing a cache can outlast the original placement forecast.
             report = placement(cloud, req)
@@ -1366,9 +1388,17 @@ def launch(args, cloud, directory):
             buckets.ensure(cloud, details["bucket"])
         if label:
             report["tunnel_label"] = label
-        if inherited:
+        private = bool(source and report["ranked"] and
+                       report["ranked"][0].get("network", {}).get("private_google_access"))
+        if packaged is None or private:
+            selected, archive = package(source, private)
+        else:
+            selected, archive = packaged.result()
+        inherited = None
+        if (source and not private and git_access._github_slug(source.origin)
+                and cloud.account == cloud.service_account):
+            inherited = deploy_keys.nested_identity(cloud, source)
             report["save_key"] = inherited.fingerprint
-        source, archive = packaged.result()
     match = selection["match"]
     if match not in ("exact", "compatible"):
         match = "fallback"
@@ -1379,10 +1409,17 @@ def launch(args, cloud, directory):
     )
     with setup_lease(cloud, req, report) as lease, project.multiplex() as control_path:
         name, zone = lease["name"], lease["zone"]
+        # A stockout or a live subnet recheck can change the transport.
+        actual = bool(source and lease.get("network", {}).get("private_google_access"))
+        if actual != private:
+            selected, archive = package(source, actual)
+        source = selected
         direct = accounts.sdk_prefix() + (
             f"gcloud compute ssh {name} --tunnel-through-iap --project={cloud.project} "
             f"--zone={zone} --account={cloud.account}"
         )
+        if lease.get("network", {}).get("private_google_access"):
+            direct += " -- -a"
         if not args.json:
             print(
                 f"Lease {path_for(name, lease['owner'])}\nRetire early with vp release {name}{suffix}",
@@ -1403,7 +1440,7 @@ def launch(args, cloud, directory):
         with ThreadPoolExecutor(max_workers=1) as access:
             grant = (
                 access.submit(authorize_checkout)
-                if not inherited and source and git_access._github_slug(source.origin)
+                if not actual and not inherited and source and git_access._github_slug(source.origin)
                 else None
             )
             if grant and source.fetch_url and source.fetch_url.startswith("git@"):

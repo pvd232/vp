@@ -181,6 +181,7 @@ class ExampleInvocations(unittest.TestCase):
                 )
             ],
         )
+        stub("publisher.run")
         stub("restore._download", self.restored.recovery)
         stub("recovery.apply", dict(self.saved, changes=1, pointers=2))
         stub("restore.prepare", (self.restored, self.saved))
@@ -400,6 +401,10 @@ class ExampleInvocations(unittest.TestCase):
             self.assertEqual(args.plan, "--plan" in words)
             self.assertEqual(args.json, "--json" in words)
             self.effects["leases.admit"].assert_not_called()
+        elif command == "save" and words[1:2] == ["pending"]:
+            self.effects["publisher.run"].assert_called_once_with(
+                self.cloud, REPO, words[2] if len(words) == 3 else None
+            )
         elif command == "save":
             mode = next(
                 (w for w in words if w in ("hush", "watch", "status")), None
@@ -592,6 +597,49 @@ class ExampleInvocations(unittest.TestCase):
             placement.assert_called_once()
             placement.reset_mock()
         self.effects["leases.admit"].assert_not_called()
+
+    def test_network_follows_resolved_project_and_connection(self):
+        placement = self.effects["pricing.placement"]
+        for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
+            with self.assertRaises(SystemExit):
+                self.launch_json("gpu", *flags, "--nat", "private", "--plan")
+        placement.assert_not_called()
+        for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
+            self.launch_json("gpu", *flags, "--nat", "auto", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "ephemeral")
+        self.effects["onboarding.repository"].return_value = None
+        for kind in ("cpu", "gpu"):
+            self.launch_json(kind, "--ssh", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "auto")
+        self.effects["config.resolve"].return_value = replace(self.settings, nat="existing")
+        self.launch_json("gpu", "--ssh", "--plan")
+        self.assertEqual(placement.call_args.args[1].nat, "existing")
+
+    def test_private_project_checkout_selects_transport_at_admission(self):
+        source = replace(self.source, origin="https://github.com/example/demo.git",
+                         manifests={**self.source.manifests, "project-seed.json": b"{}"})
+        self.effects["worker.prepare"].return_value = source
+        selection = {"match": "exact", "link": "image", "image": "image", "reason": "verified"}
+        placement = self.effects["pricing.placement"]
+        net = self.effects["leases.admit"].return_value["network"]
+        with (
+            patch("vp.worker.select_image", return_value=("image", REVISION, selection)),
+            patch("vp.source_cache.stage", return_value={"generation": "1"}) as stage,
+            patch("vp.deploy_keys.provision") as provision,
+        ):
+            self.launch_json("cpu", "--ssh", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "auto")
+            stage.assert_not_called()
+            net.update(private_google_access=True)
+            receipt = self.launch_json("cpu", "--ssh")
+            self.assertTrue(receipt["connect"].endswith(" -- -a"))
+            stage.assert_called_once()
+            provision.assert_not_called()
+            self.effects["worker.fetch_url"].assert_not_called()
+            selected = self.effects["worker.install"].call_args.args[2]
+            self.assertEqual(selected.cached_source, stage.return_value)
+            self.launch_json("cpu", "--ssh", "--nat", "private", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "private")
 
     def test_bare_network_defaults_and_location_overrides(self):
         """Keep pinned placements intact while allowing a forced NAT policy."""
@@ -840,6 +888,7 @@ class ExampleInvocations(unittest.TestCase):
     def running_tunnel_worker(self):
         from vp.ownership import owner_id
 
+        self.egress = self.enterContext(patch("vp.network.egress"))
         owner = owner_id(self.cloud)
         vm = {
             "name": "vp-cpu-123-45",
@@ -855,6 +904,16 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["lifecycle.connection"].return_value = (vm, ["ssh"], ["-T"])
         self.effects["leases.admit"].side_effect = AssertionError("Unexpected launch")
         return vm
+
+    def test_tunnel_requires_internet_before_reservation(self):
+        vm = self.running_tunnel_worker()
+        self.cloud.call.return_value = vm
+        self.egress.side_effect = ValueError("No existing Cloud NAT")
+        with self.assertRaises(SystemExit):
+            self.launch_json("cpu", "--tunnel", "demo")
+        self.egress.assert_called_once_with(self.cloud, "us-west4", "existing")
+        self.cloud.call.assert_called_once_with("/zones/us-west4-a/instances/" + vm["name"])
+        self.effects["lifecycle.connection"].assert_not_called()
 
     def test_tunnel_only_attaches_and_repeats_without_relabeling(self):
         vm = self.running_tunnel_worker()
