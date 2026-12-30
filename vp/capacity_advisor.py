@@ -67,6 +67,7 @@ class Request:
     accelerator: str | None = None
     accelerator_count: int = 1
     zone: str | None = None
+    refresh: bool = False
 
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):
@@ -288,7 +289,10 @@ def regional(cloud, req, region, offered=None):
             zones = matches
     if not zones:
         raise ValueError(f"{req.machine} absent from Compute machine inventory")
-    network = egress(cloud, region, req.nat)
+    if req.nat == "auto":
+        network = egress(cloud, region, req.nat, cached=not req.refresh)
+    else:
+        network = egress(cloud, region, req.nat)
     checked = time.time()
     try:
         rows, source = forecast(cloud, req, region, zones)
@@ -343,6 +347,7 @@ def plan(cloud, req, *, regions=None):
                 progress.detail(f"{done}/{len(tasks)} regions checked")
     choices.sort(
         key=lambda x: (
+            not x["network"].get("private_google_access"),
             -(x["obtainability"] or 0),
             -min(req.seconds, x["estimated_spot_seconds"] or 0),
             x["network"]["create"],

@@ -124,6 +124,7 @@ class Acceptance(unittest.TestCase):
                 "gcp_project",
                 "verbose",
                 "nat",
+                "refresh",
                 "region",
                 "zone",
                 "duration",
@@ -296,7 +297,7 @@ class Acceptance(unittest.TestCase):
         (self.repo / "train.py").write_text("version = 2\n")
         self.git("commit", "-qam", "Newer revision")
         checkout = self.root / "copy"
-        self.git("clone", "-q", "-b", source.branch, source.bundle, checkout)
+        self.git("clone", "-q", "-b", source.branch, worker.ensure_source_bundle(source), checkout)
         self.assertEqual(source.revision, revision)
         self.assertEqual(self.git("rev-parse", "HEAD", cwd=checkout), revision)
         self.assertEqual((checkout / "train.py").read_text(), "version = 1\n")

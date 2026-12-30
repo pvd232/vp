@@ -150,7 +150,7 @@ def _network(cloud, apply):
 def _image(repo, cloud):
     """Use the exact launch revision and image selector without making a Git bundle."""
     with tempfile.TemporaryDirectory() as directory:
-        source = worker.prepare(str(repo), None, Path(directory), bundle=False)
+        source = worker.prepare(str(repo), None, Path(directory))
         image, _, details = worker.select_image(
             cloud, "cpu", cloud.settings.image, source
         )

@@ -230,7 +230,7 @@ def run(cloud, repo, args):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         wide = getattr(args, "all", False)
-        source = None if wide else worker.prepare(repo, None, directory, bundle=False)
+        source = None if wide else worker.prepare(repo, None, directory)
         if wide or args.list:
             bucket = (
                 buckets.checkout(cloud, repo)

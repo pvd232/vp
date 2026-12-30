@@ -1,10 +1,14 @@
 # VP
 
-Start a private CPU or GPU worker on Google Cloud from a Git checkout. VP sends the selected commit over SSH, sets up the Python environment and prints a connection command. A time limit bounds each lease.
+Start a private CPU or GPU worker on Google Cloud from a Git checkout. VP pins the selected commit, sets up the Python environment and prints a connection command. A time limit bounds each lease.
 
 This is an alpha preview for macOS and Linux. Start with a private development project and a trusted checkout. The [release contract](docs/contract.md) describes the remaining acceptance tests.
 
 ## Quick start
+
+Preview a bare worker with `vp gpu --bare --ssh --plan` or `vp cpu --bare --ssh --plan`. These launches default to `--nat auto` unless the profile requires an existing gateway. VP prefers regions with Private Google Access on the default subnet, then ready managed gateways, then regions requiring a new gateway. It keeps live capacity advice separate from the seven-day subnet cache, which is scoped to the account, project and region. Use `--refresh` to refresh subnet settings and prices. VP checks the selected subnet again before creating a VM.
+
+Use `--region` or `--zone` to restrict placement. Compute Engine decides admission and supplies the error for a denied location. Private Google Access supports Google APIs such as Cloud Storage. For installations from the public internet, pass `--nat ephemeral` or use `--nat existing` to require a gateway. Project and tunnel launches retain their configured NAT policy.
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 
@@ -15,7 +19,7 @@ vp init
 vp cpu --standard --duration 30m --plan
 ```
 
-Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
+Check the project, branch and commit. The preview reads the selected revision and skips packaging. When you see **Ranked zones**, remove `--plan` to start billable compute.
 
 `vp cpu --plan` and `vp gpu --plan` keep each ranked offer on one line, even in narrow terminals. Pipe the output to `less -S` to scroll horizontally. A dash (—) marks an unavailable value. **Latency** shows SSH round-trip time, with `~` for estimates. **USD/h** is the hourly compute rate. **Cost** estimates compute charges for the full requested runtime (four hours by default), excluding disks and networking.
 
@@ -145,10 +149,15 @@ From any directory, use a short name such as `vp cpu model --plan` or `vp gpu mo
 
 With no GitHub match or no signed-in GitHub CLI, VP looks for a local checkout in the current directory, `~/projects` and `~/Developer`, including one level of project folders. Use `.`, `./model`, an absolute path or a full URL to select the source directly. Omitting the project uses the current checkout.
 
+For a GitHub project, VP checks these locations for a full checkout with the same owner and repository. Git selects the live remote branch and reuses local objects by ID. A matching checkout needs no pack download. A checkout behind GitHub only needs the missing objects. Local edits and unpushed commits stay local. Clones and pinned VIPER fetches time out after 180 seconds without Git output or pack activity.
+
 ## What gets copied
 
-- VP bundles one committed branch. Local edits and untracked files stay on the launching machine. Use `--branch BRANCH` to choose another committed branch. A shallow clone needs `git fetch --unshallow`.
-- A local repository can have no remote. For a private repository, use a signed-in GitHub CLI with Git access or a local checkout. The bundle includes the branch history. The worker receives the Git author identity and a credential-free origin when available. Your personal GitHub login stays on the launch computer. The worker gets its own repository deploy key for GitHub saves.
+- VP selects one committed branch and preserves its history. Use `--branch BRANCH` to choose a different branch. Local edits and untracked files stay on the launching machine. A shallow checkout needs `git fetch --unshallow`.
+- When the selected commit matches the GitHub branch tip and the worker has internet access, the worker fetches the exact commit directly. VP skips creating and uploading the project bundle, including for small repositories and matching local checkouts. Public fetches use anonymous HTTPS. Private fetches wait for GitHub to confirm the worker’s repository deploy key and use SSH. Your personal login stays on the launch computer.
+- VP verifies the fetched Git objects and the checked-out commit. If the branch advances after selection, VP still requests the original commit. A failed fetch or a wrong revision stops setup and triggers lease cleanup.
+- An unpublished commit, a missing or non-GitHub origin, an unconfirmed remote tip or an offline transfer uses a bundle from the frozen checkout. When `zstd` is available, VP tries lossless compression for bundles of 8 MiB or larger and sends the smaller version.
+- Separate offline image builders can still require a bundle. A pinned editable `../viper` dependency is a separate repository, so the project deploy key never grants access to it.
 - `vp doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. Exact and compatible CPU cache matches try offline installation first. If the cache cannot satisfy the locked environment, the worker synchronizes the missing dependencies online.
 - With a supported project name and a committed `.python-version` alongside those files, `vp cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `vp cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
