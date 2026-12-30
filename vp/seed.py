@@ -20,17 +20,49 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args])
 
 
+def pinned_git_viper(project, source, manifests):
+    """Recognize a full Git pin resolved by uv without a sibling checkout."""
+    if not all(k in manifests for k in INPUTS):
+        return False
+    if isinstance(source, dict) and source.get("git"):
+        url, rev = source["git"], source.get("rev")
+        if not isinstance(rev, str) or not re.fullmatch(r"[0-9a-f]{40}", rev):
+            return False
+    else:
+        for dependency in project.get("dependencies", []):
+            match = re.fullmatch(
+                r"viper-provenance(?:\[[^\]]+\])?\s*@\s*git\+(\S+)@([0-9a-f]{40})",
+                dependency.strip(),
+            )
+            if match:
+                url, rev = match.groups()
+                break
+        else:
+            return False
+    locked = tomllib.loads(manifests["uv.lock"].decode())
+    return any(
+        package.get("name") == "viper-provenance"
+        and package.get("source", {}).get("git") == f"{url}?rev={rev}#{rev}"
+        for package in locked.get("package", [])
+    )
+
+
 def identity(repo, revision, name, manifests):
     """Key the environment by exact build inputs, not unrelated experiment commits."""
     manifest = manifests.get("pyproject.toml")
     if not manifest:
         return None
-    tool = tomllib.loads(manifest.decode()).get("tool", {})
+    metadata = tomllib.loads(manifest.decode())
+    tool = metadata.get("tool", {})
     config = tool.get("vp", {})
     dep = tool.get("uv", {}).get("sources", {}).get("viper-provenance", {})
     adjacent = isinstance(dep, dict) and dep.get("path") == "../viper"
     targets = {k: config.get(k, []) for k in ("lean-targets", "viper-lean-targets")}
-    if not adjacent and not any(targets.values()):
+    if (
+        not adjacent
+        and not any(targets.values())
+        and not pinned_git_viper(metadata.get("project", {}), dep, manifests)
+    ):
         return None
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", name):
         raise ValueError("Invalid image project directory name")
@@ -290,23 +322,47 @@ def claim(root, *, strict=False, seed=None):
 
 
 def clone_inputs(work, expected):
-    """Materialize the source bundles only on the temporary builder/verifier disk."""
+    """Materialize pinned sources only on the temporary builder/verifier disk."""
     launch = json.loads((work / "build-source.json").read_bytes())
     root = Path.home() / "projects" / expected["project"]
     root.parent.mkdir(exist_ok=True)
-    run(
-        [
-            "git",
-            "clone",
-            "--quiet",
-            "--single-branch",
-            "--branch",
-            launch["branch"],
-            "--",
-            work / "source.bundle",
-            root,
-        ]
-    )
+    if url := launch.get("url"):
+        if not re.fullmatch(
+            r"https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+[.]git", url
+        ):
+            raise ValueError("Invalid public image source")
+        run(["git", "init", "--quiet", root])
+        run(
+            [
+                "git",
+                "-C",
+                root,
+                "-c",
+                "fetch.fsckObjects=true",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--depth=1",
+                "--",
+                url,
+                launch["revision"],
+            ]
+        )
+        run(["git", "-C", root, "checkout", "--quiet", "--detach", "FETCH_HEAD"])
+    else:
+        run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--single-branch",
+                "--branch",
+                launch["branch"],
+                "--",
+                work / "source.bundle",
+                root,
+            ]
+        )
     if git(root, "rev-parse", "HEAD").decode().strip() != launch["revision"]:
         raise ValueError(
             "Image builder project checkout differs from its selected commit"

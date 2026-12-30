@@ -109,6 +109,7 @@ def _from_checkout(cloud, args):
                 args.region,
                 Path(directory),
                 verbose=args.verbose,
+                with_tunnel=args.with_tunnel,
                 **({"kind": "cpu"} if args.cpu else {}),
             )
         if args.action == "build":

@@ -203,16 +203,18 @@ def machine(cloud, region, *, base=None, image=None, nat=None, machine_type=None
         print(f"Released {role}  {vm['name']} and its disks", flush=True)
 
 
-def verify_gpu_cache(cloud, source, region, directory, *, verbose=False, kind="gpu"):
+def verify_gpu_cache(cloud, source, region, directory, *, verbose=False, kind="gpu", with_tunnel=False):
     """Exercise cache-disk worker setup without changing aliases or restoring data."""
     from dataclasses import replace
 
     from . import worker
 
-    _, _, choice = worker.select_image(cloud, "gpu", "auto", source, with_tunnel=True)
-    if not choice or not choice.get("cache_image"):
+    _, _, choice = worker.select_image(cloud, "gpu", "auto", source, with_tunnel=with_tunnel)
+    if not choice or not choice.get("cache_image") or choice["match"] != "exact":
         raise ValueError("Build a verified project environment image first")
-    source = replace(source, bucket=None)
+    url = worker.fetch_url(source)
+    public = url if url and url.startswith("https://github.com/") else None
+    source = replace(source, bucket=None, fetch_url=public)
     archive = worker.package(directory, source)
     req = Request(
         kind,
@@ -412,7 +414,9 @@ def bootstrap(files, archives=None):
             "mv check_image.sh check_python.sh; mv check_tunnel.sh check_image.sh; "
         )
     if seed.MARKER in files:
-        required = {"source.bundle", "build-source.json"}
+        required = {"build-source.json"}
+        if not archives or "url" not in json.loads(archives.get("build-source.json", b"{}")):
+            required.add("source.bundle")
         if json.loads(files[seed.MARKER])["viper_revision"]:
             required.add("viper.bundle")
         if not archives or set(archives) != required:
@@ -877,12 +881,15 @@ def build(
             raise ValueError(
                 "Project image build requires the selected committed source"
             )
-        archives = {
-            "source.bundle": worker.ensure_source_bundle(source).read_bytes(),
-            "build-source.json": json.dumps(
-                {"branch": source.branch, "revision": source.revision}
-            ).encode(),
-        }
+        launch = {"branch": source.branch, "revision": source.revision}
+        archives = {}
+        # Image workers never receive private repository credentials.
+        url = worker.fetch_url(source)
+        if url and url.startswith("https://github.com/"):
+            launch["url"] = url
+        else:
+            archives["source.bundle"] = worker.ensure_source_bundle(source).read_bytes()
+        archives["build-source.json"] = json.dumps(launch).encode()
         if sibling := worker.adjacent_viper(source):
             with tempfile.TemporaryDirectory() as tmp:
                 archives["viper.bundle"] = worker.bundle_viper(

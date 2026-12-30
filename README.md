@@ -157,7 +157,7 @@ For a GitHub project, VP checks these locations for a full checkout with the sam
 - When the selected commit matches the GitHub branch tip and the worker has internet access, the worker fetches the exact commit directly. VP skips creating and uploading the project bundle, including for small repositories and matching local checkouts. Public fetches use anonymous HTTPS. Private fetches wait for GitHub to confirm the worker’s repository deploy key and use SSH. Your personal login stays on the launch computer.
 - VP verifies the fetched Git objects and the checked-out commit. If the branch advances after selection, VP still requests the original commit. A failed fetch or a wrong revision stops setup and triggers lease cleanup.
 - An unpublished commit, a missing or non-GitHub origin, an unconfirmed remote tip or an offline transfer uses a bundle from the frozen checkout. When `zstd` is available, VP tries lossless compression for bundles of 8 MiB or larger and sends the smaller version.
-- Separate offline image builders can still require a bundle. A pinned editable `../viper` dependency is a separate repository, so the project deploy key never grants access to it.
+- Temporary image builders and verifiers fetch a shallow copy of the pinned public GitHub commit. Private or unpublished sources use a local bundle. A pinned editable `../viper` dependency is a separate repository, so the project deploy key never grants access to it.
 - `vp doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
 - A committed `pyproject.toml` and `uv.lock` enable locked installation. Exact and compatible CPU cache matches try offline installation first. If the cache cannot satisfy the locked environment, the worker synchronizes the missing dependencies online.
 - With a supported project name and a committed `.python-version` alongside those files, `vp cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `vp cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
@@ -436,6 +436,22 @@ cache for hardlink installation. Lean toolchain and per-repository build inputs
 have separate fingerprints; Lake checks cached targets and incrementally builds
 changed components. A source revision change alone need not rebuild the image.
 A verified exact image still requires offline sync and Lake verification in no-build mode.
+
+Projects such as RICO with a full Git revision for `viper-provenance` matching
+`uv.lock` can reuse the same Python cache on CPU and GPU. Commit
+`.python-version`, `pyproject.toml` and `uv.lock` together. No adjacent VIPER
+checkout or Lean targets are required for this path. To prebuild and inspect
+the cache from the project checkout, run
+
+```sh
+vp image build . --with-tunnel
+vp image inspect . --cuda --with-tunnel
+vp image verify . --with-tunnel
+```
+
+Verification requires an exact cache and runs a billable temporary GPU.
+A compatible cache can still serve regular launches. Omit `--with-tunnel`
+for a build without tunnel tools.
 
 Use `vp image build bami --with-tunnel` to prepare or explicitly refresh the
 reusable cache. A missing eligible cache is built before launch. A normal
