@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_preemption
 from tests.test_vp import GATEWAY, GPU, Simulated, placement
@@ -387,6 +387,66 @@ class Regional(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 regional.settings(self.cloud, {**OPTIONS, **change})
+
+    def test_empty_release_retains_workspace_without_cpu(self):
+        stage = self.launch()["handoff"]
+        self.save.return_value = (
+            "saved · 0123456789ab · 443 VIPER pointers · gs://source-bucket · "
+            + regional.empty_receipt(stage["bucket"])
+        )
+        with patch("builtins.print") as output:
+            self.release()
+            self.assertIn(stage["disk"], str(output.call_args_list))
+            self.assertIn("gs://" + stage["bucket"], str(output.call_args_list))
+            self.release()
+        self.assertEqual(self.read()["status"], "released")
+        self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
+        self.assertNotIn("operation", self.read()["handoff"])
+        self.assertEqual(self.cloud.events, ["gpu", "bucket", "release"])
+        self.assertFalse(self.cloud.boot_requests or self.cloud.requests)
+        regional.supervise.assert_not_called()
+        self.save.assert_called_once()
+
+    def test_empty_requires_verified_source_and_empty_staging(self):
+        stage = self.launch()["handoff"]
+        receipt = regional.empty_receipt(stage["bucket"])
+        saved = "saved · 0123456789ab · gs://source-bucket · "
+        for message in (
+            receipt,
+            saved + regional.empty_receipt("other"),
+            "partial · " + saved + receipt,
+            "saved · 0123456789ab · " + receipt,
+            saved + "GitHub pending 0123456789ab · " + receipt,
+        ):
+            self.save.return_value = message
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(RuntimeError, "cancelled"),
+            ):
+                self.release()
+        self.cloud.items = [{"name": "unaccounted"}]
+        self.save.return_value = saved + receipt
+        with self.assertRaisesRegex(RuntimeError, "empty staging"):
+            self.release()
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+
+    def test_empty_receipt_is_not_reused_on_live_gpu(self):
+        stage = self.launch()["handoff"]
+        self.save.return_value = (
+            "saved · 0123456789ab · gs://source-bucket · "
+            + regional.empty_receipt(stage["bucket"])
+        )
+        with (
+            patch.object(leases, "release", side_effect=RuntimeError("interrupted")),
+            self.assertRaisesRegex(RuntimeError, "interrupted"),
+        ):
+            self.release()
+        self.save.side_effect = RuntimeError("admission failed")
+        with self.assertRaisesRegex(RuntimeError, "admission failed"):
+            self.release()
+        self.assertEqual(self.save.call_count, 2)
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
 
     def test_no_transfer_without_durable_admission(self):
         self.launch()
@@ -934,6 +994,155 @@ class Save(WorkerCase):
         ):
             return preempt.save_project("demo", remote=True)
 
+    def test_empty_rechecks_after_source_backup(self):
+        self.autosave_fixture()
+        self.publish.return_value = regional.empty_receipt(self.stage)
+        result = self.handoff()
+        self.assertTrue(self.archive.is_file())
+        self.assertRegex(result, r"^saved · [a-f0-9]{12} · ")
+        self.assertTrue(result.endswith(" · " + regional.empty_receipt(self.stage)))
+        self.assertEqual(self.publish.call_count, 2)
+        self.publish.assert_called_with(
+            self.repo, revision=self.revision, bucket=self.stage, verify_empty=True
+        )
+
+    def test_no_empty_fallback_for_failed_admission_or_changed_workspace(self):
+        self.autosave_fixture()
+        self.publish.side_effect = RuntimeError(
+            "handoff requires a registered inventory"
+        )
+        with self.assertRaisesRegex(RuntimeError, "registered inventory"):
+            self.handoff()
+        self.publish.assert_called_once()
+        self.publish.side_effect = [
+            regional.empty_receipt(self.stage),
+            "VIPER complete",
+        ]
+        with self.assertRaisesRegex(RuntimeError, "empty workspace receipt"):
+            self.handoff()
+
+    def test_empty_requires_complete_local_status_and_target_plan(self):
+        destination = "viper://owner/models"
+        status = SimpleNamespace(
+            root=self.repo,
+            destination=destination,
+            snapshots=0,
+            resident=0,
+            unsaved=0,
+            active_operations=0,
+            pending_operations=0,
+            failed_operations=0,
+            ontology_records=0,
+            ontology_bindings=0,
+            ontology_unsaved_records=0,
+            ontology_unsaved_bindings=0,
+        )
+        plan = SimpleNamespace(
+            status="plan",
+            handoff_operation=None,
+            incomplete_operations=(),
+            resident=0,
+            unsaved=0,
+            queued=0,
+            pending_operations=0,
+            ontology_records=0,
+            ontology_bindings=0,
+        )
+        api = SimpleNamespace(
+            workspace_status=Mock(return_value=status), save=Mock(return_value=plan)
+        )
+        target = object()
+        with patch.object(Path, "cwd", return_value=self.repo):
+            self.assertTrue(preempt._empty_workspace(api, target, destination))
+            api.save.assert_called_once_with(
+                root=self.repo, plan=True, handoff=True, expected_target=target
+            )
+            for field in ("snapshots", "ontology_records", "ontology_bindings"):
+                with self.subTest(field=field), patch.object(status, field, 1):
+                    self.assertFalse(preempt._empty_workspace(api, target, destination))
+            for field in (
+                "active_operations",
+                "pending_operations",
+                "failed_operations",
+                "resident",
+                "unsaved",
+                "ontology_unsaved_bindings",
+                "ontology_unsaved_records",
+            ):
+                with (
+                    self.subTest(field=field),
+                    patch.object(status, field, 1),
+                    self.assertRaises(RuntimeError),
+                ):
+                    preempt._empty_workspace(api, target, destination)
+            for field, value in (
+                ("queued", 1),
+                ("resident", 1),
+                ("status", "incomplete"),
+                ("pending_operations", 1),
+                ("ontology_records", 1),
+                ("incomplete_operations", ("unknown",)),
+            ):
+                with (
+                    self.subTest(field=field),
+                    patch.object(plan, field, value),
+                    self.assertRaises(RuntimeError),
+                ):
+                    preempt._empty_workspace(api, target, destination)
+            directory = self.repo / ".viper/publications" / OPERATION
+            directory.mkdir(parents=True)
+            with self.assertRaises(FileNotFoundError):
+                preempt._empty_workspace(api, target, destination)
+
+    def test_only_completed_zero_work_journals_are_empty(self):
+        directory = self.repo / ".viper/publications" / OPERATION
+        directory.mkdir(parents=True)
+        path = directory / "operation.json"
+        path.touch()
+        (directory / "owner.lock").touch()
+        (directory / "operation.lock").touch()
+        target = object()
+        operation = SimpleNamespace(
+            status="succeeded",
+            published=True,
+            error=None,
+            store=".viper/store",
+            targets=(),
+            jobs=(),
+            refs=(),
+            locations=(),
+            terminals={},
+        )
+        load = Mock(return_value=operation)
+        with patch.dict(
+            sys.modules, {"viper._offload": SimpleNamespace(load_operation=load)}
+        ):
+            preempt._check_empty_journals(self.repo, target)
+            load.assert_called_once_with(path)
+            operation.targets = (target,)
+            preempt._check_empty_journals(self.repo, target)
+            for field, value in (
+                ("status", "failed"),
+                ("status", "running"),
+                ("published", False),
+                ("targets", (object(),)),
+                ("jobs", ("pending",)),
+                ("refs", ("source",)),
+                ("locations", ("input",)),
+                ("terminals", {"run": "ref"}),
+                ("error", "failed"),
+            ):
+                with (
+                    self.subTest(field=field),
+                    patch.object(operation, field, value),
+                    self.assertRaises(RuntimeError),
+                ):
+                    preempt._check_empty_journals(self.repo, target)
+            (directory / "jobs").mkdir()
+            (directory / "jobs/orphan.json").touch()
+            with self.assertRaisesRegex(RuntimeError, "Unexpected files"):
+                preempt._check_empty_journals(self.repo, target)
+
     def test_release_calls_once(self):
         self.autosave_fixture()
         self.publish.return_value = "VIPER complete · handoff " + OPERATION
@@ -1023,7 +1232,16 @@ class Save(WorkerCase):
             patch.dict(
                 sys.modules,
                 {
-                    "viper": SimpleNamespace(api=SimpleNamespace(save=save)),
+                    "viper": SimpleNamespace(
+                        api=SimpleNamespace(
+                            save=save,
+                            workspace_status=lambda root: SimpleNamespace(
+                                root=root,
+                                destination=target[2],
+                                snapshots=1,
+                            ),
+                        )
+                    ),
                     "viper.cloud": cloud,
                 },
             ),

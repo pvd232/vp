@@ -1145,6 +1145,8 @@ def save_before_release(cloud, record, name):
             regional.check_isolation(cloud, stage)
         return  # Resume only the already admitted infrastructure transfer.
     if not vm:
+        if stage and record["status"] == "released" and stage.get("empty_save"):
+            return
         if stage:
             raise RuntimeError(
                 "GPU expired without confirmed handoff; workspace retained"
@@ -1173,9 +1175,19 @@ def save_before_release(cloud, record, name):
             raise RuntimeError("The worker did not find the expected launch project")
         if stage:
             admitted = re.search(r" · handoff ([a-f0-9]{32})\Z", result)
-            if not result.startswith("saved · ") or not admitted:
+            if result.startswith("saved · ") and admitted:
+                stage.pop("empty_save", None)
+                stage["operation"] = admitted[1]
+            elif (
+                re.fullmatch(r"saved · [0-9a-f]{12} · .+", result)
+                and re.search(r" · gs://[a-z0-9][a-z0-9_-]{1,61}[a-z0-9] · ", result)
+                and " · handoff " not in result
+                and result.endswith(" · " + regional.empty_receipt(stage["bucket"]))
+            ):
+                regional.verify_bucket(cloud, record, empty=True)
+                stage["empty_save"] = result.split(" · ")[1]
+            else:
                 raise RuntimeError("Missing durable Viper handoff receipt")
-            stage["operation"] = admitted[1]
             leases.save(record)
         print(receipt.save(role(name), result), flush=True)
     except ERRORS as error:
@@ -1231,10 +1243,17 @@ def manage(cloud, action, target, *, no_save=False):
                 save_before_release(cloud, record, name)
             # A worker can launch a child while the parent is saving or waiting for the lock.
             check_children(name, inventory(cloud))
-            if not no_save and "handoff" in record:
+            stage = None if no_save else record.get("handoff")
+            if stage and not stage.get("empty_save"):
                 regional.transfer(cloud, record)
             released = leases.release(cloud, name)
-            if not no_save and "handoff" in record:
+            if stage and stage.get("empty_save"):
+                print(
+                    f"No CPU requested. Retained disk {stage['disk']} in {record['zone']} "
+                    f"and gs://{stage['bucket']} for recovery.",
+                    flush=True,
+                )
+            elif stage:
                 regional.supervise(cloud, record)
             clear(cloud, role(name), name)
             print(f"Released {name} and its boot disk.", flush=True)

@@ -95,10 +95,28 @@ the original recovery bucket. Stop writers and leave the project directory
 before running `vp release gpu` from the launcher. VP unmounts only verified
 project and VIPER Lean cache binds. A busy cache blocks release. Close its
 users and repeat release. Unexpected mounts also block release.
-Release marks the workspace
-mount read-only, verifies the save, transfers the disk in the same zone and
-requests the CPU without waiting for publication. A failed release can leave
-the mount read-only. Spot rescue alone cannot confirm a handoff.
+Release marks the workspace mount read-only and verifies the source save.
+With registered work, VP transfers the disk in the same zone and requests
+the CPU without waiting for publication. A failed release can leave the
+mount read-only. Spot rescue alone cannot confirm a handoff.
+
+### Release an empty workspace
+
+If there is nothing to publish, VP releases the GPU and its boot disk
+without creating a publication job or starting a CPU. It checks VIPER’s
+workspace status and target-specific plan before and after source recovery.
+Both must show zero snapshots, ontology records, bindings and outstanding
+work. A completed workflow with no jobs, file references, locations or
+terminal records is allowed. Failed or pending workflows and unexpected
+journal files block this path. VP also verifies that the staging bucket
+has no objects or versions. It never treats failed admission as emptiness.
+
+The release receipt lists the retained workspace disk, zone and staging
+bucket. They can still incur charges. Verify the source recovery save and
+inspect any ignored files you want to keep before deleting the detached
+disk and empty staging bucket. Keep the separate recovery bucket.
+
+### Resume a nonempty handoff
 
 The launcher logs VIPER status beside the lease and supervises retries. If
 interrupted, repeat release with the original GPU VM name, even after deletion.
@@ -119,11 +137,14 @@ boot disk from the same pinned image. A replacement disk blocks recovery.
 The retained workspace disk and bucket can continue to incur charges. Verify
 publication and recovery before retiring them.
 
-During release, VP calls `viper.api.save(handoff=True)` once. VIPER closes
+For a nonempty handoff, VP calls `viper.api.save(handoff=True)` once. VIPER closes
 registration, verifies the regional GCS copies and records the public
 publication operation on the retained disk. Periodic saves do not authorize
 public uploads. Only enable this option when the full registered inventory
-is approved for public distribution.
+is approved for public distribution. Git pointer files alone do not register
+snapshots. If discovery or restore registers historical GCS snapshots,
+those snapshots also require verified staging evidence and can be published.
+Review the entire inventory before release, including inputs and local writes.
 
 Check VIPER's publication status and `cleaned` flag separately. VM shutdown
 alone cannot confirm either result. VP recovery archives, credentials and

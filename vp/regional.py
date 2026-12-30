@@ -486,8 +486,13 @@ def verify_gpu(cloud, record, vm):
     check_attachment(stage, vm["disks"][-1])
 
 
+def empty_receipt(bucket):
+    """Keep an empty workspace distinct from an admitted publication operation."""
+    return f"VIPER empty workspace verified for {bucket}"
+
+
 def verify_bucket(cloud, record, *, empty=False):
-    """Check project, exact location, creation identity and initial emptiness."""
+    """Check project, exact location, creation identity and optional emptiness."""
     from . import project
 
     stage = record["handoff"]
