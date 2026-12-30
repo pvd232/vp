@@ -261,7 +261,7 @@ class PrivatePublisher(WorkerCase):
 
     def test_launcher_uses_only_gh_profile(self):
         with (
-            patch.dict(os.environ, {"GH_TOKEN": "other", "SSH_AUTH_SOCK": "/agent"}),
+            patch.dict(os.environ, {"GH_TOKEN": "other", "SSH_AUTH_SOCK": "/agent", "GH_CONFIG_DIR": str(self.root / ".config/gh-agent")}),
             patch.object(
                 subprocess, "run", return_value=Mock(returncode=0, stdout=b"example")
             ) as gh,

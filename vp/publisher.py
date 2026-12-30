@@ -23,7 +23,7 @@ def _launcher(cloud):
 
 def _github(repo, slug, *args):
     """Authenticate even the first read. Never consult SSH, netrc or Git helpers."""
-    config = Path.home() / ".config/gh-agent"
+    config = os.environ.get("GH_CONFIG_DIR") or Path.home() / ".config/gh"
     auth = subprocess.run(
         ["gh", "auth", "token", "--hostname", "github.com"],
         env={

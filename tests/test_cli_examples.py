@@ -181,6 +181,7 @@ class ExampleInvocations(unittest.TestCase):
                 )
             ],
         )
+        stub("publisher.run")
         stub("restore._download", self.restored.recovery)
         stub("recovery.apply", dict(self.saved, changes=1, pointers=2))
         stub("restore.prepare", (self.restored, self.saved))
@@ -402,6 +403,10 @@ class ExampleInvocations(unittest.TestCase):
             self.assertEqual(args.plan, "--plan" in words)
             self.assertEqual(args.json, "--json" in words)
             self.effects["leases.admit"].assert_not_called()
+        elif command == "save" and words[1:2] == ["pending"]:
+            self.effects["publisher.run"].assert_called_once_with(
+                self.cloud, REPO, words[2] if len(words) == 3 else None
+            )
         elif command == "save":
             mode = next(
                 (w for w in words if w in ("hush", "watch", "status")), None
