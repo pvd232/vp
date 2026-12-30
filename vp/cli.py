@@ -43,6 +43,7 @@ from vp import (
     progress,
     project,
     receipt,
+    regional,
     restore,
     seed,
     source_cache,
@@ -157,6 +158,13 @@ def show_plan(report, *, github=None):
         rows.append(("Accelerator", f"{report['accelerator_count']} × {report['accelerator']}"))
     if "boot_disk_gib" in report:
         rows.append(("Boot disk", f"{report['boot_disk_gib']} GiB"))
+    if stage := report.get("handoff"):
+        rows.append(
+            (
+                "Handoff",
+                f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release",
+            )
+        )
     if report.get("code_project"):
         rows.extend(
             [
@@ -458,6 +466,13 @@ def _parse_command(argv):
             metavar="PATH",
             help="Upload only this data, skip VIPER hydration and configured inputs, then connect over SSH",
         )
+        if kind == "gpu":
+            p.add_argument(
+                "--handoff",
+                type=Path,
+                metavar="JSON",
+                help="Use private local settings for regional VIPER staging and CPU continuation on release",
+            )
         p.add_argument("--branch", help="Committed branch of the selected project")
         tunnel_options = p.add_mutually_exclusive_group()
         tunnel_options.add_argument(
@@ -865,6 +880,12 @@ def dispatch(cli, args):
             cli.error("Specify the project and image once each")
         args.project = args.project or args.project_arg
         args.image = args.image or args.image_arg
+        if getattr(args, "handoff", None) and (
+            args.bare or args.scp or args.restore is not None
+        ):
+            cli.error(
+                "--handoff requires a fresh GPU project without --bare, --scp or --restore"
+            )
         if args.bare and (args.project or args.branch):
             cli.error("--bare excludes a project and branch")
         if args.kind == "cpu" and args.model == "FLEX_START":
@@ -909,6 +930,7 @@ def dispatch(cli, args):
             or args.region
             or args.nat
             or args.refresh
+            or getattr(args, "handoff", None)
             or getattr(args, "machine", None)
         ):
             cli.error(
@@ -962,6 +984,7 @@ def dispatch(cli, args):
         repo is not None
         and (
             (args.kind == "init" and args.access)
+            or getattr(args, "handoff", None)
             or (
                 launching
                 and not args.no_tunnel
@@ -1181,6 +1204,9 @@ def project_network(req, source, selection):
 
 def launch(args, cloud, directory):
     """Share one pipeline from source selection through SSH for every worker."""
+    handoff = (
+        regional.load(cloud, args.handoff) if getattr(args, "handoff", None) else None
+    )
     upload = getattr(args, "scp", None)
     upload_source = None
     if upload:
@@ -1226,6 +1252,10 @@ def launch(args, cloud, directory):
         "Checking project and image" if args.project else "Checking the VM image"
     )
     source, image, revision, selection, saved = inputs()
+    if handoff:
+        regional.check_project(source)
+        if args.plan:
+            regional.check_isolation(cloud, handoff)
     if source:
         name = (
             saved["uri"].split("/")[2]
@@ -1313,6 +1343,8 @@ def launch(args, cloud, directory):
             else image or IMAGES[args.kind]
         )
         details = {"boot_disk_gib": req.disk}
+        if handoff:
+            report["handoff"] = handoff
         if req.cache_image:
             details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
         if upload:
@@ -1539,6 +1571,12 @@ def setup_lease(cloud, req, report):
         if lease is None:
             raise
         release(cloud, lease["name"])
+        if stage := lease.get("handoff"):
+            print(
+                f"Setup failed. Retained disk {stage['disk']} in {lease['zone']} "
+                f"and gs://{stage['bucket']} for recovery.",
+                file=sys.stderr,
+            )
         raise
     finally:
         for sig, handler in previous.items():

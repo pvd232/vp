@@ -12,6 +12,7 @@ import tempfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
+from urllib.parse import quote
 
 from . import config, progress, project, seed
 from .cloud import instances
@@ -567,6 +568,7 @@ _MODULES = (
     "publisher",
     "receipt",
     "recovery",
+    "regional",
     "restore",
     "seed",
     "source_cache",
@@ -576,6 +578,7 @@ _MODULES = (
     "tunnel",
     "viper_setup",
     "worker",
+    "worker_access",
 )
 
 
@@ -587,6 +590,8 @@ def tools():
         "install_lean.sh",
         "project_seed.sh",
         "claim_cache.sh",
+        "regional.sh",
+        "continuation.sh",
         "sync_environment.sh",
         "worker.sh",
     )
@@ -763,6 +768,19 @@ def install(
     exact_seed = bool(
         source and match == "exact" and PROJECT_SEED_MARKER in source.manifests
     )
+    stage_env = ""
+    if stage := vm.get("handoff"):
+        cpu = stage["service_account"]
+        project_id = cpu.split("@")[1].split(".")[0]
+        resources = {
+            "VP_STAGE_BUCKET": stage["bucket"],
+            "VP_STAGE_REPOSITORY": stage["repository"],
+            "VP_STAGE_CPU": f"projects/{project_id}/serviceAccounts/{quote(cpu)}",
+            "VP_STAGE_SECRET": stage["token_secret"].rsplit("/versions/", 1)[0],
+        }
+        stage_env = "".join(
+            f"{key}={shlex.quote(value)} " for key, value in resources.items()
+        )
     command = (
         f'set -eu; test "$(hostname -s)" = {shlex.quote(vm["name"])}; '
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/vp"; '
@@ -770,10 +788,15 @@ def install(
         f"VP_SCP={int(minimal)} VP_VERBOSE={int(verbose)} "
         + ("VP_REQUIRE_OFFLINE=1 " if exact_seed else "")
         + ("VP_CACHE_DISK=1 " if vm.get("cache_image") else "")
+        + stage_env
         + (
-            "VP_TUNNEL_RESOURCE=" + shlex.quote(tunnel)
-            + " VP_TUNNEL_INSTANCE=" + shlex.quote(str(vm["id"])) + " "
-            if tunnel else ""
+            "VP_TUNNEL_RESOURCE="
+            + shlex.quote(tunnel)
+            + " VP_TUNNEL_INSTANCE="
+            + shlex.quote(str(vm["id"]))
+            + " "
+            if tunnel
+            else ""
         )
         + "bash vp/scripts/worker.sh "
         + shlex.join(args)

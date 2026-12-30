@@ -16,6 +16,85 @@ The CLI uses your account and project’s default bucket or a verified project d
 
 Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, VP uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
 
+## Regional GPU handoff
+
+For a fresh GPU checkout with a committed VIPER GCS destination, preview
+`vp gpu --handoff ~/.config/vp/handoff.json --plan`. Remove the plan flag to launch.
+Keep this private JSON file outside Git and set its permissions to 600.
+
+```json
+{
+  "disk_gib": 250,
+  "repository": "owner/dataset",
+  "service_account": "vp-continuation@example-project.iam.gserviceaccount.com",
+  "token_secret": "projects/example-project/secrets/hub/versions/7",
+  "image": "projects/example-project/global/images/vp-regional",
+  "image_id": "1234567890123456789"
+}
+```
+
+Use the immutable decimal ID of a trusted Linux x86-64 image. It must run GCE
+startup scripts and provide a root-owned, non-editable VIPER installation at
+`/opt/vp-regional/bin/python`. Grant the separate CPU identity access to the
+specified secret version. Keep the GPU identity unable to read the secret,
+impersonate the CPU or modify its image and VM. Never put a token in this file.
+The CPU needs outbound HTTPS through Cloud NAT.
+
+For handoff, the launcher needs project lookup and Policy Troubleshooter
+access. VP checks permissions without reading the token or changing IAM grants.
+It uses the project ID for project policy checks and the project number for
+the CPU service account and the same-project secret.
+
+If an ancestor is hidden, Troubleshooter may return `UNKNOWN_INFO`. For each
+GPU check, VP then requires explicit `NOT_GRANTED` results on the target and
+its project, with no conflicting grant. For project policy changes the project
+itself is the target. The CPU needs an explicit `GRANTED` allow result for
+secret access. Missing evidence and unresolved conditions block handoff.
+Before checkout the GPU also tests its own effective permissions against all
+three resources. The CPU must read the exact secret version to publish.
+If the launcher cannot see inherited deny policies, that read can still fail.
+The disk stays available for recovery. Compute administrators can modify VMs,
+so use trusted GPU workloads when sharing an admin account.
+
+VP exports `VIPER_STAGING_BUCKET` on both workers. Source backups still use
+the original recovery bucket. Stop writers and leave the project directory
+before running `vp release gpu` from the launcher. VP unmounts only verified
+project and VIPER Lean cache binds. A busy cache blocks release. Close its
+users and repeat release. Unexpected mounts also block release.
+Release marks the workspace
+mount read-only, verifies the save, transfers the disk in the same zone and
+requests the CPU without waiting for publication. A failed release can leave
+the mount read-only. Spot rescue alone cannot confirm a handoff.
+
+The launcher logs VIPER status beside the lease and supervises retries. If
+interrupted, repeat release with the original GPU VM name, even after deletion.
+If the GPU disappears after admission but before detach, VP checks that
+the GPU is gone and the original workspace disk is ready with no attached
+writer before continuing. Without a saved admission, the disk stays put.
+
+VP honors VIPER retry deadlines up to 24 hours while the CPU is stopped.
+The lease allows eight additional CPU starts or replacements in total,
+including at most three without a scheduled retry. Replaying the same
+request after a lost response does not consume another attempt. At the
+limit VP stops automatic recovery and retains the workspace and staging
+data. Inspect the CPU log and publication status before intervening.
+
+If the CPU disappears, VP waits for the previous insertion to settle and
+checks that the workspace has no writer. It can recreate a missing disposable
+boot disk from the same pinned image. A replacement disk blocks recovery.
+The retained workspace disk and bucket can continue to incur charges. Verify
+publication and recovery before retiring them.
+
+During release, VP calls `viper.api.save(handoff=True)` once. VIPER closes
+registration, verifies the regional GCS copies and records the public
+publication operation on the retained disk. Periodic saves do not authorize
+public uploads. Only enable this option when the full registered inventory
+is approved for public distribution.
+
+Check VIPER's publication status and `cleaned` flag separately. VM shutdown
+alone cannot confirm either result. VP recovery archives, credentials and
+logs remain private. The notification settings in `vp save status` are unchanged.
+
 ## GitHub sync
 
 Manual saves, scheduled saves, Spot recovery and normal release use the same GitHub procedure. VP prepares a commit from the exact recovery tree and verifies the cloud archive before advancing the local branch. It pushes only the active branch and verifies the remote commit ID. Branch divergence requires reconciliation. A failed push leaves the local commit and recovery archive available.
@@ -51,25 +130,6 @@ Use `vp save --plan` to see the included and skipped counts. A partial save has 
 Preserve local stashes and separate worktrees before release. Unmerged branch and tag tips already verified against the original GitHub repository do not block a save; other local refs require separate backups. Resolve merge conflicts before releasing. Git-ignored files such as virtual environments, credentials and build outputs are excluded unless already tracked. Valid VIPER version pointers are included even when ignored. Recovery supports ordinary files and a maximum expanded archive of 64 MiB. Copy larger outputs to artifact storage. Before confirming a save, VP replays its archive using a temporary Git index. It stops if a file replaces a directory or vice versa, line-ending conversions change a dependency manifest, or Git hides edits. Finish work in linked worktrees and remove those worktrees before releasing. Changes to symlinks and projects with submodules require separate handling.
 
 With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore list` before relying on a specific snapshot.
-
-## Planned public-artifact continuation
-
-For release, VP first quiesces workload writers. `vp save` then makes one
-`viper.api.save(handoff=True)` call. Viper closes the artifact-registration
-epoch, verifies its regional GCS copy and records the matching ordinary HF
-publication operation on the persistent disk before returning. Normal release
-may delete the GPU after that operation is durable; it does not wait for HF upload.
-
-A regional CPU worker runs Viper's existing publication worker. VP requests it
-after handoff and retries failed startup from the separate auto-delete-disabled
-disk and GCS copy. The disk transfers to exactly one CPU writer. VP
-provisions the bucket, disk and CPU but never publishes or deletes artifact bytes. VP shows
-Viper's publication status and `cleaned` value; existing `vp save status`
-notification behavior remains unchanged.
-
-Spot rescue performs one bounded final check. A late pointer or timeout reports
-an incomplete handoff. VP recovery archives, credentials and logs remain
-private and never enter the public dataset.
 
 ## Access and isolation
 

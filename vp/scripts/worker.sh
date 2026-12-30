@@ -17,6 +17,11 @@ trap cleanup EXIT
 settings=$1 model=$2 seed=$3
 shift 3
 project=${1:-}
+if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
+    echo "VP_STAGE Checking GPU permissions"
+    /usr/bin/python3 -I "$infra/vp/worker_access.py" "${VP_STAGE_CPU:?}" "${VP_STAGE_SECRET:?}"
+    unset VP_STAGE_CPU VP_STAGE_SECRET
+fi
 mkdir -p "$HOME/.local/bin" "$HOME/.config/vp"
 printf '%s\n' "$settings" > "$HOME/.config/vp/config.toml"
 chmod 700 "$infra/vp/cli.py"
@@ -35,6 +40,7 @@ fi
 PATHS
 # SSH commands can skip .bashrc and the user's login PATH.
 if ! command -v vp >/dev/null && [[ ! -e /usr/local/bin/vp && ! -L /usr/local/bin/vp ]]; then
+    # shellcheck disable=SC2016 # Expand HOME and arguments when the wrapper runs.
     printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/bin/vp" "$@"' > vp-wrapper
     sudo -n install -m 755 vp-wrapper /usr/local/bin/vp
     rm vp-wrapper
@@ -42,6 +48,15 @@ fi
 export PATH="$HOME/.local/bin:$PATH"
 [[ -z $project || $project =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$ ]]
 printf '%s\n' "$project" > "$infra/launch-project"
+if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
+    [[ -n $project && -n ${VP_STAGE_REPOSITORY:-} ]]
+    [[ $VP_STAGE_BUCKET =~ ^vp-stage-[a-f0-9]{32}$ ]]
+    export VIPER_STAGING_BUCKET="$VP_STAGE_BUCKET"
+    printf 'export VIPER_STAGING_BUCKET=%s\n' "$VIPER_STAGING_BUCKET" >> "$HOME/.bashrc"
+    printf 'VIPER_STAGING_BUCKET=%s\n' "$VIPER_STAGING_BUCKET" | sudo -n tee -a /etc/environment >/dev/null
+    bash "$scripts/regional.sh" mount
+    printf '%s\n' "$VP_STAGE_BUCKET" "$VP_STAGE_REPOSITORY" > "$infra/launch-stage"
+fi
 if [[ $model == SPOT ]]; then
     # The watcher runs as the login user under the VM's attached identity.
     user=$(id -un)
@@ -54,6 +69,7 @@ After=network-online.target
 User=$user
 Environment=HOME=$HOME
 Environment=PATH=$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+${VP_STAGE_BUCKET:+Environment=VIPER_STAGING_BUCKET=$VP_STAGE_BUCKET}
 ExecStart=/usr/bin/python3 -IBu $infra/vp/preempt.py $project
 Restart=on-failure
 RestartSec=3
@@ -147,7 +163,7 @@ if [[ -f $infra/recovery.tar.gz ]]; then
     python3 -IB "$infra/vp/recovery.py" "$infra/recovery.tar.gz" "$revision"
 fi
 if [[ -n $bucket ]]; then
-    python3 -IB "$infra/vp/environment.py" --bind "$bucket"
+    python3 -IB "$infra/vp/environment.py" --bind "${VP_STAGE_BUCKET:-$bucket}"
     printf '%s\n' "$bucket" > "$infra/launch-bucket"
 fi
 # The Spot watcher can save the checkout once its original base is recorded.
@@ -180,6 +196,9 @@ else
     python3 -IB "$infra/vp/environment.py"
 fi
 python3 -IBu "$infra/vp/provision.py" "$revision" "$bucket"
+if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
+    bash "$scripts/regional.sh" prepare "$workspace"
+fi
 fi
 
 if [[ -n $bucket ]]; then
@@ -195,6 +214,7 @@ After=network-online.target
 User=$user
 WorkingDirectory=~
 Environment=PATH=/home/$user/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+${VP_STAGE_BUCKET:+Environment=VIPER_STAGING_BUCKET=$VP_STAGE_BUCKET}
 ExecStart=/usr/bin/python3 -IBu tools/vp/vp/autosave.py
 Restart=on-failure
 RestartSec=15

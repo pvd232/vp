@@ -13,6 +13,7 @@ TARGET = "TARGET"
 OPTION_METAVARS = {
     "--account": "EMAIL",
     "--scp": "PATH",
+    "--handoff": "JSON",
     "--branch": "BRANCH",
     "--duration": "DURATION",
     "--wait": "WAIT_DURATION",

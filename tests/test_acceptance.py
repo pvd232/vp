@@ -131,7 +131,7 @@ class Acceptance(unittest.TestCase):
                 "model",
                 "plan",
             }
-            for kind, extra in (("cpu", {"machine"}), ("gpu", {"gpu", "count", "machine", "flex_wait"})):
+            for kind, extra in (("cpu", {"machine"}), ("gpu", {"gpu", "count", "machine", "flex_wait", "handoff"})):
                 _, args = parse([kind])
                 self.assertEqual(set(vars(args)), common | extra)
             for flag in ("--private-tools", "--ssh-only"):
