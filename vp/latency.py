@@ -11,7 +11,6 @@ from tempfile import NamedTemporaryFile
 
 from . import locations
 
-LIMIT_MS = 100
 TTL = 24 * 60 * 60
 
 
@@ -81,7 +80,7 @@ def fit(pairs):
     slope, intercept = linear_regression(*zip(*pairs, strict=True))
     if slope <= 0 or sum(errors) >= sum(baseline):
         return None
-    return slope, intercept, max(errors)
+    return slope, intercept
 
 
 def annotate(rows):
@@ -99,7 +98,7 @@ def annotate(rows):
         by_region.setdefault(row["region"], []).append(row)
     for region, candidates in by_region.items():
         if region in recent:
-            value, margin, key = recent[region], 0, "ssh_rtt_ms"
+            value, key = recent[region], "ssh_rtt_ms"
         elif region in miles:
             area = region.split("-", 1)[0] + "-"
             pairs = [(miles[r], ms) for r, ms in recent.items() if r.startswith(area)]
@@ -109,7 +108,7 @@ def annotate(rows):
             model = fit(pairs)
             if model is None:
                 continue
-            slope, intercept, margin = model
+            slope, intercept = model
             value = slope * distance + intercept
             if value <= 0:
                 continue
@@ -118,8 +117,6 @@ def annotate(rows):
             continue
         for row in candidates:
             row[key] = round(value, 3)
-            if value - margin > LIMIT_MS:
-                row["latency_fallback"] = True
 
 
 def label(row):
@@ -130,4 +127,4 @@ def label(row):
         text = f"~{row['estimated_ssh_rtt_ms']:.0f} ms"
     else:
         return ""
-    return text + (" fallback" if row.get("latency_fallback") else "")
+    return text
