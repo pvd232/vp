@@ -51,6 +51,7 @@ from vp import (
     telemetry,
     transfer,
     worker,
+    workload,
 )
 from vp.capacity_advisor import Request
 from vp.cloud import Cloud
@@ -124,6 +125,9 @@ def plan_table(report):
             zones = row["region"] + "-{" + suffixes + "}"
         spot = row["estimated_spot_seconds"]
         rate = row.get("compute_usd_per_hour")
+        total = row.get("cost_usd")
+        if "cost_usd" not in row and rate is not None:
+            total = rate * report["seconds"] / 3600
         data.append(
             {
                 "Rank": str(first) if first == last else f"{first}–{last}",
@@ -132,9 +136,7 @@ def plan_table(report):
                 "Distance": pricing.distance(row),
                 "Latency": latency.label(row),
                 "USD/h": f"{rate:.5f}" if rate is not None else "",
-                "Cost": f"${rate * report['seconds'] / 3600:.5f}"
-                if rate is not None
-                else "",
+                "Cost": f"${total:.5f}" if total is not None else "",
                 "Obtainable": f"{row['obtainability']:.0%}"
                 if row["obtainability"] is not None
                 else "",
@@ -165,6 +167,18 @@ def show_plan(report, *, github=None):
                 f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release → public HF {stage['repository']}",
             )
         )
+    if inputs := report.get("workload"):
+        size = inputs["input_bytes"] / 2**30
+        rows.append(("Cold input", f"{size:.3f} GiB from {inputs['location']}"))
+        missing = {item for choice in report["ranked"]
+                   for item in choice.get("cost_breakdown", {}).get("missing", [])}
+        note = "Known costs · see --json for breakdown"
+        if missing:
+            unknown = {key.split("_")[0] for key in missing}
+            note += " · excludes unpriced " + ", ".join(sorted(unknown))
+        rows.append(("Cost", note))
+    elif report.get("code_project"):
+        rows.append(("Cost", "Compute only · no input estimate"))
     if report.get("code_project"):
         rows.extend(
             [
@@ -1330,6 +1344,8 @@ def launch(args, cloud, directory):
             raise ValueError("Private project saves require an internet-connected launch computer")
         if req.nat == "auto":
             req = replace(req, nat="ephemeral")
+    if source and not upload and not saved:
+        req = replace(req, workload=workload.resolve(source, handoff))
     requested = req
     req = project_network(requested, source, selection)
 
@@ -1396,6 +1412,8 @@ def launch(args, cloud, directory):
             else image or IMAGES[args.kind]
         )
         details = {"boot_disk_gib": req.disk}
+        if req.workload:
+            details["workload"] = vars(req.workload)
         if handoff:
             report["handoff"] = handoff
         if req.cache_image:

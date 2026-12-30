@@ -584,6 +584,16 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
+    def test_cost_inputs_reach_plan_and_admission(self):
+        self.source.manifests["pyproject.toml"] += (
+            b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'
+        )
+        plan = self.launch_json("gpu", ".", "--plan")
+        self.assertEqual(plan["workload"]["input_bytes"], 123)
+        self.launch_json("gpu", ".")
+        req = self.effects["leases.admit"].call_args.args[1]
+        self.assertEqual(req.workload.input_bytes, 123)
+
     def test_region_denial_keeps_provider_message(self):
         """An explicit region denial reaches the caller without a retry elsewhere."""
         message = "Location asia-east1 denied by policy.\nRequest ID: abc."

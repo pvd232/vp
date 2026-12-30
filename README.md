@@ -26,7 +26,25 @@ vp cpu --standard --duration 30m --plan
 
 Check the project, branch and commit. The preview reads the selected revision and skips packaging. When you see **Ranked zones**, remove `--plan` to start billable compute.
 
-`vp cpu --plan` and `vp gpu --plan` keep each ranked offer on one line, even in narrow terminals. Pipe the output to `less -S` to scroll horizontally. A dash (—) marks an unavailable value. **Latency** shows SSH round-trip time, with `~` for estimates. **USD/h** is the hourly compute rate. **Cost** estimates compute charges for the full requested runtime (four hours by default), excluding disks and networking.
+`vp cpu --plan` and `vp gpu --plan` keep each ranked offer on one line, even in narrow terminals. Pipe the output to `less -S` to scroll horizontally. A dash (—) marks an unavailable value. **Latency** shows SSH round-trip time, with `~` for estimates. **USD/h** is the hourly compute rate. **Cost** estimates the known charges for the requested runtime (four hours by default). Without a workload declaration it shows compute only.
+
+### Workload costs
+
+To rank CPU and GPU launches by known workload cost, declare the expected bytes in the project’s `pyproject.toml`. For example, this project reads 4 GiB from a US multi-region Standard bucket and publishes 1 GiB to North America.
+
+```toml
+[tool.vp.cost]
+location = "US"
+input_bytes = 4294967296
+output_bytes = 1073741824
+egress_destination = "north-america"
+storage_hours = 1
+publisher_seconds = 180
+```
+
+Only location and input size are required. To derive the size from Git, replace `input_bytes` with `input_manifest = "inputs.json"`, `bucket = "my-bucket"` and `input_paths = ["replicas.*.files.checkpoint"]`. Each dotted path selects JSON objects containing a GCS `remote_path` and integer `bytes`. A star expands one level of object keys. VP reads the pinned manifest (up to 8 MiB), counts each URI once and assumes one cold read. It never downloads those objects for pricing. Restores and SCP launches skip this assumption.
+
+VP adds priced transfers, disks, regional storage, gateway and address charges to compute before weighting by obtainability and bounded latency. Missing regional prices lower priority. `--plan --json` lists each zone’s `cost_usd`, component estimates and missing inputs in `cost_breakdown`. Estimates exclude retries, credits, API requests, unmeasured tunnel traffic and undeclared usage. Public output means expected wire bytes. Give an effective `egress_usd_per_gib` instead of the North America scenario for other routes. The regional handoff adds seven days of soft-deleted storage and uses a separate publisher IPv4 address. Publisher duration applies only with handoff enabled.
 
 CPU and GPU previews and `vp spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
 
@@ -123,7 +141,7 @@ Use `vp spot cpu` or `vp spot gpu` to compare Spot and Standard prices. Preview 
 
 The CLI discovers machine availability and checks networking. Compute Engine decides quota, hardware compatibility and admission. CPU and GPU plans, launches and Spot comparisons minimize hourly compute price divided by obtainability, multiplied by `1 + 0.15 × ms / (ms + 100)`. Latency adds at most 15% to the ranking score and never changes the quote. Missing forecasts use 50% and unknown latency uses 100 ms for ranking only. Zero probability and missing prices sort last. Ready gateways on launch and preview, data locality and advisor order break ties.
 
-VP discovers hourly machine prices from Google Cloud’s regional pricing tables, including Spot, Standard and Flex-start rates when published. Machine types without published totals use Compute machine metadata and unambiguous components from the public Cloud Billing catalog, which also supplies separately attached GPU and boot disk rates. Unpublished or ambiguous prices remain unavailable; placement still uses provider eligibility and capacity forecasts. Plan prices exclude disks and networking. `vp cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
+VP discovers hourly machine prices from Google Cloud’s regional pricing tables, including Spot, Standard and Flex-start rates when published. Machine types without published totals use Compute machine metadata and unambiguous components from the public Cloud Billing catalog, which also supplies separately attached GPU and boot disk rates. Unpublished or ambiguous prices remain unavailable; placement still uses provider eligibility and capacity forecasts. Plans without a workload declaration exclude disks and networking. `vp cost` includes boot disk charges and uses observed runtime. The preview groups consecutive zones with identical offers. Use `--json` for individual zones and their available `compute_usd_per_hour` and `rate_model` fields.
 
 ### CPU and GPU latency
 

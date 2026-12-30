@@ -540,6 +540,7 @@ _MODULES = (
     "cli",
     "cloud",
     "config",
+    "costs",
     "deploy_keys",
     "environment",
     "examples",
@@ -579,6 +580,7 @@ _MODULES = (
     "viper_setup",
     "worker",
     "worker_access",
+    "workload",
 )
 
 
