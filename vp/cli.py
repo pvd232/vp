@@ -1418,6 +1418,8 @@ def launch(args, cloud, directory):
             f"gcloud compute ssh {name} --tunnel-through-iap --project={cloud.project} "
             f"--zone={zone} --account={cloud.account}"
         )
+        if lease.get("network", {}).get("private_google_access"):
+            direct += " -- -a"
         if not args.json:
             print(
                 f"Lease {path_for(name, lease['owner'])}\nRetire early with vp release {name}{suffix}",

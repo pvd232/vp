@@ -29,7 +29,7 @@ case ":$PATH:" in
     *) export PATH="$HOME/.local/bin:$PATH" ;;
 esac
 # Share only an explicitly forwarded session with this worker's save timer.
-if [[ -S ${SSH_AUTH_SOCK:-} ]]; then
+if [[ ! -e $HOME/tools/vp/private-project && -S ${SSH_AUTH_SOCK:-} ]]; then
     ln -sfnT -- "$SSH_AUTH_SOCK" "$HOME/tools/vp/save-agent"
 fi
 PATHS

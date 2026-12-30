@@ -432,6 +432,17 @@ def cost(cloud, targets, duration, *, as_json=False):
     return _finish(rows, as_json)
 
 
+def forward_agent(cloud, vm, *, record=None):
+    """Allow the launcher agent only on a known NAT-backed lease."""
+    if getattr(getattr(cloud, "settings", None), "ssh_forward_agent", False) is not True:
+        return False
+    if record is None:
+        # Launch passes the admitted lease. Reconnect passes an inventory row.
+        record = vm if "network" in vm else local(cloud, vm)
+    route = record.get("network") or {}
+    return bool(route.get("nat")) and not route.get("private_google_access")
+
+
 def connect(cloud, vm, *, announce=True, ready=False):
     """Verify an IAP connection and install the local SSH alias."""
     short = role(vm["name"])
@@ -457,7 +468,7 @@ def connect(cloud, vm, *, announce=True, ready=False):
         project=cloud.project,
         account=cloud.account,
         zone=vm["zone"],
-        forward_agent=cloud.settings.ssh_forward_agent,
+        forward_agent=forward_agent(cloud, vm),
         live=live,
     )
     if announce:
@@ -585,7 +596,7 @@ def refresh(cloud, short, name):
         except ERRORS:
             print(
                 f"Direct connection: {accounts.sdk_prefix()}gcloud compute ssh {vm['name']} --tunnel-through-iap "
-                f"--zone={vm['zone']} --account={cloud.account} --project={cloud.project}",
+                f"--zone={vm['zone']} --account={cloud.account} --project={cloud.project} -- -a",
                 file=sys.stderr,
             )
             raise
@@ -889,7 +900,11 @@ def start(cloud, rec, vm):
             raise RuntimeError(
                 "Could not confirm the remaining runtime. Check vp status."
             )
-        rec["network"] = network.ensure(cloud, region, rec.get("nat", "ephemeral"))
+        policy = rec.get("nat", "ephemeral")
+        if (rec.get("network") or {}).get("private_google_access"):
+            # Auto placement already provisioned this disk as a private worker.
+            policy = "private"
+        rec["network"] = network.ensure(cloud, region, policy)
         # Provisioning egress may take minutes. Recheck the target before starting it.
         checked(cloud, rec)
         vm = change(cloud, rec, "start")
@@ -948,11 +963,9 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None):
     private = ((record or {}).get("network") or {}).get("private_google_access")
     if (
         record
-        and not private
         and not mode
         and not dry_run
-        and getattr(getattr(cloud, "settings", None), "ssh_forward_agent", False)
-        is True
+        and forward_agent(cloud, vm, record=record)
     ):
         flags = ["-A" if flag == "-a" else flag for flag in flags]
     if mode is not None and mode not in ("watch", "hush", "status"):

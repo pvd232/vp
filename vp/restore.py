@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from . import buckets, environment, ownership, project, recovery
+from . import buckets, environment, ownership, project, recovery, seed
 
 _ID = r"[0-9a-f]{32}"
 _REVISION = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -208,13 +208,22 @@ def prepare(cloud, source, directory, selector):
     row = _select(cloud, source, selector)
     archive = _download(cloud, row, directory)
     manifests = {}
+    marker = source.manifests.get(seed.MARKER)
+    inputs = ()
+    if marker:
+        inputs = seed.INPUTS
+        if json.loads(marker)["lean_tree"] is not None:
+            inputs += ("lean",)
     info = recovery.apply(
         directory / "source",
         archive,
         source.revision,
         dry_run=True,
         manifests=manifests,
+        compare_paths=inputs,
     )
+    if marker and info["inputs_unchanged"]:
+        manifests[seed.MARKER] = marker
     return replace(source, recovery=archive, manifests=manifests), {
         "id": row["id"],
         "base": row["base"],

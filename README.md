@@ -86,7 +86,7 @@ Configure only existing secrets, each with a distinct tunnel ID. A single secret
 
 ### Git access over SSH
 
-Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and GPU workers, add the following to `~/.config/vp/config.toml`. Only the launching user's configuration can enable forwarding.
+Agent forwarding defaults to off. To use your local SSH agent on trusted CPU and GPU workers, add the following to `~/.config/vp/config.toml`. Only the launching user's configuration can enable forwarding. VP enables it only for a known NAT-backed lease. Private Google Access workers and workers without a matching lease keep forwarding disabled.
 
 ```toml
 [ssh]
@@ -363,7 +363,7 @@ vp release cpu
 vp cpu --restore --spot --duration 8h
 ```
 
-`--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. To bring the changes back to a clean local checkout, run `vp restore`. Preview the result or select a particular save with its ID.
+`--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. Private restore requires an exact image match. VP checks the recovered commit, index and working tree against the launch commit for changes to Python manifests, the VIPER pin and any Lean tree used by the image. Use `--nat private` to reject a fallback to a gateway. To bring the changes back to a clean local checkout, run `vp restore`. Preview the result or select a particular save with its ID.
 
 ```sh
 vp restore list --all
