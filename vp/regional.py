@@ -911,6 +911,20 @@ def _request_cpu(cloud, record, disk, *, resumed):
     try:
         op = cloud.call(scope + "/instances?requestId=" + request, "POST", body)
     except (OSError, ApiError) as error:
+        if (
+            isinstance(error, ApiError)
+            and error.status in (400, 403, 412)
+            and "constraints/compute.vmExternalIpAccess" in str(error)
+            and _direct(stage)
+        ):
+            # A definitive refusal has no VM. Never change the insert body
+            # behind an unresolved request ID or after a transport timeout.
+            stage["publisher_network"] = "cloud-nat"
+            stage.pop("insert_request")
+            save(record)
+            print("External IP denied by organization policy. Publisher uses Cloud NAT.",
+                  file=sys.stderr, flush=True)
+            return _request_cpu(cloud, record, disk, resumed=True)
         if isinstance(error, ApiError) and error.status not in (
             408,
             429,
@@ -937,7 +951,7 @@ def _request_cpu(cloud, record, disk, *, resumed):
 
 
 def _direct(stage):
-    if "publisher_network" not in stage:
+    if stage.get("publisher_network", "cloud-nat") == "cloud-nat":
         return False
     if stage["publisher_network"] != PUBLISHER_NETWORK:
         raise ValueError("Unknown continuation network")
