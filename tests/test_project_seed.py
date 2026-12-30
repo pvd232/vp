@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -30,6 +31,60 @@ class GitViperSeed(unittest.TestCase):
 
     def identity(self):
         return seed.identity(Path("rico"), "HEAD", "rico", self.files)
+
+    def test_public_image_uses_exact_commit_after_branch_moves(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            repo = work / "source"
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            for name, value in self.files.items():
+                (repo / name).write_bytes(value)
+            seed.git(repo, "add", ".")
+            for subject in ("first", "second"):
+                seed.git(
+                    repo,
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    subject,
+                )
+            pin = seed.git(repo, "rev-parse", "HEAD^").decode().strip()
+            launch = {"branch": "main", "revision": pin, "url": self.url}
+            (work / "build-source.json").write_text(json.dumps(launch))
+            with (
+                patch.object(Path, "home", return_value=work),
+                patch.dict(
+                    os.environ,
+                    {
+                        "GIT_CONFIG_COUNT": "1",
+                        "GIT_CONFIG_KEY_0": f"url.{repo.as_uri()}.insteadOf",
+                        "GIT_CONFIG_VALUE_0": self.url,
+                        "GIT_ALLOW_PROTOCOL": "file",
+                    },
+                ),
+            ):
+                checkout = seed.clone_inputs(work, self.identity())
+            self.assertEqual(
+                seed.git(checkout, "rev-parse", "HEAD").decode().strip(), pin
+            )
+
+    def test_verifier_rejects_compatible_cache_before_admission(self):
+        selection = {"match": "compatible", "cache_image": "old"}
+        with patch.object(
+            worker, "select_image", return_value=(None, "", selection)
+        ) as select:
+            with self.assertRaisesRegex(ValueError, "verified"):
+                project.verify_gpu_cache(Mock(), Mock(), "us-east1", Path("."))
+            self.assertFalse(select.call_args.kwargs["with_tunnel"])
+            with self.assertRaisesRegex(ValueError, "verified"):
+                project.verify_gpu_cache(
+                    Mock(), Mock(), "us-east1", Path("."), with_tunnel=True
+                )
+            self.assertTrue(select.call_args.kwargs["with_tunnel"])
 
     def test_git_pin_uses_python_only_and_invalidates_on_revision_change(self):
         marker = self.identity()

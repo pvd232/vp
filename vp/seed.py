@@ -322,23 +322,47 @@ def claim(root, *, strict=False, seed=None):
 
 
 def clone_inputs(work, expected):
-    """Materialize the source bundles only on the temporary builder/verifier disk."""
+    """Materialize pinned sources only on the temporary builder/verifier disk."""
     launch = json.loads((work / "build-source.json").read_bytes())
     root = Path.home() / "projects" / expected["project"]
     root.parent.mkdir(exist_ok=True)
-    run(
-        [
-            "git",
-            "clone",
-            "--quiet",
-            "--single-branch",
-            "--branch",
-            launch["branch"],
-            "--",
-            work / "source.bundle",
-            root,
-        ]
-    )
+    if url := launch.get("url"):
+        if not re.fullmatch(
+            r"https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+[.]git", url
+        ):
+            raise ValueError("Invalid public image source")
+        run(["git", "init", "--quiet", root])
+        run(
+            [
+                "git",
+                "-C",
+                root,
+                "-c",
+                "fetch.fsckObjects=true",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--depth=1",
+                "--",
+                url,
+                launch["revision"],
+            ]
+        )
+        run(["git", "-C", root, "checkout", "--quiet", "--detach", "FETCH_HEAD"])
+    else:
+        run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--single-branch",
+                "--branch",
+                launch["branch"],
+                "--",
+                work / "source.bundle",
+                root,
+            ]
+        )
     if git(root, "rev-parse", "HEAD").decode().strip() != launch["revision"]:
         raise ValueError(
             "Image builder project checkout differs from its selected commit"
