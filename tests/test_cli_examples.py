@@ -847,6 +847,25 @@ class ExampleInvocations(unittest.TestCase):
                     self.assertEqual(report["handoff"], options)
             self.assertEqual(check.call_count, 2)
 
+    def test_handoff_policy_changes_estimate_and_admission(self):
+        self.configure_handoff()
+        self.source.manifests["pyproject.toml"] += (
+            b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'
+        )
+        self.cloud.call.return_value["listPolicy"] = {"allValues": "DENY"}
+        with (
+            patch("vp.regional.check_isolation"),
+            patch("vp.deploy_keys.provision"),
+            patch("vp.deploy_keys.reap"),
+        ):
+            plan = self.launch_json("gpu", ".", "--plan")
+            self.assertEqual(plan["publisher_network"], "cloud-nat")
+            self.assertTrue(plan["workload"]["publisher_nat"])
+            self.launch_json("gpu", ".")
+            _, req, report = self.effects["leases.admit"].call_args.args[:3]
+            self.assertTrue(req.workload.publisher_nat)
+            self.assertEqual(report["publisher_network"], "cloud-nat")
+
     def test_handoff_override_and_only_fresh_gpu(self):
         path, options = self.configure_handoff()
         override = path.with_name("override.json")

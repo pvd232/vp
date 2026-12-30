@@ -167,6 +167,9 @@ def show_plan(report, *, github=None):
                 f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release → public HF {stage['repository']}",
             )
         )
+        if route := report.get("publisher_network"):
+            rows.append(("Publisher", "Cloud NAT · external IP denied by policy"
+                         if route == "cloud-nat" else "Ephemeral IPv4 · ingress denied"))
     if inputs := report.get("workload"):
         size = inputs["input_bytes"] / 2**30
         rows.append(("Cold input", f"{size:.3f} GiB from {inputs['location']}"))
@@ -601,7 +604,7 @@ def _parse_command(argv):
         p.add_argument(
             "--plan",
             action="store_true",
-            help="Preview placement, hourly rates and compute cost for the requested runtime, SSH latency, image and networking without creating resources",
+            help="Preview placement, hourly rates and known costs for the requested runtime, SSH latency, image and networking without creating resources",
         )
         p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
         if kind == "gpu":
@@ -1344,8 +1347,12 @@ def launch(args, cloud, directory):
             raise ValueError("Private project saves require an internet-connected launch computer")
         if req.nat == "auto":
             req = replace(req, nat="ephemeral")
+    route = regional.publisher_network(cloud) if handoff else None
     if source and not upload and not saved:
-        req = replace(req, workload=workload.resolve(source, handoff))
+        estimate = workload.resolve(source, handoff)
+        if estimate and route == "cloud-nat":
+            estimate = replace(estimate, publisher_nat=True)
+        req = replace(req, workload=estimate)
     requested = req
     req = project_network(requested, source, selection)
 
@@ -1416,6 +1423,7 @@ def launch(args, cloud, directory):
             details["workload"] = vars(req.workload)
         if handoff:
             report["handoff"] = handoff
+            report["publisher_network"] = route
         if req.cache_image:
             details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
         if upload:
