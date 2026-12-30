@@ -445,6 +445,74 @@ class Regional(unittest.TestCase):
         self.assertEqual(private["name"], direct["name"])
         self.assertEqual(private["disks"], direct["disks"])
 
+    def test_completed_external_ip_refusal_retries_privately(self):
+        self.launch()
+        network.ensure.reset_mock()
+        network.ensure.return_value = dict(
+            GATEWAY, subnet=self.cloud.subnet["selfLink"]
+        )
+        self.release()
+        self.release()  # The original insert is still pending.
+        self.assertEqual(len(self.cloud.requests), 1)
+        network.ensure.assert_not_called()
+
+        refused = dict(
+            self.cloud.insertion,
+            status="DONE",
+            error={
+                "errors": [
+                    {
+                        "code": "CONDITION_NOT_MET",
+                        "message": "Constraint constraints/compute.vmExternalIpAccess violated",
+                    }
+                ]
+            },
+        )
+        self.cloud.insertion = {
+            "name": "private-insert",
+            "status": "PENDING",
+            "targetId": "100",
+        }
+        original = self.cloud.call
+
+        def reconcile(path, *args, **kwargs):
+            if path == f"/zones/{ZONE}/operations/cpu-insert":
+                return refused
+            return original(path, *args, **kwargs)
+
+        with patch.object(self.cloud, "call", side_effect=reconcile):
+            self.release()
+        (first, direct), (retry, private) = self.cloud.requests
+        self.assertNotEqual(first, retry)
+        self.assertTrue(direct["networkInterfaces"][0]["accessConfigs"])
+        self.assertFalse(private["networkInterfaces"][0].get("accessConfigs"))
+        self.assertEqual(private["disks"], direct["disks"])
+        network.ensure.assert_called_once()
+        stage = self.read()["handoff"]
+        self.assertEqual(stage["publisher_network"], "cloud-nat")
+        self.assertEqual(stage["insert_operation"], "private-insert")
+        self.assertEqual(stage["cpu_id"], "100")
+
+    def test_cloud_nat_fallback_rechecks_firewall_before_restart(self):
+        self.launch()
+        network.ensure.return_value = dict(
+            GATEWAY, subnet=self.cloud.subnet["selfLink"]
+        )
+        self.cloud.insert_error = ApiError(
+            412, "Constraint constraints/compute.vmExternalIpAccess violated"
+        )
+        self.release()
+        self.assertEqual(self.read()["handoff"]["publisher_network"], "cloud-nat")
+        self.cloud.boot()
+        with (
+            patch.dict(self.cloud.firewall, disabled=True),
+            self.assertRaisesRegex(ValueError, "firewall"),
+        ):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+        self.release()
+        self.assertEqual(self.cloud.events.count("restart"), 1)
+
     def test_unrelated_publisher_insert_precondition_does_not_retry(self):
         self.launch()
         network.ensure.reset_mock()
