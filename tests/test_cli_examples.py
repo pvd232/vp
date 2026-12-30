@@ -595,11 +595,13 @@ class ExampleInvocations(unittest.TestCase):
 
     def test_network_follows_resolved_project_and_connection(self):
         placement = self.effects["pricing.placement"]
-        for policy in ("auto", "private"):
-            for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
-                with self.assertRaises(SystemExit):
-                    self.launch_json("gpu", *flags, "--nat", policy, "--plan")
+        for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
+            with self.assertRaises(SystemExit):
+                self.launch_json("gpu", *flags, "--nat", "private", "--plan")
         placement.assert_not_called()
+        for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
+            self.launch_json("gpu", *flags, "--nat", "auto", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "ephemeral")
         self.effects["onboarding.repository"].return_value = None
         for kind in ("cpu", "gpu"):
             self.launch_json(kind, "--ssh", "--plan")
@@ -607,6 +609,31 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["config.resolve"].return_value = replace(self.settings, nat="existing")
         self.launch_json("gpu", "--ssh", "--plan")
         self.assertEqual(placement.call_args.args[1].nat, "existing")
+
+    def test_private_project_checkout_selects_transport_at_admission(self):
+        source = replace(self.source, origin="https://github.com/example/demo.git",
+                         manifests={**self.source.manifests, "project-seed.json": b"{}"})
+        self.effects["worker.prepare"].return_value = source
+        selection = {"match": "exact", "link": "image", "image": "image", "reason": "verified"}
+        placement = self.effects["pricing.placement"]
+        net = self.effects["leases.admit"].return_value["network"]
+        with (
+            patch("vp.worker.select_image", return_value=("image", REVISION, selection)),
+            patch("vp.source_cache.stage", return_value={"generation": "1"}) as stage,
+            patch("vp.deploy_keys.provision") as provision,
+        ):
+            self.launch_json("cpu", "--ssh", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "auto")
+            stage.assert_not_called()
+            net.update(private_google_access=True)
+            self.launch_json("cpu", "--ssh")
+            stage.assert_called_once()
+            provision.assert_not_called()
+            self.effects["worker.fetch_url"].assert_not_called()
+            selected = self.effects["worker.install"].call_args.args[2]
+            self.assertEqual(selected.cached_source, stage.return_value)
+            self.launch_json("cpu", "--ssh", "--nat", "private", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "private")
 
     def test_bare_network_defaults_and_location_overrides(self):
         """Keep pinned placements intact while allowing a forced NAT policy."""

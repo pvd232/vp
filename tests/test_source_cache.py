@@ -39,6 +39,7 @@ class SourceCacheTest(unittest.TestCase):
                 },
             )
         )
+        self.enterContext(patch.object(Path, "home", return_value=self.root))
         self.source = worker.Source(
             "demo",
             "main",
@@ -160,6 +161,15 @@ class SourceCacheTest(unittest.TestCase):
         self.assertEqual(self.target.stat().st_mode & 0o777, 0o600)
         git("clone", "-q", "-b", "main", self.target, "checkout")
         self.assertEqual(git("-C", "checkout", "rev-parse", "HEAD"), source.revision)
+
+    def test_local_pin_avoids_repacking_only_the_same_generation(self):
+        descriptor = self.stage()
+        self.source.bundle.unlink()
+        with patch.object(worker, "ensure_source_bundle", side_effect=RuntimeError("repack")):
+            self.assertEqual(self.stage(), descriptor)
+            self.objects[descriptor["object"]]["generation"] = "424"
+            with self.assertRaisesRegex(RuntimeError, "repack"):
+                self.stage()
 
     def test_namespace_and_content_isolation(self):
         keys = {self.stage()["object"]}

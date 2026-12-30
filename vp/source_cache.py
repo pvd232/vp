@@ -77,13 +77,27 @@ def stage(cloud, source, bucket):
 
     project.check_recovery_bucket(cloud, bucket)
     owner = ownership.owner_id(cloud)
-    bundle = worker.ensure_source_bundle(source)
     # The frozen clone records the checkout path for local, originless projects.
     origin = source.origin or worker._config(
-        bundle.parent / "source", "remote.origin.url"
+        source.bundle.parent / "source", "remote.origin.url"
     )
     identity = json.dumps([origin, source.name, source.branch, source.revision])
     repo = hashlib.sha256(identity.encode()).hexdigest()
+    prefix = f"vp/source/v1/{owner}/{repo}/"
+    # Only trust a digest previously computed by this launcher. A GCS metadata
+    # field cannot attest to source bytes supplied by another principal.
+    hint = Path.home() / ".cache/vp/source-v1" / owner / bucket / repo
+    if not source.bundle.exists():
+        try:
+            cached = json.loads(hint.read_bytes())
+            _validate(cached)
+            if cached["bucket"] == bucket and cached["object"].startswith(prefix):
+                current = cloud.call(_url(bucket, cached["object"]), missing=True)
+                if current and current.get("generation") == cached["generation"]:
+                    return cached
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
+    bundle = worker.ensure_source_bundle(source)
     sha = hashlib.sha256()
     md5 = hashlib.md5(usedforsecurity=False)
     with bundle.open("rb") as data:
@@ -92,7 +106,7 @@ def stage(cloud, source, bucket):
             md5.update(block)
         size = data.tell()
     checksum = base64.b64encode(md5.digest()).decode()
-    name = f"vp/source/v1/{owner}/{repo}/{sha.hexdigest()}.bundle"
+    name = f"{prefix}{sha.hexdigest()}.bundle"
     url = _url(bucket, name)
     try:
         info = cloud.call(url, missing=True)
@@ -135,6 +149,14 @@ def stage(cloud, source, bucket):
         "sha256": sha.hexdigest(),
     }
     _validate(desc)
+    try:
+        hint.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=hint.parent) as tmp:
+            path = Path(tmp) / "descriptor"
+            path.write_text(json.dumps(desc))
+            os.replace(path, hint)
+    except OSError:
+        pass
     return desc
 
 

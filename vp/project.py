@@ -431,7 +431,13 @@ def bootstrap(files, archives=None, *, offline=False):
             or not archives
             or "url" not in json.loads(archives.get("build-source.json", b"{}"))
         ):
-            required.add("source.bundle")
+            if archives and "source.json" in archives:
+                from . import source_cache
+                required.add("source.json")
+                private["source_cache.py"] = Path(source_cache.__file__).read_bytes()
+                setup += "python3 -IB source_cache.py source.json source.bundle; "
+            else:
+                required.add("source.bundle")
         if json.loads(files[seed.MARKER])["viper_revision"]:
             required.add("viper.bundle")
         if not archives or set(archives) != required:
@@ -898,15 +904,19 @@ def build(
         and not preview
         and (image is None or image.get("labels", {}).get("verified") != "yes")
     ):
-        from . import worker
+        from . import buckets, source_cache, worker
 
         if source is None:
             raise ValueError(
                 "Project image build requires the selected committed source"
             )
         launch = {"branch": source.branch, "revision": source.revision}
-        # Reuse one frozen bundle on the builder and the offline verifier.
-        archives = {"source.bundle": worker.ensure_source_bundle(source).read_bytes()}
+        # Share one generation across the builder, verifier and private workers.
+        bucket = buckets.select(cloud, source.bucket)
+        if bucket == buckets.default(cloud):
+            buckets.ensure(cloud, bucket)
+        descriptor = source_cache.stage(cloud, source, bucket)
+        archives = {"source.json": json.dumps(descriptor).encode()}
         archives["build-source.json"] = json.dumps(launch).encode()
         if sibling := worker.adjacent_viper(source):
             with tempfile.TemporaryDirectory() as tmp:
