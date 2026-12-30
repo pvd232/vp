@@ -14,6 +14,7 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode
 
 from . import network
 from .cloud import TROUBLESHOOT, ApiError, error_message
@@ -21,6 +22,7 @@ from .ownership import attribute
 
 DEVICE = "vp-workspace"
 PUBLISHER_NETWORK = "external-ipv4"
+DEFAULT_VPC = "/global/networks/default"
 MAX_CPU_RETRIES = 8
 MAX_UNSCHEDULED_RETRIES = 3
 MAX_RETRY_WAIT = 24 * 3600
@@ -720,6 +722,7 @@ def _cpu_body(record, subnet):
     body.pop("tags", None)
     if _direct(stage):
         body["networkInterfaces"][0].update(
+            network=_resource(record, DEFAULT_VPC),
             stackType="IPV4_ONLY",
             accessConfigs=[{"name": "External NAT", "type": "ONE_TO_ONE_NAT"}],
         )
@@ -957,14 +960,37 @@ def _check_interface(record, nic):
         return
     # GCE releases the ephemeral address while stopped. Verify the config, not natIP.
     if (
-        _canonical(nic.get("network", ""))
-        != _resource(record, "/global/networks/default")
+        _canonical(nic.get("network", "")) != _resource(record, DEFAULT_VPC)
         or _canonical(nic.get("subnetwork", "")) != _publisher_subnet(record)
         or len(configs) != 1
         or configs[0].get("type") != "ONE_TO_ONE_NAT"
         or configs[0].get("name") != "External NAT"
     ):
         raise RuntimeError("Continuation publisher interface changed")
+
+
+def _check_policies(effective):
+    """Only accept policies whose ingress rules deny or delegate to the next layer."""
+    # Compute spells the repeated field firewallPolicys in its REST response.
+    if (
+        not isinstance(effective, dict)
+        or effective.keys() - {"firewalls", "firewallPolicys"}
+        or any(not isinstance(items, list) for items in effective.values())
+    ):
+        raise ValueError("Unrecognized effective firewall response")
+    for policy in effective.get("firewallPolicys", []):
+        rules = policy.get("rules") if isinstance(policy, dict) else None
+        if not isinstance(rules, list) or not rules:
+            raise ValueError("Missing effective firewall policy rules")
+        for rule in rules:
+            if not isinstance(rule, dict) or not (
+                rule.get("disabled") is True
+                or rule.get("direction") == "EGRESS"
+                or rule.get("action") in ("deny", "goto_next")
+            ):
+                raise ValueError(
+                    "Effective firewall policy may bypass publisher ingress deny"
+                )
 
 
 def _publisher_firewall(cloud, stage):
@@ -977,7 +1003,7 @@ def _publisher_firewall(cloud, stage):
         raise ValueError("Expected a dedicated publisher service account")
     name = "vp-publisher-deny-ingress-" + account.split("@")[0]
     path = "/global/firewalls/" + name
-    network_id = f"projects/{cloud.project}/global/networks/default"
+    network_id = f"projects/{cloud.project}{DEFAULT_VPC}"
     expected = {
         "name": name,
         "direction": "INGRESS",
@@ -993,30 +1019,57 @@ def _publisher_firewall(cloud, stage):
         if result.get("error"):
             raise RuntimeError(error_message(result["error"]))
         rule = cloud.call(path)
-    if (
-        not rule
-        or _canonical(rule.get("selfLink", "")) != f"projects/{cloud.project}{path}"
-        or _canonical(rule.get("network", "")) != network_id
-        or rule.get("disabled", False) is not False
-        or type(rule.get("priority")) is not int
-        or any(rule.get(key) != value for key, value in expected.items())
-        or any(
-            rule.get(key)
-            for key in (
-                "allowed",
-                "sourceTags",
-                "targetTags",
-                "sourceServiceAccounts",
-                "destinationRanges",
+
+    def matches(rule):
+        return not (
+            not isinstance(rule, dict)
+            or _canonical(rule.get("selfLink", "")) != f"projects/{cloud.project}{path}"
+            or _canonical(rule.get("network", "")) != network_id
+            or rule.get("disabled", False) is not False
+            or type(rule.get("priority")) is not int
+            or any(rule.get(key) != value for key, value in expected.items())
+            or any(
+                rule.get(key)
+                for key in (
+                    "allowed",
+                    "sourceTags",
+                    "targetTags",
+                    "sourceServiceAccounts",
+                    "destinationRanges",
+                )
             )
         )
-    ):
+
+    if not matches(rule):
         raise ValueError(f"Conflicting publisher firewall rule {name}")
+
+    effective = cloud.call(DEFAULT_VPC + "/getEffectiveFirewalls")
+    _check_policies(effective)
+    if not any(
+        matches(item) and item.get("id") == rule.get("id")
+        for item in effective.get("firewalls", [])
+    ):
+        raise ValueError(f"Publisher firewall rule {name} is not effective")
+    query = urlencode(
+        {"network": "https://www.googleapis.com/compute/v1/" + network_id}
+    )
+    _check_policies(
+        cloud.call(
+            f"/regions/{stage['region']}/firewallPolicies/getEffectiveFirewalls?{query}"
+        )
+    )
 
 
 def _gateway(cloud, record):
-    if _direct(record["handoff"]):
-        _publisher_firewall(cloud, record["handoff"])
+    stage = record["handoff"]
+    if _direct(stage):
+        path = f"/regions/{stage['region']}/subnetworks/default"
+        subnet = cloud.call(path)
+        if _canonical(subnet.get("selfLink", "")) != _publisher_subnet(
+            record
+        ) or _canonical(subnet.get("network", "")) != _resource(record, DEFAULT_VPC):
+            raise ValueError("Publisher subnet is outside the expected default VPC")
+        _publisher_firewall(cloud, stage)
         return {"subnet": _publisher_subnet(record)}
     # Private Google Access alone cannot reach the Hub.
     policy = "existing" if record["nat"] == "existing" else "ephemeral"

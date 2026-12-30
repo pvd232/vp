@@ -131,6 +131,12 @@ class RegionalCloud(Simulated):
         super().__init__()
         self.firewall = None
         self.firewall_posts = []
+        self.subnet = {
+            "selfLink": self.link("/regions/asia-east1/subnetworks/default"),
+            "network": self.link("/global/networks/default"),
+        }
+        self.effective = {}
+        self.regional_effective = {}
         self.cpu_boot = self.work = self.cpu = self.bucket = None
         self.items = []
         self.access = {}
@@ -146,6 +152,20 @@ class RegionalCloud(Simulated):
         return f"https://www.googleapis.com/compute/v1/projects/{self.project}{path}"
 
     def call(self, path, method="GET", body=None, missing=False):
+        if path == "/regions/asia-east1/subnetworks/default":
+            return self.subnet
+        if path == "/global/networks/default/getEffectiveFirewalls":
+            return {"firewalls": [self.firewall], **self.effective}
+        if path.startswith(
+            "/regions/asia-east1/firewallPolicies/getEffectiveFirewalls?"
+        ):
+            from urllib.parse import parse_qs
+
+            if parse_qs(path.split("?")[1]) != {
+                "network": [self.link("/global/networks/default")]
+            }:
+                raise AssertionError(path)
+            return self.regional_effective
         if path == "/global/firewalls" and method == "POST":
             self.firewall_posts.append(body)
             self.firewall = copy.deepcopy(body)
@@ -342,6 +362,7 @@ class Regional(unittest.TestCase):
             cpu["networkInterfaces"],
             [
                 {
+                    "network": "projects/example-project/global/networks/default",
                     "subnetwork": "projects/example-project/regions/asia-east1/subnetworks/default",
                     "stackType": "IPV4_ONLY",
                     "accessConfigs": [
@@ -434,6 +455,64 @@ class Regional(unittest.TestCase):
                 self.release()
         self.assertFalse(self.cloud.requests)
         self.assertEqual(len(self.cloud.firewall_posts), 1)
+
+    def test_publisher_subnet_checked_on_insert_replacement_and_restart(self):
+        self.launch()
+        wrong = self.cloud.link("/global/networks/other")
+        with (
+            patch.dict(self.cloud.subnet, network=wrong),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.release()
+        self.cloud.insertion.update(status="DONE", error={"message": "stockout"})
+        with (
+            patch.dict(self.cloud.subnet, network=wrong),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.release()
+        self.cloud.boot()
+        with (
+            patch.dict(self.cloud.subnet, selfLink="other"),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+
+    def test_effective_policies_checked_before_insert_and_restart(self):
+        self.launch()
+        with (
+            patch.dict(self.cloud.effective, firewalls=[]),
+            self.assertRaisesRegex(ValueError, "not effective"),
+        ):
+            self.release()
+        override = {"rules": [{"direction": "INGRESS", "action": "allow"}]}
+        for scope in (self.cloud.effective, self.cloud.regional_effective):
+            for policy in (override, {}, {"rules": [{}]}):
+                with (
+                    patch.dict(scope, firewallPolicys=[policy]),
+                    self.assertRaisesRegex(ValueError, "firewall"),
+                ):
+                    self.release()
+        self.assertFalse(self.cloud.requests)
+        self.cloud.effective["firewallPolicys"] = [
+            {
+                "rules": [
+                    {"direction": "INGRESS", "action": "goto_next"},
+                    {"direction": "EGRESS", "action": "allow"},
+                    {"direction": "INGRESS", "action": "deny"},
+                ]
+            }
+        ]
+        self.release()
+        self.cloud.boot()
+        self.cloud.regional_effective["firewallPolicys"] = [override]
+        with self.assertRaisesRegex(ValueError, "firewall"):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
 
     def test_publisher_resume_rechecks_firewall_and_interface(self):
         self.launch()

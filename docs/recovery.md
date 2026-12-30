@@ -90,10 +90,17 @@ direction `INGRESS`, priority `0`, source `0.0.0.0/0`, and deny protocol `all`.
 Its sole target is the full publisher service account email. Use no other
 selectors or allow entries. This blocks unsolicited IPv4 traffic including
 SSH and IAP. The publisher uses an IPv4-only interface without worker SSH tags.
-Ensure higher-level network policies do not bypass the VPC deny.
+VP pins the default VPC and regional default subnet on the interface and
+checks subnet membership on every insertion, replacement and restart.
+It requires the deny rule in the effective VPC rules and inspects global
+and regional effective firewall policies. VP conservatively rejects any
+enabled policy ingress action other than deny or delegation, even if its
+selectors might exclude the publisher. An unreadable policy blocks launch.
 
-Allow the launcher to read the rule and use external IPs on the regional
-default subnet. An administrator can precreate the rule. Otherwise VP needs
+Allow the launcher to read the rule and subnet, use external IPs on that
+subnet and query effective policies with `compute.networks.getEffectiveFirewalls`
+and `compute.networks.getRegionEffectiveFirewalls`.
+An administrator can precreate the rule. Otherwise VP needs
 permission to create it, update the network policy and poll global operations.
 VP reads the rule back after creation and stops on a conflict or verification
 failure. It never overwrites a conflicting rule. Keep the rule in place
