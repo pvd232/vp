@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from . import progress
+from . import costs, progress
 from .cloud import ApiError
 from .network import egress
 
@@ -68,6 +68,7 @@ class Request:
     accelerator_count: int = 1
     zone: str | None = None
     refresh: bool = False
+    workload: costs.Workload | None = None
 
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):

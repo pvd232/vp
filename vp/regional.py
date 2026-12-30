@@ -14,12 +14,15 @@ import time
 import tomllib
 import uuid
 from pathlib import Path
+from urllib.parse import urlencode
 
 from . import network
 from .cloud import TROUBLESHOOT, ApiError, error_message
 from .ownership import attribute
 
 DEVICE = "vp-workspace"
+PUBLISHER_NETWORK = "external-ipv4"
+DEFAULT_VPC = "/global/networks/default"
 MAX_CPU_RETRIES = 8
 MAX_UNSCHEDULED_RETRIES = 3
 MAX_RETRY_WAIT = 24 * 3600
@@ -278,6 +281,20 @@ def check_isolation(cloud, stage):
     require(cpu, secret, "secretmanager.versions.access", "CAN_ACCESS")
 
 
+def _publisher_account(cloud, account):
+    return (
+        isinstance(account, str)
+        and re.fullmatch(
+            r"[a-z][a-z0-9-]{4,28}[a-z0-9]@"
+            + re.escape(cloud.project)
+            + r"[.]iam[.]gserviceaccount[.]com",
+            account,
+        )
+        and account != cloud.service_account.lower()
+        and account != cloud.account.lower()
+    )
+
+
 def _validate_settings(cloud, options):
     """Accept only infrastructure settings and an explicit, nonsecret target binding."""
     if not isinstance(options, dict) or set(options) != FIELDS:
@@ -292,14 +309,7 @@ def _validate_settings(cloud, options):
         or not re.fullmatch(r"[1-9][0-9]{0,19}", options["image_id"])
         or type(options["disk_gib"]) is not int
         or not 10 <= options["disk_gib"] <= 65536
-        or not isinstance(account, str)
-        or not re.fullmatch(
-            r"[a-z][a-z0-9-]{4,28}[a-z0-9]@"
-            + re.escape(cloud.project)
-            + r"[.]iam[.]gserviceaccount[.]com",
-            account,
-        )
-        or account == cloud.service_account
+        or not _publisher_account(cloud, account)
         or options["repository"].endswith((".", "-", ".git"))
         or any(part in options["repository"] for part in ("..", "--", "-/"))
         or len(options["repository"].split("/")[-1]) > 96
@@ -339,12 +349,30 @@ def _labels(record):
     return {"managed-by": "vp", "owner": record["owner"], "vp-lease": record["lease"]}
 
 
+def publisher_network(cloud):
+    """Check project-wide prohibitions before allocating a publisher address."""
+    try:
+        policy = cloud.call(
+            f"https://cloudresourcemanager.googleapis.com/v1/projects/{cloud.project}"
+            ":getEffectiveOrgPolicy",
+            "POST",
+            {"constraint": "constraints/compute.vmExternalIpAccess"},
+        )
+    except (ApiError, OSError):
+        # Compute enforces per-instance conditions at insert even without read access.
+        return PUBLISHER_NETWORK
+    if policy.get("listPolicy", {}).get("allValues") == "DENY":
+        return "cloud-nat"
+    return PUBLISHER_NETWORK
+
+
 def plan(record, zone):
     """Pin a zonal, single-writer disk to the actual GPU placement."""
     stage = record["handoff"]
     region = zone.rsplit("-", 1)[0]
     name = record["name"] + "-work"
     stage.update(
+        publisher_network=stage.get("publisher_network", PUBLISHER_NETWORK),
         bucket="vp-stage-" + record["lease"],
         region=region,
         cpu_zone=zone,
@@ -709,6 +737,11 @@ def _cpu_body(record, subnet):
         owner=record["owner"],
     )
     body.pop("tags", None)
+    if "publisher_network" in stage:
+        nic = body["networkInterfaces"][0]
+        nic.update(network=_resource(record, DEFAULT_VPC), stackType="IPV4_ONLY")
+        if _direct(stage):
+            nic["accessConfigs"] = [{"name": "External NAT", "type": "ONE_TO_ONE_NAT"}]
     body["scheduling"]["instanceTerminationAction"] = "STOP"
     body["metadata"]["items"].append({"key": "block-project-ssh-keys", "value": "TRUE"})
     body["labels"].pop("vp-parent", None)
@@ -806,10 +839,10 @@ def _request_cpu(cloud, record, disk, *, resumed):
             or not vm.get("id")
             or vm["id"] != stage.get("cpu_id", vm["id"])
             or len(vm["disks"]) != 2
-            or vm["networkInterfaces"][0].get("accessConfigs")
             or _users(disk) != [_resource(record, cpu)]
         ):
             raise RuntimeError("Continuation VM identity or disk owner changed")
+        _check_interface(record, vm["networkInterfaces"][0])
         check_attachment(stage, vm["disks"][1])
         boot = _boot_disk(cloud, record)
         if (
@@ -824,6 +857,8 @@ def _request_cpu(cloud, record, disk, *, resumed):
             save(record)
         if vm["status"] == "TERMINATED":
             return _stopped(cloud, record, vm)
+        if "publisher_network" in stage:
+            _publisher_firewall(cloud, stage)
         return 30
     if _users(disk):
         raise RuntimeError("Unexpected workspace writer")
@@ -844,6 +879,10 @@ def _request_cpu(cloud, record, disk, *, resumed):
             raise RuntimeError("Unconfirmed CPU identity after insertion")
         if target_id and stage.get("cpu_id") and target_id != stage["cpu_id"]:
             raise RuntimeError("Continuation insertion target changed")
+        if prior and _direct(stage) and "constraints/compute.vmExternalIpAccess" in str(
+            prior.get("error", {})
+        ):
+            stage["publisher_network"] = "cloud-nat"
     if resumed:
         check_isolation(cloud, stage)
     if stage.get("insert_operation") or stage.get("cpu_id"):
@@ -892,6 +931,20 @@ def _request_cpu(cloud, record, disk, *, resumed):
     try:
         op = cloud.call(scope + "/instances?requestId=" + request, "POST", body)
     except (OSError, ApiError) as error:
+        if (
+            isinstance(error, ApiError)
+            and error.status in (400, 403, 412)
+            and "constraints/compute.vmExternalIpAccess" in str(error)
+            and _direct(stage)
+        ):
+            # A definitive refusal has no VM. Never change the insert body
+            # behind an unresolved request ID or after a transport timeout.
+            stage["publisher_network"] = "cloud-nat"
+            stage.pop("insert_request")
+            save(record)
+            print("External IP denied by organization policy. Publisher uses Cloud NAT.",
+                  file=sys.stderr, flush=True)
+            return _request_cpu(cloud, record, disk, resumed=True)
         if isinstance(error, ApiError) and error.status not in (
             408,
             429,
@@ -917,7 +970,146 @@ def _request_cpu(cloud, record, disk, *, resumed):
     return 30
 
 
+def _direct(stage):
+    if stage.get("publisher_network", "cloud-nat") == "cloud-nat":
+        return False
+    if stage["publisher_network"] != PUBLISHER_NETWORK:
+        raise ValueError("Unknown continuation network")
+    return True
+
+
+def _publisher_subnet(record):
+    return _resource(
+        record, f"/regions/{record['handoff']['region']}/subnetworks/default"
+    )
+
+
+def _check_interface(record, nic):
+    configs = nic.get("accessConfigs", [])
+    if nic.get("ipv6AccessConfigs") or nic.get("stackType", "IPV4_ONLY") != "IPV4_ONLY":
+        raise RuntimeError("Unexpected continuation IPv6 configuration")
+    if "publisher_network" in record["handoff"] and (
+        _canonical(nic.get("network", "")) != _resource(record, DEFAULT_VPC)
+        or _canonical(nic.get("subnetwork", "")) != _publisher_subnet(record)
+    ):
+        raise RuntimeError("Continuation publisher network changed")
+    if not _direct(record["handoff"]):
+        if configs:
+            raise RuntimeError("Unexpected external IP on private continuation")
+        return
+    # GCE releases the ephemeral address while stopped. Verify the config, not natIP.
+    if (
+        len(configs) != 1
+        or configs[0].get("type") != "ONE_TO_ONE_NAT"
+        or configs[0].get("name") != "External NAT"
+    ):
+        raise RuntimeError("Continuation publisher interface changed")
+
+
+def _check_policies(effective):
+    """Only accept policies whose ingress rules deny or delegate to the next layer."""
+    # Compute spells the repeated field firewallPolicys in its REST response.
+    if (
+        not isinstance(effective, dict)
+        or effective.keys() - {"firewalls", "firewallPolicys"}
+        or any(not isinstance(items, list) for items in effective.values())
+    ):
+        raise ValueError("Unrecognized effective firewall response")
+    for policy in effective.get("firewallPolicys", []):
+        rules = policy.get("rules") if isinstance(policy, dict) else None
+        if not isinstance(rules, list) or not rules:
+            raise ValueError("Missing effective firewall policy rules")
+        for rule in rules:
+            if not isinstance(rule, dict) or not (
+                rule.get("disabled") is True
+                or rule.get("direction") == "EGRESS"
+                or rule.get("action") in ("deny", "goto_next")
+            ):
+                raise ValueError(
+                    "Effective firewall policy may bypass publisher ingress deny"
+                )
+
+
+def _publisher_firewall(cloud, stage):
+    """Only create a missing rule. Always read back the actual project resource."""
+    account = stage["service_account"]
+    if (
+        not _publisher_account(cloud, account)
+        or stage["gpu_account"] != cloud.service_account
+    ):
+        raise ValueError("Expected a dedicated publisher service account")
+    name = "vp-publisher-deny-ingress-" + account.split("@")[0]
+    path = "/global/firewalls/" + name
+    network_id = f"projects/{cloud.project}{DEFAULT_VPC}"
+    expected = {
+        "name": name,
+        "direction": "INGRESS",
+        "priority": 0,
+        "sourceRanges": ["0.0.0.0/0"],
+        "targetServiceAccounts": [account],
+        "denied": [{"IPProtocol": "all"}],
+    }
+    rule = cloud.call(path, missing=True)
+    if rule is None:
+        body = dict(expected, network=network_id, disabled=False)
+        result = cloud.wait("/global", cloud.call("/global/firewalls", "POST", body))
+        if result.get("error"):
+            raise RuntimeError(error_message(result["error"]))
+        rule = cloud.call(path)
+
+    def matches(rule):
+        return not (
+            not isinstance(rule, dict)
+            or _canonical(rule.get("selfLink", "")) != f"projects/{cloud.project}{path}"
+            or _canonical(rule.get("network", "")) != network_id
+            or rule.get("disabled", False) is not False
+            or type(rule.get("priority")) is not int
+            or any(rule.get(key) != value for key, value in expected.items())
+            or any(
+                rule.get(key)
+                for key in (
+                    "allowed",
+                    "sourceTags",
+                    "targetTags",
+                    "sourceServiceAccounts",
+                    "destinationRanges",
+                )
+            )
+        )
+
+    if not matches(rule):
+        raise ValueError(f"Conflicting publisher firewall rule {name}")
+
+    effective = cloud.call(DEFAULT_VPC + "/getEffectiveFirewalls")
+    _check_policies(effective)
+    if not any(
+        matches(item) and item.get("id") == rule.get("id")
+        for item in effective.get("firewalls", [])
+    ):
+        raise ValueError(f"Publisher firewall rule {name} is not effective")
+    query = urlencode(
+        {"network": "https://www.googleapis.com/compute/v1/" + network_id}
+    )
+    _check_policies(
+        cloud.call(
+            f"/regions/{stage['region']}/firewallPolicies/getEffectiveFirewalls?{query}"
+        )
+    )
+
+
 def _gateway(cloud, record):
+    stage = record["handoff"]
+    if "publisher_network" in stage:
+        direct = _direct(stage)
+        path = f"/regions/{stage['region']}/subnetworks/default"
+        subnet = cloud.call(path)
+        if _canonical(subnet.get("selfLink", "")) != _publisher_subnet(
+            record
+        ) or _canonical(subnet.get("network", "")) != _resource(record, DEFAULT_VPC):
+            raise ValueError("Publisher subnet is outside the expected default VPC")
+        _publisher_firewall(cloud, stage)
+        if direct:
+            return {"subnet": _publisher_subnet(record)}
     # Private Google Access alone cannot reach the Hub.
     policy = "existing" if record["nat"] == "existing" else "ephemeral"
     return network.ensure(cloud, record["handoff"]["region"], policy)

@@ -528,6 +528,13 @@ class ExampleInvocations(unittest.TestCase):
             self.cloud.call.assert_called_once_with(
                 "/global/images/" + VALUES["IMAGE_NAME"], "DELETE"
             )
+        elif command == "gpu" and "--handoff" in words:
+            self.cloud.call.assert_called_once_with(
+                f"https://cloudresourcemanager.googleapis.com/v1/projects/{self.cloud.project}"
+                ":getEffectiveOrgPolicy",
+                "POST",
+                {"constraint": "constraints/compute.vmExternalIpAccess"},
+            )
         else:
             self.cloud.call.assert_not_called()
 
@@ -583,6 +590,16 @@ class ExampleInvocations(unittest.TestCase):
         ):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
+
+    def test_cost_inputs_reach_plan_and_admission(self):
+        self.source.manifests["pyproject.toml"] += (
+            b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'
+        )
+        plan = self.launch_json("gpu", ".", "--plan")
+        self.assertEqual(plan["workload"]["input_bytes"], 123)
+        self.launch_json("gpu", ".")
+        req = self.effects["leases.admit"].call_args.args[1]
+        self.assertEqual(req.workload.input_bytes, 123)
 
     def test_region_denial_keeps_provider_message(self):
         """An explicit region denial reaches the caller without a retry elsewhere."""
@@ -836,6 +853,25 @@ class ExampleInvocations(unittest.TestCase):
                     report = self.effects["leases.admit"].call_args.args[2]
                     self.assertEqual(report["handoff"], options)
             self.assertEqual(check.call_count, 2)
+
+    def test_handoff_policy_changes_estimate_and_admission(self):
+        self.configure_handoff()
+        self.source.manifests["pyproject.toml"] += (
+            b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'
+        )
+        self.cloud.call.return_value["listPolicy"] = {"allValues": "DENY"}
+        with (
+            patch("vp.regional.check_isolation"),
+            patch("vp.deploy_keys.provision"),
+            patch("vp.deploy_keys.reap"),
+        ):
+            plan = self.launch_json("gpu", ".", "--plan")
+            self.assertEqual(plan["publisher_network"], "cloud-nat")
+            self.assertTrue(plan["workload"]["publisher_nat"])
+            self.launch_json("gpu", ".")
+            _, req, report = self.effects["leases.admit"].call_args.args[:3]
+            self.assertTrue(req.workload.publisher_nat)
+            self.assertEqual(report["publisher_network"], "cloud-nat")
 
     def test_handoff_override_and_only_fresh_gpu(self):
         path, options = self.configure_handoff()

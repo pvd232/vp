@@ -17,7 +17,7 @@ from urllib.parse import urlencode
 from urllib.request import Request as UrlRequest
 from urllib.request import urlopen
 
-from . import latency, locations, progress
+from . import costs, latency, locations, progress
 from .capacity_advisor import (
     MIN_SPOT_SECONDS,
     Request,
@@ -323,7 +323,7 @@ def shape_key(machine, accelerator=None, count=1):
     return (machine, accelerator, count) if accelerator else machine
 
 
-def price_list(cloud, refresh, *, needed, disk=True, kind=None):
+def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=False):
     """Resolve requested shapes against live provider tables and billing SKUs."""
     cache = read_cache(CACHE)
     now = time.time()
@@ -417,8 +417,16 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None):
         )
     }
     components = {}
+    catalog_error = None
     if disk or attached or fallback:
-        components = source(CATALOG, lambda: component_rates(catalog(cloud)))
+        try:
+            components = source(CATALOG, lambda: component_rates(catalog(cloud)))
+        except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError) as error:
+            if not allow_partial:
+                raise
+            # Machine tables remain usable. Attached GPUs still require a GPU
+            # component below, so a host-only rate cannot become a GPU quote.
+            catalog_error = str(error)
     shapes = {}
     for machine, region, model in fallback:
         # Only inspect a machine when the live catalog has candidate components.
@@ -457,7 +465,10 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None):
             result.setdefault(key, {}).setdefault(region, {})[model] = rate
     if changed:
         save_cache(CACHE, cache)
-    return {"fetched": min(fetched, default=now), "prices": result}
+    quote = {"fetched": min(fetched, default=now), "prices": result}
+    if catalog_error is not None:
+        quote["catalog_error"] = catalog_error
+    return quote
 
 
 def rate_model(model):
@@ -519,21 +530,40 @@ def placement(cloud, req, *, regions=None, refresh=False):
 
     key = shape_key(req.machine, req.accelerator, req.accelerator_count)
     models = {"standard", "spot", rate_model(req.model)}
+    disks = {}
+    publishers = {}
+    publisher = None
+    if req.workload is not None and req.workload.publisher_seconds:
+        publisher = costs.publisher_machine(req)
     with ThreadPoolExecutor(max_workers=1) as pool:
         needed = {(key, region, model) for region in regions for model in models}
+        if publisher:
+            needed.update((publisher, region, "standard") for region in regions)
         prices = pool.submit(
-            price_list, cloud, refresh, needed=needed, disk=False, kind=req.kind
+            price_list,
+            cloud,
+            refresh,
+            needed=needed,
+            disk=req.workload is not None,
+            kind=None if publisher else req.kind,
+            **({"allow_partial": True} if req.workload is not None else {}),
         )
         report = plan(cloud, req, regions=regions)
         try:
             progress.stage("Looking up compute prices")
             data = prices.result()
+            if "catalog_error" in data:
+                report["pricing_error"] = data["catalog_error"]
             report["catalog_fetched_utc"] = datetime.fromtimestamp(
                 data["fetched"], UTC
             ).isoformat(timespec="seconds")
             rates = data["prices"].get(key, {})
             if not isinstance(rates, dict):
                 raise TypeError("Invalid compute rates")
+            if isinstance(data["prices"].get("pd-balanced"), dict):
+                disks = data["prices"]["pd-balanced"]
+            if publisher and isinstance(data["prices"].get(publisher), dict):
+                publishers = data["prices"][publisher]
         except (
             OSError,
             RuntimeError,
@@ -560,6 +590,16 @@ def placement(cloud, req, *, regions=None, refresh=False):
         if rate is not None:
             row["rate_model"] = model
             row["compute_usd_per_hour"] = rate
+        if req.workload is not None:
+            monthly = disks.get(row["region"])
+            cpu = publishers.get(row["region"], {})
+            hourly = cpu.get("standard") if isinstance(cpu, dict) else None
+            costs.estimate(
+                req,
+                row,
+                monthly if valid_rate(monthly) else None,
+                hourly if valid_rate(hourly) else None,
+            )
 
     def rank(row):
         # Unknown advice gets the middle forecast. Never invent an observed value.
@@ -568,12 +608,19 @@ def placement(cloud, req, *, regions=None, refresh=False):
             probability = 0.5
         ms = row.get("ssh_rtt_ms", row.get("estimated_ssh_rtt_ms", 100))
         rate = row.get("compute_usd_per_hour", math.inf)
-        if req.nat == "auto" and row["network"]["create"]:
+        incomplete = 0
+        if req.workload is not None:
+            # A missing regional quote must not beat a priced one by omission.
+            rate = row["cost_usd"] if row["cost_usd"] is not None else math.inf
+            incomplete = len(row["cost_breakdown"]["missing"])
+        elif req.nat == "auto" and row["network"]["create"]:
             # Only a new gateway requires another IP. Private access can coexist with NAT.
             # https://cloud.google.com/nat/pricing
             rate += 0.005
         score = rate / probability * (1 + 0.15 * ms / (ms + 100)) if probability else math.inf
         return (
+            not math.isfinite(score),
+            incomplete,
             score,
             bool(
                 req.prefer_ready_network
