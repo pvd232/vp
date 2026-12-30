@@ -504,6 +504,10 @@ class Regional(unittest.TestCase):
         self.release()
         self.assertEqual(self.read()["handoff"]["publisher_network"], "cloud-nat")
         self.cloud.boot()
+        nic = self.cloud.cpu["networkInterfaces"][0]
+        for key in ("network", "subnetwork"):
+            with patch.dict(nic, {key: "unexpected"}), self.assertRaises(RuntimeError):
+                self.release()
         with (
             patch.dict(self.cloud.firewall, disabled=True),
             self.assertRaisesRegex(ValueError, "firewall"),

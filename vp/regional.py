@@ -737,12 +737,11 @@ def _cpu_body(record, subnet):
         owner=record["owner"],
     )
     body.pop("tags", None)
-    if _direct(stage):
-        body["networkInterfaces"][0].update(
-            network=_resource(record, DEFAULT_VPC),
-            stackType="IPV4_ONLY",
-            accessConfigs=[{"name": "External NAT", "type": "ONE_TO_ONE_NAT"}],
-        )
+    if "publisher_network" in stage:
+        nic = body["networkInterfaces"][0]
+        nic.update(network=_resource(record, DEFAULT_VPC), stackType="IPV4_ONLY")
+        if _direct(stage):
+            nic["accessConfigs"] = [{"name": "External NAT", "type": "ONE_TO_ONE_NAT"}]
     body["scheduling"]["instanceTerminationAction"] = "STOP"
     body["metadata"]["items"].append({"key": "block-project-ssh-keys", "value": "TRUE"})
     body["labels"].pop("vp-parent", None)
@@ -989,15 +988,18 @@ def _check_interface(record, nic):
     configs = nic.get("accessConfigs", [])
     if nic.get("ipv6AccessConfigs") or nic.get("stackType", "IPV4_ONLY") != "IPV4_ONLY":
         raise RuntimeError("Unexpected continuation IPv6 configuration")
+    if "publisher_network" in record["handoff"] and (
+        _canonical(nic.get("network", "")) != _resource(record, DEFAULT_VPC)
+        or _canonical(nic.get("subnetwork", "")) != _publisher_subnet(record)
+    ):
+        raise RuntimeError("Continuation publisher network changed")
     if not _direct(record["handoff"]):
         if configs:
             raise RuntimeError("Unexpected external IP on private continuation")
         return
     # GCE releases the ephemeral address while stopped. Verify the config, not natIP.
     if (
-        _canonical(nic.get("network", "")) != _resource(record, DEFAULT_VPC)
-        or _canonical(nic.get("subnetwork", "")) != _publisher_subnet(record)
-        or len(configs) != 1
+        len(configs) != 1
         or configs[0].get("type") != "ONE_TO_ONE_NAT"
         or configs[0].get("name") != "External NAT"
     ):
