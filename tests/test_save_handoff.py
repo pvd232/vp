@@ -10,12 +10,13 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tests import test_preemption
 from tests.test_vp import GATEWAY, GPU, Simulated, placement
 from tests.test_worker import WorkerCase
 from vp import leases, lifecycle, network, preempt, project, regional
+from vp.cloud import ApiError
 from vp.ownership import attribute, owner_id
 
 OPTIONS = {
@@ -129,6 +130,14 @@ esac
 class RegionalCloud(Simulated):
     def __init__(self):
         super().__init__()
+        self.firewall = None
+        self.firewall_posts = []
+        self.subnet = {
+            "selfLink": self.link("/regions/asia-east1/subnetworks/default"),
+            "network": self.link("/global/networks/default"),
+        }
+        self.effective = {}
+        self.regional_effective = {}
         self.cpu_boot = self.work = self.cpu = self.bucket = None
         self.items = []
         self.access = {}
@@ -136,6 +145,7 @@ class RegionalCloud(Simulated):
         self.boot_requests = []
         self.events = []
         self.requests = []
+        self.insert_error = None
         self.guest = None
         self.policy = {"etag": "abc", "bindings": []}
         self.insertion = {"name": "cpu-insert", "status": "PENDING", "targetId": "99"}
@@ -144,6 +154,30 @@ class RegionalCloud(Simulated):
         return f"https://www.googleapis.com/compute/v1/projects/{self.project}{path}"
 
     def call(self, path, method="GET", body=None, missing=False):
+        if path == "/regions/asia-east1/subnetworks/default":
+            return self.subnet
+        if path == "/global/networks/default/getEffectiveFirewalls":
+            return {"firewalls": [self.firewall], **self.effective}
+        if path.startswith(
+            "/regions/asia-east1/firewallPolicies/getEffectiveFirewalls?"
+        ):
+            from urllib.parse import parse_qs
+
+            if parse_qs(path.split("?")[1]) != {
+                "network": [self.link("/global/networks/default")]
+            }:
+                raise AssertionError(path)
+            return self.regional_effective
+        if path == "/global/firewalls" and method == "POST":
+            self.firewall_posts.append(body)
+            self.firewall = copy.deepcopy(body)
+            self.firewall.update(
+                selfLink=self.link(path + "/" + body["name"]),
+                network=self.link("/global/networks/default"),
+            )
+            return {"name": "firewall"}
+        if path == "/global/firewalls/vp-publisher-deny-ingress-vp-continuation":
+            return self.firewall
         if path == regional.TROUBLESHOOT:
             probe = body["accessTuple"]
             self.probes.append(probe)
@@ -213,7 +247,10 @@ class RegionalCloud(Simulated):
         if method == "POST" and "instances?" in path:
             if body["name"].startswith("vp-continue-"):
                 self.events.append("insert")
-                self.requests.append((path, body))
+                self.requests.append((path, copy.deepcopy(body)))
+                if self.insert_error:
+                    error, self.insert_error = self.insert_error, None
+                    raise error
                 return self.insertion
             self.events.append("gpu")
             result = super().call(path, method, body, missing)
@@ -237,6 +274,9 @@ class RegionalCloud(Simulated):
 
     def boot(self):
         self.cpu = copy.deepcopy(self.requests[-1][1])
+        self.cpu["networkInterfaces"][0]["network"] = self.link(
+            "/global/networks/default"
+        )
         self.cpu.update(id="99", status="TERMINATED", lastStartTimestamp="start")
         self.cpu["disks"][0]["source"] = self.link(
             f"/zones/{ZONE}/disks/" + self.cpu["name"]
@@ -322,7 +362,20 @@ class Regional(unittest.TestCase):
         self.assertEqual(cpu["disks"][1]["source"], stage["source"])
         self.assertNotIn("onHostMaintenance", cpu["scheduling"])
         self.assertEqual(cpu["scheduling"]["instanceTerminationAction"], "STOP")
-        self.assertNotIn("accessConfigs", cpu["networkInterfaces"][0])
+        self.assertNotIn("tags", cpu)
+        self.assertEqual(
+            cpu["networkInterfaces"],
+            [
+                {
+                    "network": "projects/example-project/global/networks/default",
+                    "subnetwork": "projects/example-project/regions/asia-east1/subnetworks/default",
+                    "stackType": "IPV4_ONLY",
+                    "accessConfigs": [
+                        {"name": "External NAT", "type": "ONE_TO_ONE_NAT"}
+                    ],
+                }
+            ],
+        )
         script = attribute(cpu, "startup-script")
         self.assertIn("VIPER_HF_TOKEN_SECRET=" + OPTIONS["token_secret"], script)
         self.assertIn(
@@ -338,6 +391,304 @@ class Regional(unittest.TestCase):
         self.release()
         self.assertEqual(len(self.cloud.requests), 1)
         self.save.assert_called_once()
+
+    def test_publisher_firewall_and_no_gateway(self):
+        stage = self.launch()["handoff"]
+        self.assertEqual(stage["publisher_network"], "external-ipv4")
+        self.assertNotIn("accessConfigs", self.cloud.vm["networkInterfaces"][0])
+        self.assertIsNone(self.cloud.firewall)
+        network.ensure.reset_mock()
+        self.release()
+        self.assertEqual(
+            self.cloud.firewall_posts,
+            [
+                {
+                    "name": "vp-publisher-deny-ingress-vp-continuation",
+                    "network": "projects/example-project/global/networks/default",
+                    "direction": "INGRESS",
+                    "priority": 0,
+                    "disabled": False,
+                    "targetServiceAccounts": [OPTIONS["service_account"]],
+                    "sourceRanges": ["0.0.0.0/0"],
+                    "denied": [{"IPProtocol": "all"}],
+                }
+            ],
+        )
+        self.cloud.boot()
+        self.release()
+        self.assertIn("restart", self.cloud.events)
+        self.assertEqual(len(self.cloud.firewall_posts), 1)
+        network.ensure.assert_not_called()
+
+    def test_publisher_external_ip_constraint_retries_on_cloud_nat(self):
+        self.launch()
+        network.ensure.reset_mock()
+        self.cloud.insert_error = ApiError(
+            412,
+            "Constraint constraints/compute.vmExternalIpAccess violated for project",
+        )
+        self.release()
+        (first, direct), (retry, private) = self.cloud.requests
+        self.assertTrue(direct["networkInterfaces"][0]["accessConfigs"])
+        self.assertFalse(private["networkInterfaces"][0].get("accessConfigs"))
+        self.assertEqual(
+            private["networkInterfaces"][0]["subnetwork"], GATEWAY["subnet"]
+        )
+        network.ensure.assert_called_once()
+        stage = self.read()["handoff"]
+        self.assertEqual(stage["publisher_network"], "cloud-nat")
+        prefix = f"/zones/{ZONE}/instances?requestId="
+        self.assertTrue(first.startswith(prefix) and first != prefix)
+        self.assertTrue(stage["insert_request"])
+        self.assertEqual(retry, prefix + stage["insert_request"])
+        self.assertNotEqual(first, retry)
+        self.assertEqual(private["name"], direct["name"])
+        self.assertEqual(private["disks"], direct["disks"])
+
+    def test_completed_external_ip_refusal_retries_privately(self):
+        self.launch()
+        network.ensure.reset_mock()
+        network.ensure.return_value = dict(
+            GATEWAY, subnet=self.cloud.subnet["selfLink"]
+        )
+        self.release()
+        self.release()  # The original insert is still pending.
+        self.assertEqual(len(self.cloud.requests), 1)
+        network.ensure.assert_not_called()
+
+        refused = dict(
+            self.cloud.insertion,
+            status="DONE",
+            error={
+                "errors": [
+                    {
+                        "code": "CONDITION_NOT_MET",
+                        "message": "Constraint constraints/compute.vmExternalIpAccess violated",
+                    }
+                ]
+            },
+        )
+        self.cloud.insertion = {
+            "name": "private-insert",
+            "status": "PENDING",
+            "targetId": "100",
+        }
+        original = self.cloud.call
+
+        def reconcile(path, *args, **kwargs):
+            if path == f"/zones/{ZONE}/operations/cpu-insert":
+                return refused
+            return original(path, *args, **kwargs)
+
+        with patch.object(self.cloud, "call", side_effect=reconcile):
+            self.release()
+        (first, direct), (retry, private) = self.cloud.requests
+        self.assertNotEqual(first, retry)
+        self.assertTrue(direct["networkInterfaces"][0]["accessConfigs"])
+        self.assertFalse(private["networkInterfaces"][0].get("accessConfigs"))
+        self.assertEqual(private["disks"], direct["disks"])
+        network.ensure.assert_called_once()
+        stage = self.read()["handoff"]
+        self.assertEqual(stage["publisher_network"], "cloud-nat")
+        self.assertEqual(stage["insert_operation"], "private-insert")
+        self.assertEqual(stage["cpu_id"], "100")
+
+    def test_cloud_nat_fallback_rechecks_firewall_before_restart(self):
+        self.launch()
+        network.ensure.return_value = dict(
+            GATEWAY, subnet=self.cloud.subnet["selfLink"]
+        )
+        self.cloud.insert_error = ApiError(
+            412, "Constraint constraints/compute.vmExternalIpAccess violated"
+        )
+        self.release()
+        self.assertEqual(self.read()["handoff"]["publisher_network"], "cloud-nat")
+        self.cloud.boot()
+        nic = self.cloud.cpu["networkInterfaces"][0]
+        for key in ("network", "subnetwork"):
+            with patch.dict(nic, {key: "unexpected"}), self.assertRaises(RuntimeError):
+                self.release()
+        with (
+            patch.dict(self.cloud.firewall, disabled=True),
+            self.assertRaisesRegex(ValueError, "firewall"),
+        ):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+        self.release()
+        self.assertEqual(self.cloud.events.count("restart"), 1)
+
+    def test_unrelated_publisher_insert_precondition_does_not_retry(self):
+        self.launch()
+        network.ensure.reset_mock()
+        self.cloud.insert_error = ApiError(
+            412,
+            "Constraint constraints/compute.trustedImageProjects violated for project",
+        )
+        with self.assertRaisesRegex(ApiError, "trustedImageProjects"):
+            self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+        network.ensure.assert_not_called()
+        self.assertEqual(self.read()["handoff"]["publisher_network"], "external-ipv4")
+
+    def test_firewall_readback_blocks_insert_and_rejects_drift(self):
+        self.launch()
+        original = self.cloud.wait
+
+        def wait(scope, op, **kwargs):
+            if scope == "/global":
+                self.cloud.firewall["disabled"] = True
+            return original(scope, op, **kwargs)
+
+        with (
+            patch.object(self.cloud, "wait", side_effect=wait),
+            self.assertRaisesRegex(ValueError, "firewall"),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.cloud.firewall["disabled"] = False
+        for change in (
+            {"name": "other"},
+            {
+                "selfLink": "projects/other/global/firewalls/"
+                + self.cloud.firewall["name"]
+            },
+            {"network": "projects/other/global/networks/default"},
+            {"priority": 1},
+            {"direction": "EGRESS"},
+            {"sourceRanges": ["10.0.0.0/8"]},
+            {"destinationRanges": ["10.0.0.0/8"]},
+            {"targetServiceAccounts": [self.cloud.service_account]},
+            {"targetTags": ["other"]},
+            {"allowed": [{"IPProtocol": "tcp"}]},
+            {"denied": [{"IPProtocol": "tcp"}]},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(self.cloud.firewall, change),
+                self.assertRaisesRegex(ValueError, "firewall"),
+            ):
+                self.release()
+        self.assertFalse(self.cloud.requests)
+        self.assertEqual(len(self.cloud.firewall_posts), 1)
+
+    def test_publisher_subnet_checked_on_insert_replacement_and_restart(self):
+        self.launch()
+        wrong = self.cloud.link("/global/networks/other")
+        with (
+            patch.dict(self.cloud.subnet, network=wrong),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.release()
+        self.cloud.insertion.update(status="DONE", error={"message": "stockout"})
+        with (
+            patch.dict(self.cloud.subnet, network=wrong),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.release()
+        self.cloud.boot()
+        with (
+            patch.dict(self.cloud.subnet, selfLink="other"),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+
+    def test_effective_policies_checked_before_insert_and_restart(self):
+        self.launch()
+        with (
+            patch.dict(self.cloud.effective, firewalls=[]),
+            self.assertRaisesRegex(ValueError, "not effective"),
+        ):
+            self.release()
+        override = {"rules": [{"direction": "INGRESS", "action": "allow"}]}
+        for scope in (self.cloud.effective, self.cloud.regional_effective):
+            for policy in (override, {}, {"rules": [{}]}):
+                with (
+                    patch.dict(scope, firewallPolicys=[policy]),
+                    self.assertRaisesRegex(ValueError, "firewall"),
+                ):
+                    self.release()
+        self.assertFalse(self.cloud.requests)
+        self.cloud.effective["firewallPolicys"] = [
+            {
+                "rules": [
+                    {"direction": "INGRESS", "action": "goto_next"},
+                    {"direction": "EGRESS", "action": "allow"},
+                    {"direction": "INGRESS", "action": "deny"},
+                ]
+            }
+        ]
+        self.release()
+        self.cloud.boot()
+        self.cloud.regional_effective["firewallPolicys"] = [override]
+        with self.assertRaisesRegex(ValueError, "firewall"):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+
+    def test_publisher_resume_rechecks_firewall_and_interface(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        for status in ("RUNNING", "TERMINATED"):
+            self.cloud.cpu["status"] = status
+            with (
+                patch.dict(self.cloud.firewall, priority=100),
+                self.assertRaisesRegex(ValueError, "firewall"),
+            ):
+                self.release()
+        nic = self.cloud.cpu["networkInterfaces"][0]
+        for change in (
+            {"network": "projects/other/global/networks/default"},
+            {"subnetwork": "projects/other/regions/asia-east1/subnetworks/default"},
+            {"accessConfigs": []},
+            {"accessConfigs": nic["accessConfigs"] * 2},
+            {"accessConfigs": [{"name": "External NAT", "type": "OTHER"}]},
+            {"stackType": "IPV4_IPV6"},
+            {"ipv6AccessConfigs": [{}]},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(nic, change),
+                self.assertRaises(RuntimeError),
+            ):
+                self.release()
+        self.assertNotIn("restart", self.cloud.events)
+        self.cloud.firewall = None
+        self.release()
+        self.assertEqual(len(self.cloud.firewall_posts), 2)
+        self.assertIn("restart", self.cloud.events)
+
+    def test_publisher_rejects_unknown_mode_and_wrong_identity_before_creation(self):
+        record = self.launch()
+        for change in (
+            {"publisher_network": "unknown"},
+            {"service_account": "vp-continuation@other.iam.gserviceaccount.com"},
+            {"gpu_account": OPTIONS["service_account"]},
+        ):
+            with patch.dict(record["handoff"], change), self.assertRaises(ValueError):
+                regional._gateway(self.cloud, record)
+        self.assertIsNone(self.cloud.firewall)
+
+    def test_unmarked_lease_keeps_private_publisher_on_nat(self):
+        record = self.launch()
+        del record["handoff"]["publisher_network"]
+        record["nat"] = "existing"
+        leases.save(record)
+        network.ensure.reset_mock()
+        self.release()
+        network.ensure.assert_called_once_with(self.cloud, "asia-east1", "existing")
+        self.cloud.boot()
+        nic = self.cloud.cpu["networkInterfaces"][0]
+        self.assertNotIn("accessConfigs", nic)
+        with patch.dict(nic, accessConfigs=[{}]), self.assertRaises(RuntimeError):
+            self.release()
+        self.release()
+        self.assertEqual(network.ensure.call_count, 2)
+        self.assertIsNone(self.cloud.firewall)
 
     def test_stage_rejects(self):
         record = self.launch()
@@ -387,6 +738,194 @@ class Regional(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 regional.settings(self.cloud, {**OPTIONS, **change})
+
+    def test_empty_release_retains_workspace_without_cpu(self):
+        stage = self.launch()["handoff"]
+        self.save.return_value = (
+            "saved · 0123456789ab · 443 VIPER pointers · gs://source-bucket · "
+            + regional.empty_receipt(stage["bucket"])
+        )
+        with patch("builtins.print") as output:
+            self.release()
+            self.assertIn(stage["disk"], str(output.call_args_list))
+            self.assertIn("gs://" + stage["bucket"], str(output.call_args_list))
+            self.release()
+        self.assertEqual(self.read()["status"], "released")
+        self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
+        self.assertNotIn("operation", self.read()["handoff"])
+        self.assertEqual(self.cloud.events, ["gpu", "bucket", "release"])
+        self.assertFalse(self.cloud.boot_requests or self.cloud.requests)
+        regional.supervise.assert_not_called()
+        self.save.assert_called_once()
+
+    def test_empty_release_reconciles_lost_gpu_delete_response(self):
+        stage = self.launch()["handoff"]
+        self.save.return_value = (
+            "saved · 0123456789ab · gs://source-bucket · "
+            + regional.empty_receipt(stage["bucket"])
+        )
+        original = self.cloud.call
+
+        def lost(path, method="GET", body=None, **kwargs):
+            result = original(path, method, body, **kwargs)
+            if method == "DELETE" and path.endswith("/instances/" + self.name):
+                raise TimeoutError("lost GPU delete response")
+            return result
+
+        with (
+            patch.object(self.cloud, "call", side_effect=lost),
+            self.assertRaisesRegex(TimeoutError, "lost GPU delete"),
+        ):
+            self.release()
+        self.assertIsNone(self.cloud.vm)
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
+        self.release()
+        self.assertEqual(self.read()["status"], "released")
+        self.assertEqual(self.cloud.events, ["gpu", "bucket", "release"])
+        self.assertEqual(self.cloud.work["id"], stage["disk_id"])
+        self.assertEqual(self.cloud.bucket["name"], stage["bucket"])
+        self.assertFalse(self.cloud.boot_requests or self.cloud.requests)
+        self.save.assert_called_once()
+        regional.supervise.assert_not_called()
+
+    def test_empty_requires_verified_source_and_empty_staging(self):
+        stage = self.launch()["handoff"]
+        receipt = regional.empty_receipt(stage["bucket"])
+        saved = "saved · 0123456789ab · gs://source-bucket · "
+        for message in (
+            receipt,
+            saved + regional.empty_receipt("other"),
+            "partial · " + saved + receipt,
+            "saved · 0123456789ab · " + receipt,
+            saved + "GitHub pending 0123456789ab · " + receipt,
+        ):
+            self.save.return_value = message
+            with (
+                self.subTest(message=message),
+                self.assertRaisesRegex(RuntimeError, "cancelled"),
+            ):
+                self.release()
+        self.cloud.items = [{"name": "unaccounted"}]
+        self.save.return_value = saved + receipt
+        with self.assertRaisesRegex(RuntimeError, "empty staging"):
+            self.release()
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+
+    def interrupted_empty_release(self):
+        stage = self.launch()["handoff"]
+        self.save.return_value = (
+            "saved · 0123456789ab · gs://source-bucket · "
+            + regional.empty_receipt(stage["bucket"])
+        )
+        with (
+            patch.object(leases, "release", side_effect=RuntimeError("interrupted")),
+            self.assertRaisesRegex(RuntimeError, "interrupted"),
+        ):
+            self.release()
+        self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
+
+    def test_stop_invalidates_empty_save_before_restart(self):
+        self.interrupted_empty_release()
+
+        def change(cloud, record, action, body=None):
+            if action == "stop":
+                cloud.vm.update(
+                    status="TERMINATED", lastStopTimestamp="2026-11-13T12:01:00Z"
+                )
+            elif action == "setScheduling":
+                cloud.vm["scheduling"] = body
+            else:
+                self.assertEqual(action, "start")
+                self.assertNotIn("empty_save", self.read()["handoff"])
+                cloud.vm.update(
+                    status="RUNNING", lastStartTimestamp="2026-11-13T12:02:00Z"
+                )
+            return cloud.vm
+
+        with (
+            patch.object(lifecycle, "change", side_effect=change),
+            patch.object(lifecycle, "connect"),
+        ):
+            lifecycle.manage(self.cloud, "stop", self.name)
+            self.assertNotIn("empty_save", self.read()["handoff"])
+            lifecycle.manage(self.cloud, "start", self.name)
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.cloud.vm = self.cloud.disk = None
+        with self.assertRaisesRegex(RuntimeError, "expired without confirmed handoff"):
+            self.release()
+        self.assertEqual(self.read()["status"], "allocated")
+        regional.supervise.assert_not_called()
+
+    def test_start_reconciles_provider_restart_after_empty_save(self):
+        self.interrupted_empty_release()
+        self.cloud.vm["lastStartTimestamp"] = "2026-11-13T12:02:00Z"
+        with patch.object(lifecycle, "connect"):
+            lifecycle.manage(self.cloud, "start", self.name)
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.assertEqual(
+            self.read()["boot"], leases.timestamp(self.cloud.vm["lastStartTimestamp"])
+        )
+
+    def test_failed_release_after_provider_restart_invalidates_empty_save(self):
+        self.interrupted_empty_release()
+        self.cloud.vm["lastStartTimestamp"] = "2026-11-13T12:02:00Z"
+
+        def fail_save(*args, **kwargs):
+            self.assertNotIn("empty_save", self.read()["handoff"])
+            raise RuntimeError("new work not saved")
+
+        self.save.side_effect = fail_save
+        with self.assertRaisesRegex(RuntimeError, "new work not saved"):
+            self.release()
+        self.cloud.vm = self.cloud.disk = None
+        with self.assertRaisesRegex(RuntimeError, "expired without confirmed handoff"):
+            self.release()
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+
+    def test_empty_receipt_is_not_reused_on_live_gpu(self):
+        self.interrupted_empty_release()
+        # A transient missing response must not authorize a later live DELETE.
+        with (
+            patch.object(
+                leases,
+                "resources",
+                side_effect=[(None, None), (self.cloud.vm, self.cloud.disk)],
+            ),
+            self.assertRaisesRegex(RuntimeError, "fresh save"),
+        ):
+            self.release()
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.save.side_effect = RuntimeError("admission failed")
+        with self.assertRaisesRegex(RuntimeError, "admission failed"):
+            self.release()
+        self.assertEqual(self.save.call_count, 2)
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+
+    def test_empty_reconciliation_rejects_gpu_during_removal_confirmation(self):
+        self.interrupted_empty_release()
+        self.cloud.vm["lastStartTimestamp"] = "2026-11-13T12:02:00Z"
+        absent = (None, None)
+        live = (self.cloud.vm, self.cloud.disk)
+        with (
+            patch.object(
+                leases, "resources", side_effect=[absent, absent, live, absent]
+            ),
+            patch.object(leases.time, "sleep"),
+            self.assertRaisesRegex(RuntimeError, "fresh save"),
+        ):
+            self.release()
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.cloud.vm = self.cloud.disk = None
+        with self.assertRaisesRegex(RuntimeError, "expired without confirmed handoff"):
+            self.release()
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertEqual(self.cloud.events, ["gpu", "bucket"])
+        self.save.assert_called_once()
+        regional.supervise.assert_not_called()
 
     def test_no_transfer_without_durable_admission(self):
         self.launch()
@@ -934,6 +1473,155 @@ class Save(WorkerCase):
         ):
             return preempt.save_project("demo", remote=True)
 
+    def test_empty_rechecks_after_source_backup(self):
+        self.autosave_fixture()
+        self.publish.return_value = regional.empty_receipt(self.stage)
+        result = self.handoff()
+        self.assertTrue(self.archive.is_file())
+        self.assertRegex(result, r"^saved · [a-f0-9]{12} · ")
+        self.assertTrue(result.endswith(" · " + regional.empty_receipt(self.stage)))
+        self.assertEqual(self.publish.call_count, 2)
+        self.publish.assert_called_with(
+            self.repo, revision=self.revision, bucket=self.stage, verify_empty=True
+        )
+
+    def test_no_empty_fallback_for_failed_admission_or_changed_workspace(self):
+        self.autosave_fixture()
+        self.publish.side_effect = RuntimeError(
+            "handoff requires a registered inventory"
+        )
+        with self.assertRaisesRegex(RuntimeError, "registered inventory"):
+            self.handoff()
+        self.publish.assert_called_once()
+        self.publish.side_effect = [
+            regional.empty_receipt(self.stage),
+            "VIPER complete",
+        ]
+        with self.assertRaisesRegex(RuntimeError, "empty workspace receipt"):
+            self.handoff()
+
+    def test_empty_requires_complete_local_status_and_target_plan(self):
+        destination = "viper://owner/models"
+        status = SimpleNamespace(
+            root=self.repo,
+            destination=destination,
+            snapshots=0,
+            resident=0,
+            unsaved=0,
+            active_operations=0,
+            pending_operations=0,
+            failed_operations=0,
+            ontology_records=0,
+            ontology_bindings=0,
+            ontology_unsaved_records=0,
+            ontology_unsaved_bindings=0,
+        )
+        plan = SimpleNamespace(
+            status="plan",
+            handoff_operation=None,
+            incomplete_operations=(),
+            resident=0,
+            unsaved=0,
+            queued=0,
+            pending_operations=0,
+            ontology_records=0,
+            ontology_bindings=0,
+        )
+        api = SimpleNamespace(
+            workspace_status=Mock(return_value=status), save=Mock(return_value=plan)
+        )
+        target = object()
+        with patch.object(Path, "cwd", return_value=self.repo):
+            self.assertTrue(preempt._empty_workspace(api, target, destination))
+            api.save.assert_called_once_with(
+                root=self.repo, plan=True, handoff=True, expected_target=target
+            )
+            for field in ("snapshots", "ontology_records", "ontology_bindings"):
+                with self.subTest(field=field), patch.object(status, field, 1):
+                    self.assertFalse(preempt._empty_workspace(api, target, destination))
+            for field in (
+                "active_operations",
+                "pending_operations",
+                "failed_operations",
+                "resident",
+                "unsaved",
+                "ontology_unsaved_bindings",
+                "ontology_unsaved_records",
+            ):
+                with (
+                    self.subTest(field=field),
+                    patch.object(status, field, 1),
+                    self.assertRaises(RuntimeError),
+                ):
+                    preempt._empty_workspace(api, target, destination)
+            for field, value in (
+                ("queued", 1),
+                ("resident", 1),
+                ("status", "incomplete"),
+                ("pending_operations", 1),
+                ("ontology_records", 1),
+                ("incomplete_operations", ("unknown",)),
+            ):
+                with (
+                    self.subTest(field=field),
+                    patch.object(plan, field, value),
+                    self.assertRaises(RuntimeError),
+                ):
+                    preempt._empty_workspace(api, target, destination)
+            directory = self.repo / ".viper/publications" / OPERATION
+            directory.mkdir(parents=True)
+            with self.assertRaises(FileNotFoundError):
+                preempt._empty_workspace(api, target, destination)
+
+    def test_only_completed_zero_work_journals_are_empty(self):
+        directory = self.repo / ".viper/publications" / OPERATION
+        directory.mkdir(parents=True)
+        path = directory / "operation.json"
+        path.touch()
+        (directory / "owner.lock").touch()
+        (directory / "operation.lock").touch()
+        target = object()
+        operation = SimpleNamespace(
+            status="succeeded",
+            published=True,
+            error=None,
+            store=".viper/store",
+            targets=(),
+            jobs=(),
+            refs=(),
+            locations=(),
+            terminals={},
+        )
+        load = Mock(return_value=operation)
+        with patch.dict(
+            sys.modules, {"viper._offload": SimpleNamespace(load_operation=load)}
+        ):
+            preempt._check_empty_journals(self.repo, target)
+            load.assert_called_once_with(path)
+            operation.targets = (target,)
+            preempt._check_empty_journals(self.repo, target)
+            for field, value in (
+                ("status", "failed"),
+                ("status", "running"),
+                ("published", False),
+                ("targets", (object(),)),
+                ("jobs", ("pending",)),
+                ("refs", ("source",)),
+                ("locations", ("input",)),
+                ("terminals", {"run": "ref"}),
+                ("error", "failed"),
+            ):
+                with (
+                    self.subTest(field=field),
+                    patch.object(operation, field, value),
+                    self.assertRaises(RuntimeError),
+                ):
+                    preempt._check_empty_journals(self.repo, target)
+            (directory / "jobs").mkdir()
+            (directory / "jobs/orphan.json").touch()
+            with self.assertRaisesRegex(RuntimeError, "Unexpected files"):
+                preempt._check_empty_journals(self.repo, target)
+
     def test_release_calls_once(self):
         self.autosave_fixture()
         self.publish.return_value = "VIPER complete · handoff " + OPERATION
@@ -1023,7 +1711,16 @@ class Save(WorkerCase):
             patch.dict(
                 sys.modules,
                 {
-                    "viper": SimpleNamespace(api=SimpleNamespace(save=save)),
+                    "viper": SimpleNamespace(
+                        api=SimpleNamespace(
+                            save=save,
+                            workspace_status=lambda root: SimpleNamespace(
+                                root=root,
+                                destination=target[2],
+                                snapshots=1,
+                            ),
+                        )
+                    ),
                     "viper.cloud": cloud,
                 },
             ),

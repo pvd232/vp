@@ -34,6 +34,8 @@ OPTION_METAVARS = {
 
 # The same positional identifier must appear under every supported command.
 POSITIONAL_METAVARS = {
+    "repo": "REPO",
+    "file": "FILE",
     "secret_name": "SECRET_NAME",
     "bucket": "BUCKET_NAME",
     "label": "NAME",

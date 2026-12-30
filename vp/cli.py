@@ -51,6 +51,7 @@ from vp import (
     telemetry,
     transfer,
     worker,
+    workload,
 )
 from vp.capacity_advisor import Request
 from vp.cloud import Cloud
@@ -124,6 +125,9 @@ def plan_table(report):
             zones = row["region"] + "-{" + suffixes + "}"
         spot = row["estimated_spot_seconds"]
         rate = row.get("compute_usd_per_hour")
+        total = row.get("cost_usd")
+        if "cost_usd" not in row and rate is not None:
+            total = rate * report["seconds"] / 3600
         data.append(
             {
                 "Rank": str(first) if first == last else f"{first}–{last}",
@@ -132,9 +136,7 @@ def plan_table(report):
                 "Distance": pricing.distance(row),
                 "Latency": latency.label(row),
                 "USD/h": f"{rate:.5f}" if rate is not None else "",
-                "Cost": f"${rate * report['seconds'] / 3600:.5f}"
-                if rate is not None
-                else "",
+                "Cost": f"${total:.5f}" if total is not None else "",
                 "Obtainable": f"{row['obtainability']:.0%}"
                 if row["obtainability"] is not None
                 else "",
@@ -162,9 +164,24 @@ def show_plan(report, *, github=None):
         rows.append(
             (
                 "Handoff",
-                f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release",
+                f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release → public HF {stage['repository']}",
             )
         )
+        if route := report.get("publisher_network"):
+            rows.append(("Publisher", "Cloud NAT · external IP denied by policy"
+                         if route == "cloud-nat" else "Ephemeral IPv4 · ingress denied"))
+    if inputs := report.get("workload"):
+        size = inputs["input_bytes"] / 2**30
+        rows.append(("Cold input", f"{size:.3f} GiB from {inputs['location']}"))
+        missing = {item for choice in report["ranked"]
+                   for item in choice.get("cost_breakdown", {}).get("missing", [])}
+        note = "Known costs · see --json for breakdown"
+        if missing:
+            unknown = {key.split("_")[0] for key in missing}
+            note += " · excludes unpriced " + ", ".join(sorted(unknown))
+        rows.append(("Cost", note))
+    elif report.get("code_project"):
+        rows.append(("Cost", "Compute only · no input estimate"))
     if report.get("code_project"):
         rows.extend(
             [
@@ -302,6 +319,20 @@ def _parse_command(argv):
 
     def json_output(parser):
         parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    handoff = resource_actions("handoff", "Manage regional GPU handoff defaults")
+    for action, description in (
+        ("configure", "Use a private JSON file for a GitHub repository"),
+        ("show", "List saved defaults for this account and project"),
+        ("remove", "Forget a default without deleting its JSON file"),
+    ):
+        p = handoff.add_parser(action, help=description, allow_abbrev=False)
+        if action != "show":
+            p.add_argument("repo", help="GitHub OWNER/REPO or repository URL")
+        if action == "configure":
+            p.add_argument("file", type=Path, help="Private handoff JSON outside Git")
+        p.add_argument("--gcp", dest="gcp_project", help="Use this Google Cloud project")
+        json_output(p)
 
     tunnel = resource_actions("tunnel", "List, set or clear configured tunnel names")
     tunnel.add_parser("list", help="List configured tunnel names")
@@ -467,11 +498,16 @@ def _parse_command(argv):
             help="Upload only this data, skip VIPER hydration and configured inputs, then connect over SSH",
         )
         if kind == "gpu":
-            p.add_argument(
+            handoff_options = p.add_mutually_exclusive_group()
+            handoff_options.add_argument(
+                "--no-handoff", action="store_true",
+                help="Skip the saved regional handoff for this launch",
+            )
+            handoff_options.add_argument(
                 "--handoff",
                 type=Path,
                 metavar="JSON",
-                help="Use private local settings for regional VIPER staging and CPU continuation on release",
+                help="Override the saved regional VIPER handoff with a private JSON file",
             )
         p.add_argument("--branch", help="Committed branch of the selected project")
         tunnel_options = p.add_mutually_exclusive_group()
@@ -568,7 +604,7 @@ def _parse_command(argv):
         p.add_argument(
             "--plan",
             action="store_true",
-            help="Preview placement, hourly rates and compute cost for the requested runtime, SSH latency, image and networking without creating resources",
+            help="Preview placement, hourly rates and known costs for the requested runtime, SSH latency, image and networking without creating resources",
         )
         p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
         if kind == "gpu":
@@ -762,7 +798,7 @@ def _parse_command(argv):
             )
         p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
-        ("Setup", ("init", "account", "project", "access", "tunnel", "doctor")),
+        ("Setup", ("init", "account", "project", "access", "tunnel", "handoff", "doctor")),
         ("Launch", ("cpu", "gpu", "region", "zone", "spot")),
         ("Monitor", ("target", "status", "time", "cost")),
         (
@@ -862,7 +898,7 @@ def main():
                 else {}
             ),
         )
-    if args.kind == "save" and args.save_mode:
+    if args.kind == "handoff" or (args.kind == "save" and args.save_mode):
         return dispatch(cli, args)
     with progress.reporting("Checking Google Cloud access"):
         return dispatch(cli, args)
@@ -874,6 +910,8 @@ def dispatch(cli, args):
     resolve = (
         partial(config.resolve, account_label=override) if override else config.resolve
     )
+    if args.kind == "handoff":
+        return regional.manage(resolve(gcp_project=args.gcp_project), args)
     launching = args.kind in ("cpu", "gpu")
     if launching:
         if args.project_arg and args.project or args.image_arg and args.image:
@@ -931,6 +969,7 @@ def dispatch(cli, args):
             or args.nat
             or args.refresh
             or getattr(args, "handoff", None)
+            or getattr(args, "no_handoff", False)
             or getattr(args, "machine", None)
         ):
             cli.error(
@@ -977,6 +1016,20 @@ def dispatch(cli, args):
         if args.kind in ("init", "doctor") or isinstance(error, config.ContextError):
             return onboarding.configuration_error(error, getattr(args, "json", False))
         raise ValueError(str(error)) from error
+    if (
+        args.kind == "gpu"
+        and (project or repo)
+        and not args.bare
+        and not args.scp
+        and args.restore is None
+        and not args.handoff
+        and not args.no_handoff
+        and regional.defaults_root().exists()
+    ):
+        # A checkout cannot select a different launcher's saved defaults.
+        args.handoff_identity = (
+            resolve(gcp_project=args.gcp_project) if repo else settings
+        )
     # Confirm the very same target used by setup. Never accept a different
     # recipient supplied by the checkout or a concurrent account switch.
     existing = getattr(args, "existing", None)
@@ -993,7 +1046,11 @@ def dispatch(cli, args):
             )
         )
     ):
-        trusted = existing or resolve(gcp_project=args.gcp_project)
+        trusted = (
+            existing
+            or getattr(args, "handoff_identity", None)
+            or resolve(gcp_project=args.gcp_project)
+        )
         if (trusted.project, trusted.account, trusted.service_account) != (
             settings.project,
             settings.account,
@@ -1252,6 +1309,19 @@ def launch(args, cloud, directory):
         "Checking project and image" if args.project else "Checking the VM image"
     )
     source, image, revision, selection, saved = inputs()
+    trusted = getattr(args, "handoff_identity", None)
+    if source and trusted and (path := regional.default_file(trusted, source.origin)):
+        if (trusted.project, trusted.account, trusted.service_account) != (
+            cloud.project, cloud.account, cloud.service_account
+        ):
+            raise ValueError("Checkout changes the selected handoff identity")
+        handoff = regional.load(cloud, path)
+        if not args.plan:
+            print(
+                f"Release publishes registered VIPER snapshots to public Hugging Face "
+                f"dataset {handoff['repository']}. Use --no-handoff to skip.",
+                file=sys.stderr,
+            )
     if handoff:
         regional.check_project(source)
         if args.plan:
@@ -1277,6 +1347,12 @@ def launch(args, cloud, directory):
             raise ValueError("Private project saves require an internet-connected launch computer")
         if req.nat == "auto":
             req = replace(req, nat="ephemeral")
+    route = regional.publisher_network(cloud) if handoff else None
+    if source and not upload and not saved:
+        estimate = workload.resolve(source, handoff)
+        if estimate and route == "cloud-nat":
+            estimate = replace(estimate, publisher_nat=True)
+        req = replace(req, workload=estimate)
     requested = req
     req = project_network(requested, source, selection)
 
@@ -1343,8 +1419,11 @@ def launch(args, cloud, directory):
             else image or IMAGES[args.kind]
         )
         details = {"boot_disk_gib": req.disk}
+        if req.workload:
+            details["workload"] = vars(req.workload)
         if handoff:
             report["handoff"] = handoff
+            report["publisher_network"] = route
         if req.cache_image:
             details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
         if upload:
@@ -1388,8 +1467,9 @@ def launch(args, cloud, directory):
             report["tunnel"] = "planned"
         report.update(details)
         if "pricing_error" in report and not (args.plan and args.json):
+            status = "incomplete" if req.workload else "unavailable"
             print(
-                f"{args.kind.upper()} prices unavailable. {report['pricing_error']}",
+                f"{args.kind.upper()} prices {status}. {report['pricing_error']}",
                 file=sys.stderr,
             )
         if args.plan:

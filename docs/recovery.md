@@ -33,12 +33,82 @@ Keep this private JSON file outside Git and set its permissions to 600.
 }
 ```
 
+### Save a default for a GitHub repository
+
+Replace `owner` with the GitHub owner of your code. The JSON field
+`repository` names the destination dataset and is independent of the GitHub repository.
+
+```sh
+chmod 600 ~/.config/vp/handoff.json
+vp handoff configure owner/rico-rebuild ~/.config/vp/handoff.json
+vp handoff show
+vp gpu rico-rebuild --plan
+```
+
+Check the Handoff row before launching. Both `vp gpu rico-rebuild` and
+`vp gpu .` from its checkout use the saved settings. VP matches the full
+GitHub owner and repository from the selected origin, ignoring case and
+SSH versus HTTPS. A fork under another owner gets no default. The rule
+covers all branches of that repository. Only configure repositories and
+local checkouts you trust. The local origin is a matching rule, not proof
+of the contents of a local commit.
+
+VP stores the absolute file path under `~/.config/vp/handoffs` for the
+selected Google account and project. Management ignores checkout settings.
+Use `--account NAME` or `--gcp PROJECT_ID` to select the same context as
+the launch. Configuration validates the file locally. Each plan and launch
+reads it again and checks the image and permissions. A missing or unsafe
+file stops a matching launch. Run configure again to replace a path.
+
+Use `vp gpu rico-rebuild --no-handoff` for a single ordinary launch or
+`--handoff FILE` to override the default. CPU, bare, upload and restore
+launches skip defaults. `vp handoff remove owner/rico-rebuild` forgets only
+the local association. It leaves the JSON, existing leases and cloud resources intact.
+
+### Prepare the continuation
+
 Use the immutable decimal ID of a trusted Linux x86-64 image. It must run GCE
 startup scripts and provide a root-owned, non-editable VIPER installation at
 `/opt/vp-regional/bin/python`. Grant the separate CPU identity access to the
 specified secret version. Keep the GPU identity unable to read the secret,
 impersonate the CPU or modify its image and VM. Never put a token in this file.
-The CPU needs outbound HTTPS through Cloud NAT.
+
+### Publisher networking
+
+Reserve the JSON `service_account` exclusively for continuation publishers.
+For new handoff leases, only this CPU requests an ephemeral external IPv4 address
+for outbound HTTPS. The address can change on restart. GPU, tunnel and
+ordinary CPU networking stay unchanged. Existing leases without
+`handoff.publisher_network` keep their Cloud NAT policy. New leases prefer
+`external-ipv4`. When the effective organization policy denies all external
+addresses, VP plans `cloud-nat` instead. A specific instance refusal under
+`constraints/compute.vmExternalIpAccess` also switches publication to Cloud NAT
+with a fresh request ID. This retains NAT processing fees. Timeouts and unrelated
+errors never authorize that change. VP does not modify organization policies.
+
+Before inserting or restarting a publisher, VP checks the project’s default
+VPC for `vp-publisher-deny-ingress-<SA_ID>`. Use the part of the email before
+`@` for `<SA_ID>`. For the example above the name is
+`vp-publisher-deny-ingress-vp-continuation`. The enabled rule must have
+direction `INGRESS`, priority `0`, source `0.0.0.0/0`, and deny protocol `all`.
+Its sole target is the full publisher service account email. Use no other
+selectors or allow entries. This blocks unsolicited IPv4 traffic including
+SSH and IAP. The publisher uses an IPv4-only interface without worker SSH tags.
+VP pins the default VPC and regional default subnet on the interface and
+checks subnet membership on every insertion, replacement and restart.
+It requires the deny rule in the effective VPC rules and inspects global
+and regional effective firewall policies. VP conservatively rejects any
+enabled policy ingress action other than deny or delegation, even if its
+selectors might exclude the publisher. An unreadable policy blocks launch.
+
+Allow the launcher to read the rule and subnet, use external IPs on that
+subnet and query effective policies with `compute.networks.getEffectiveFirewalls`
+and `compute.networks.getRegionEffectiveFirewalls`.
+An administrator can precreate the rule. Otherwise VP needs
+permission to create it, update the network policy and poll global operations.
+VP reads the rule back after creation and stops on a conflict or verification
+failure. It never overwrites a conflicting rule. Keep the rule in place
+across retries and releases because all publishers using the account share it.
 
 For handoff, the launcher needs project lookup and Policy Troubleshooter
 access. VP checks permissions without reading the token or changing IAM grants.
@@ -61,10 +131,28 @@ the original recovery bucket. Stop writers and leave the project directory
 before running `vp release gpu` from the launcher. VP unmounts only verified
 project and VIPER Lean cache binds. A busy cache blocks release. Close its
 users and repeat release. Unexpected mounts also block release.
-Release marks the workspace
-mount read-only, verifies the save, transfers the disk in the same zone and
-requests the CPU without waiting for publication. A failed release can leave
-the mount read-only. Spot rescue alone cannot confirm a handoff.
+Release marks the workspace mount read-only and verifies the source save.
+With registered work, VP transfers the disk in the same zone and requests
+the CPU without waiting for publication. A failed release can leave the
+mount read-only. Spot rescue alone cannot confirm a handoff.
+
+### Release an empty workspace
+
+If there is nothing to publish, VP releases the GPU and its boot disk
+without creating a publication job or starting a CPU. It checks VIPER’s
+workspace status and target-specific plan before and after source recovery.
+Both must show zero snapshots, ontology records, bindings and outstanding
+work. A completed workflow with no jobs, file references, locations or
+terminal records is allowed. Failed or pending workflows and unexpected
+journal files block this path. VP also verifies that the staging bucket
+has no objects or versions. It never treats failed admission as emptiness.
+
+The release receipt lists the retained workspace disk, zone and staging
+bucket. They can still incur charges. Verify the source recovery save and
+inspect any ignored files you want to keep before deleting the detached
+disk and empty staging bucket. Keep the separate recovery bucket.
+
+### Resume a nonempty handoff
 
 The launcher logs VIPER status beside the lease and supervises retries. If
 interrupted, repeat release with the original GPU VM name, even after deletion.
@@ -85,11 +173,14 @@ boot disk from the same pinned image. A replacement disk blocks recovery.
 The retained workspace disk and bucket can continue to incur charges. Verify
 publication and recovery before retiring them.
 
-During release, VP calls `viper.api.save(handoff=True)` once. VIPER closes
+For a nonempty handoff, VP calls `viper.api.save(handoff=True)` once. VIPER closes
 registration, verifies the regional GCS copies and records the public
 publication operation on the retained disk. Periodic saves do not authorize
 public uploads. Only enable this option when the full registered inventory
-is approved for public distribution.
+is approved for public distribution. Git pointer files alone do not register
+snapshots. If discovery or restore registers historical GCS snapshots,
+those snapshots also require verified staging evidence and can be published.
+Review the entire inventory before release, including inputs and local writes.
 
 Check VIPER's publication status and `cleaned` flag separately. VM shutdown
 alone cannot confirm either result. VP recovery archives, credentials and

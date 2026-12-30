@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from vp import git_sync, progress, recovery, restore
+from vp import git_sync, progress, recovery, regional, restore
 from vp.cloud import Cloud
 from vp.environment import (
     _manifest,
@@ -452,12 +452,111 @@ def retry_failed(dry_run):
         time.sleep(2)
 
 
-def save_viper(dry_run, expected, *, require_complete=False, handoff=False):
+def _check_empty_journals(root, target):
+    """A published local workflow can still have failed or hold terminal refs."""
+    directory = root / ".viper/publications"
+    if directory.is_symlink():
+        raise RuntimeError("Invalid VIPER publication directory")
+    try:
+        entries = list(directory.iterdir())
+    except FileNotFoundError:
+        return
+    for entry in entries:
+        if entry.is_symlink():
+            raise RuntimeError("Unexpected link in VIPER publications")
+        if entry.is_file() and entry.name in (
+            "save.lock",
+            ".worker.lock",
+            "worker.log",
+        ):
+            continue
+        path = entry / "operation.json"
+        if (
+            not re.fullmatch("[a-f0-9]{32}", entry.name)
+            or path.resolve(strict=True) != path
+            or not path.is_file()
+        ):
+            raise RuntimeError("Invalid VIPER publication journal")
+        # The public job count omits held files and workflow success. Use the
+        # pinned runtime's own address and schema validator for these fields.
+        from viper._offload import load_operation
+
+        operation = load_operation(path)
+        if (
+            operation.status != "succeeded"
+            or operation.published is not True
+            or operation.error is not None
+            or operation.store != ".viper/store"
+            or operation.targets not in ((), (target,))
+            or operation.jobs
+            or operation.refs
+            or operation.locations
+            or operation.terminals
+        ):
+            raise RuntimeError("VIPER workflow is incomplete or contains work")
+        # A crash can leave a job on disk before it enters the operation index.
+        for member in entry.iterdir():
+            if member.is_symlink() or not (
+                member.is_file()
+                and member.name in ("operation.json", "operation.lock", "owner.lock")
+            ):
+                raise RuntimeError("Unexpected files in empty VIPER workflow")
+
+
+def _empty_workspace(api, target, destination):
+    """Check the sealed workspace before admission and after source recovery."""
+    root = Path.cwd()
+    status = api.workspace_status(root=root)
+    status = getattr(status, "result", status)
+    if status.root != root or status.destination != destination:
+        raise RuntimeError("VIPER workspace identity changed")
+    if status.snapshots or status.ontology_records or status.ontology_bindings:
+        return False
+    counts = (
+        status.snapshots,
+        status.resident,
+        status.unsaved,
+        status.active_operations,
+        status.pending_operations,
+        status.failed_operations,
+        status.ontology_records,
+        status.ontology_bindings,
+        status.ontology_unsaved_records,
+        status.ontology_unsaved_bindings,
+    )
+    if any(type(n) is not int or n != 0 for n in counts):
+        raise RuntimeError("VIPER workspace has unresolved work")
+    _check_empty_journals(root, target)
+    # Validate the exact GCS and HF targets through VIPER without closing an
+    # epoch or creating a publication. Never enter this path after a failed save.
+    plan = api.save(root=root, plan=True, handoff=True, expected_target=target)
+    plan = getattr(plan, "result", plan)
+    counts = (
+        plan.resident,
+        plan.unsaved,
+        plan.queued,
+        plan.pending_operations,
+        plan.ontology_records,
+        plan.ontology_bindings,
+    )
+    if (
+        plan.status != "plan"
+        or plan.handoff_operation is not None
+        or plan.incomplete_operations != ()
+        or any(type(n) is not int or n != 0 for n in counts)
+    ):
+        raise RuntimeError("VIPER did not confirm an empty handoff plan")
+    return True
+
+
+def save_viper(
+    dry_run, expected, *, require_complete=False, handoff=False, verify_empty=False
+):
     """Delegate to the exact operation behind viper save in the pinned runtime."""
     from viper import api
 
     save = getattr(api, "save", None)
-    if handoff and (
+    if (handoff or verify_empty) and (
         dry_run
         or not callable(save)
         or not {"handoff", "expected_target"} <= signature(save).parameters.keys()
@@ -478,6 +577,12 @@ def save_viper(dry_run, expected, *, require_complete=False, handoff=False):
         repository=GcsRepository(bucket=bucket, prefix=prefix),
         destination=ViperCloudDestination(owner=owner, workspace=workspace),
     )
+    if handoff or verify_empty:
+        if _empty_workspace(api, target, destination):
+            print(regional.empty_receipt(bucket))
+            return
+        if verify_empty:
+            raise RuntimeError("VIPER workspace changed during source recovery")
     response = save(
         root=Path.cwd(),
         plan=dry_run,
@@ -525,12 +630,13 @@ def publications(
     bucket=None,
     require_complete=False,
     handoff=False,
+    verify_empty=False,
 ):
     """Save all tracked objects at their launch destination, never an edited target."""
     pinned = viper_settings(_manifest(repo, revision or "HEAD", "viper.toml"))
     configured, prefix, destination = pinned
     managed = bool(configured and destination != "local")
-    if handoff and (not managed or dry_run or require_complete):
+    if (handoff or verify_empty) and (not managed or dry_run or require_complete):
         raise RuntimeError("Invalid regional save request")
     operations = any((repo / ".viper/publications").glob("*/operation.json"))
     if managed:
@@ -555,7 +661,9 @@ def publications(
             if require_complete
             else ("--viper-save-plan" if dry_run else "--viper-save")
         )
-        if handoff:
+        if verify_empty:
+            mode = "--viper-check-empty"
+        elif handoff:
             mode = "--viper-handoff"
     else:
         mode = "--check-publications" if dry_run else "--retry-failed"
@@ -744,7 +852,15 @@ def save_project(
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
-            if handoff and not re.search(r" · handoff [0-9a-f]{32}\Z", result):
+            if handoff and result == regional.empty_receipt(target):
+                # Recheck after the recovery archive and Git synchronization.
+                # This second probe is read-only even if new work appeared.
+                if (
+                    publications(repo, revision=rev, bucket=target, verify_empty=True)
+                    != result
+                ):
+                    raise RuntimeError("Missing verified empty workspace receipt")
+            elif handoff and not re.search(r" · handoff [0-9a-f]{32}\Z", result):
                 raise RuntimeError("Missing regional handoff receipt")
             if initial is not None:
                 publications(
@@ -988,14 +1104,16 @@ if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] in (
         "--viper-save",
         "--viper-handoff",
+        "--viper-check-empty",
         "--viper-save-plan",
         "--viper-save-verify",
     ):
         sys.exit(
             save_viper(
-                sys.argv[1] not in ("--viper-save", "--viper-handoff"),
+                sys.argv[1] in ("--viper-save-plan", "--viper-save-verify"),
                 sys.argv[2:],
                 handoff=sys.argv[1] == "--viper-handoff",
+                verify_empty=sys.argv[1] == "--viper-check-empty",
                 require_complete=sys.argv[1] == "--viper-save-verify",
             )
         )

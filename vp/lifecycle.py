@@ -716,6 +716,8 @@ def save_stop(rec, vm):
         paused_boot=boot,
         deadline=None,
     )
+    # A restart remounts the workspace writable. Persist this before any start RPC.
+    rec.get("handoff", {}).pop("empty_save", None)
     leases.save(rec)
     return budget
 
@@ -925,9 +927,13 @@ def start(cloud, rec, vm):
     if vm["status"] != "RUNNING":
         raise RuntimeError(f"{name} is {vm['status']}. Check vp status.")
     new_deadline = deadline(vm)
+    boot = timestamp(vm["lastStartTimestamp"])
+    if boot != rec.get("boot"):
+        # The provider may already have restarted the VM without a local stop.
+        rec.get("handoff", {}).pop("empty_save", None)
     rec.update(
         status="allocated",
-        boot=timestamp(vm["lastStartTimestamp"]),
+        boot=boot,
         boot_budget=int(vm["scheduling"]["maxRunDuration"]["seconds"]),
         deadline=new_deadline,
     )
@@ -1135,7 +1141,7 @@ def save(targets, *, dry_run=False, instance_id=None, cloud=None, mode=None):
 
 
 def save_before_release(cloud, record, name):
-    """Check lease identity before SSH. The delete path checks it again after saving."""
+    """Return True only when reconciling an already absent regional GPU."""
     owner = owner_id(cloud)
     leases.check_lease(record, name, project=cloud.project, owner=owner)
     vm, disk = leases.resources(cloud, "/zones/" + record["zone"], name)
@@ -1143,14 +1149,26 @@ def save_before_release(cloud, record, name):
     if stage and stage.get("operation"):
         if not stage.get("detached"):
             regional.check_isolation(cloud, stage)
-        return  # Resume only the already admitted infrastructure transfer.
+        return False  # Resume only the already admitted infrastructure transfer.
     if not vm:
+        # The GPU DELETE can succeed before its response or final lease write.
+        if (
+            stage
+            and record["status"] in ("allocated", "released")
+            and isinstance(stage.get("empty_save"), str)
+            and re.fullmatch("[0-9a-f]{12}", stage["empty_save"])
+        ):
+            return True
         if stage:
             raise RuntimeError(
                 "GPU expired without confirmed handoff; workspace retained"
             )
-        return  # An expired VM can still have a lease to reconcile.
+        return False  # An expired VM can still have a lease to reconcile.
     leases.verify(record, vm, disk, project=cloud.project, owner=owner)
+    if stage and "empty_save" in stage:
+        # A live GPU may have new work. Invalidate the receipt before any retry can fail.
+        del stage["empty_save"]
+        leases.save(record)
     leases.verify_cache_disk(cloud, record)
     try:
         if stage:
@@ -1173,9 +1191,18 @@ def save_before_release(cloud, record, name):
             raise RuntimeError("The worker did not find the expected launch project")
         if stage:
             admitted = re.search(r" · handoff ([a-f0-9]{32})\Z", result)
-            if not result.startswith("saved · ") or not admitted:
+            if result.startswith("saved · ") and admitted:
+                stage["operation"] = admitted[1]
+            elif (
+                re.fullmatch(r"saved · [0-9a-f]{12} · .+", result)
+                and re.search(r" · gs://[a-z0-9][a-z0-9_-]{1,61}[a-z0-9] · ", result)
+                and " · handoff " not in result
+                and result.endswith(" · " + regional.empty_receipt(stage["bucket"]))
+            ):
+                regional.verify_bucket(cloud, record, empty=True)
+                stage["empty_save"] = result.split(" · ")[1]
+            else:
                 raise RuntimeError("Missing durable Viper handoff receipt")
-            stage["operation"] = admitted[1]
             leases.save(record)
         print(receipt.save(role(name), result), flush=True)
     except ERRORS as error:
@@ -1183,6 +1210,7 @@ def save_before_release(cloud, record, name):
             f"Warning: release cancelled. {error}\n"
             f"To delete without saving, run vp release {name} --discard"
         ) from error
+    return False
 
 
 def check_children(name, rows):
@@ -1226,15 +1254,26 @@ def manage(cloud, action, target, *, no_save=False):
                 "No matching local lease. Check the VM identity and launch computer."
             )
         if action == "release":
+            reconcile_only = False
             if not no_save:
                 record = record or json.loads(path.read_text())
-                save_before_release(cloud, record, name)
+                reconcile_only = save_before_release(cloud, record, name)
             # A worker can launch a child while the parent is saving or waiting for the lock.
             check_children(name, inventory(cloud))
-            if not no_save and "handoff" in record:
+            stage = None if no_save else record.get("handoff")
+            if stage and not stage.get("empty_save"):
                 regional.transfer(cloud, record)
-            released = leases.release(cloud, name)
-            if not no_save and "handoff" in record:
+            if reconcile_only:
+                released = leases.release(cloud, name, require_absent=True)
+            else:
+                released = leases.release(cloud, name)
+            if stage and stage.get("empty_save"):
+                print(
+                    f"No CPU requested. Retained disk {stage['disk']} in {record['zone']} "
+                    f"and gs://{stage['bucket']} for recovery.",
+                    flush=True,
+                )
+            elif stage:
                 regional.supervise(cloud, record)
             clear(cloud, role(name), name)
             print(f"Released {name} and its boot disk.", flush=True)

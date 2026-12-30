@@ -69,7 +69,8 @@ def viper_settings(data):
         or not prefix.isprintable()
     ):
         raise ValueError("Invalid viper_cloud.prefix")
-    return name, prefix, destination
+    # VIPER canonicalizes both logical IDs before constructing its storage target.
+    return name, prefix, destination.replace("-", "_")
 
 
 def viper_bucket(repo, revision):
