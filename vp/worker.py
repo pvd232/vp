@@ -507,6 +507,7 @@ _MODULES = (
     "image_recipe",
     "images",
     "latency",
+    "telemetry",
     "leases",
     "lifecycle",
     "locations",

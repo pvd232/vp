@@ -118,8 +118,11 @@ VP discovers hourly machine prices from Google Cloud’s regional pricing tables
 
 ### CPU and GPU latency
 
-Setup reuses a private, launch-scoped IAP SSH connection and closes it before
-publishing the shortcut. The CLI times five short echoes when verifying an SSH shortcut through IAP. Previews use local readings and never launch probes. The latest median per region expires after 24 hours and applies only to the same machine and time zone reference point. Delete `~/.cache/vp/ssh-rtt-v1` to reset after a network change.
+After a successful CPU or GPU checkout, a detached process verifies the worker over SSH through IAP, discards a warm-up echo and times five more. VP stores up to 64 session medians per machine, origin and destination for 30 days, with a seven-day half-life. Delete `~/.cache/vp/ssh-rtt-v1` to clear local history.
+
+**Shared latency is on by default.** VP sends the nearest Google Cloud region to the time-zone reference point, the worker region and the rounded session median in milliseconds to the VP Cloud Run service over HTTPS. The payload excludes hostnames, exact coordinates, accounts and project IDs. The network provider can see the caller IP. Set `VP_TELEMETRY=0` to disable both uploads and shared lookups while retaining local estimates.
+
+The service returns regional estimates after three accepted sessions, with a seven-day half-life and a 30-day inactivity cutoff. A background refresh caches results under `~/.cache/vp/regional-rtt` for an hour, with up to a day of offline reuse. A slow refresh may only benefit a later command. Local measurements take priority over shared estimates, which take priority over interpolation. Previews never probe a worker.
 
 A tilde on an SSH time marks a prediction. VP fits a straight line to at least four distinct distances in the same geographic group, within the observed range. The fit must predict held-out regions better than a constant median. A direct reading always wins. JSON distinguishes `ssh_rtt_ms` from `estimated_ssh_rtt_ms`.
 

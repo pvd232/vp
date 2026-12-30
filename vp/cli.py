@@ -45,6 +45,8 @@ from vp import (
     receipt,
     restore,
     seed,
+    ssh_config,
+    telemetry,
     transfer,
     worker,
 )
@@ -783,6 +785,8 @@ def main():
     """Start the command with private files and one elapsed clock."""
     os.umask(0o077)
     cli, args = parse_cli(sys.argv[1:])
+    if args.kind in ("cpu", "gpu", "spot"):
+        telemetry.refresh()
     # The launcher and every setup subprocess must find the same SDK.
     sdk = str(Path.home() / "google-cloud-sdk/bin")
     path = os.environ.get("PATH", os.defpath)
@@ -1392,6 +1396,7 @@ def launch(args, cloud, directory):
         if messages:
             details["setup"] = messages
         receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
+    ssh_config.schedule_rtt(cloud, lease)
     short = args.kind
     try:
         lifecycle.connect(cloud, lease, ready=True, announce=not args.json)

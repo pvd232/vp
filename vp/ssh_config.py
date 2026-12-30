@@ -9,12 +9,13 @@ import shlex
 import shutil
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import accounts, latency
+from . import accounts, latency, telemetry
 
 PREFIX = {kind: "vp-" + kind for kind in ("cpu", "gpu")}
 
@@ -294,8 +295,8 @@ def _exchange(channel, vm):
     return host, samples
 
 
-def _verify(command, vm, short, zone):
-    """Use the existing verified IAP connection. Never open a separate probe."""
+def _measure(command, vm, short, zone):
+    """Time sequential remote echoes only after verifying the worker."""
     remote = r"""hostname -s && while IFS= read -r x; do printf '%s\n' "$x"; done"""
     client, child = socket.socketpair()
     with client, ThreadPoolExecutor(max_workers=1) as pool:
@@ -317,6 +318,60 @@ def _verify(command, vm, short, zone):
         raise RuntimeError(f"SSH returned the wrong host for {short}.")
     if len(samples) >= 3:
         latency.record(zone.rsplit("-", 1)[0], samples)
+        telemetry.publish(zone.rsplit("-", 1)[0], samples)
+
+
+def schedule_rtt(cloud, lease):
+    """Let sampling outlive checkout, independent of local alias installation."""
+    try:
+        subprocess.Popen(
+            [
+                sys.executable, "-m", "vp.ssh_config",
+                lease["name"], str(lease["id"]), lease["zone"],
+                cloud.project, cloud.account,
+            ],
+            cwd=Path(__file__).resolve().parents[1],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+
+
+def _command(config, host):
+    return [
+        "ssh", "-F", config, "-S", "none", "-a", "-T",
+        "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", host,
+    ]
+
+
+def _capture(vm, instance_id, zone, project, account):
+    # Pin the instance key and IAP route even if another launch moves the alias.
+    short = role(vm)
+    block = alias(
+        vm, instance_id, short=short, project=project, account=account, zone=zone
+    )
+    with tempfile.TemporaryDirectory() as directory:
+        config = Path(directory) / "config"
+        config.write_text(block)
+        _measure(_command(config, accounts.ssh_name(short)), vm, short, zone)
+
+
+def _verify(command, vm, short):
+    check = subprocess.run(
+        [*command, "hostname -s"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=30,
+        text=True,
+        check=False,
+    )
+    if check.returncode:
+        raise RuntimeError(check.stderr.strip() or f"SSH failed for {short}")
+    if check.stdout.strip() != vm:
+        raise RuntimeError(f"SSH returned the wrong host for {short}.")
 
 
 def sync(
@@ -389,27 +444,11 @@ def sync(
             candidate = Path(tmp) / "config"
             candidate.write_bytes(result)
             candidate.chmod(0o600)
-            command = ["ssh", "-G", "-F", candidate, host]
             if vm:
-                # Test the candidate itself, with no forwarded agent or reused socket.
-                command = [
-                    "ssh",
-                    "-F",
-                    candidate,
-                    "-S",
-                    "none",
-                    "-a",
-                    "-T",
-                    "-o",
-                    "BatchMode=yes",
-                    "-o",
-                    "ConnectTimeout=20",
-                    host,
-                ]
-                _verify(command, vm, short, zone)
+                _verify(_command(candidate, host), vm, short)
             else:
                 check = subprocess.run(
-                    command,
+                    ["ssh", "-G", "-F", candidate, host],
                     check=False,
                     stdin=subprocess.DEVNULL,
                     capture_output=True,
@@ -429,3 +468,7 @@ def sync(
         return host
     finally:
         os.close(directory)
+
+
+if __name__ == "__main__":
+    _capture(*sys.argv[1:])
