@@ -46,6 +46,7 @@ from vp import (
     restore,
     seed,
     telemetry,
+    ssh_config,
     transfer,
     worker,
 )
@@ -1395,6 +1396,7 @@ def launch(args, cloud, directory):
         if messages:
             details["setup"] = messages
         receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
+    ssh_config.schedule_rtt(cloud, lease)
     short = args.kind
     try:
         lifecycle.connect(cloud, lease, ready=True, announce=not args.json)

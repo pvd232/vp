@@ -139,20 +139,26 @@ class LocalTimings(unittest.TestCase):
             self.assertGreater(rows[0]["estimated_ssh_rtt_ms"], 100)
             self.assertNotIn("latency_fallback", rows[0])
 
+    def test_short_or_mismatched_echo_sequence_is_discarded(self):
+        command = ["sh", "-c", "echo worker; echo 0; echo 1; echo 2; echo wrong; cat >/dev/null"]
+        with patch.object(latency, "record") as record:
+            ssh_config._measure(command, "worker", "gpu", WEST + "-a")
+            record.assert_not_called()
+
     def test_real_subprocess_and_wrong_host(self):
         hostname = socket.gethostname().split(".")[0]
         with patch.object(latency, "record") as record:
-            ssh_config._verify(["sh", "-c"], hostname, "cpu", WEST + "-a")
+            ssh_config._measure(["sh", "-c"], hostname, "cpu", WEST + "-a")
             region, samples = record.call_args.args
             self.assertEqual(region, WEST)
             self.assertEqual(len(samples), 5)
             self.assertTrue(all(ms > 0 for ms in samples))
             with self.assertRaisesRegex(RuntimeError, "wrong host"):
-                ssh_config._verify(
+                ssh_config._measure(
                     ["sh", "-c"], hostname + "-other", "cpu", WEST + "-a"
                 )
             with self.assertRaisesRegex(RuntimeError, "rejected"):
-                ssh_config._verify(
+                ssh_config._measure(
                     ["sh", "-c", "echo rejected >&2; exit 1"],
                     hostname,
                     "cpu",
