@@ -165,6 +165,9 @@ def show_plan(report, *, github=None):
                 f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release → public HF {stage['repository']}",
             )
         )
+        if route := report.get("publisher_network"):
+            rows.append(("Publisher", "Cloud NAT · external IP denied by policy"
+                         if route == "cloud-nat" else "Ephemeral IPv4 · ingress denied"))
     if report.get("code_project"):
         rows.extend(
             [
@@ -1330,6 +1333,7 @@ def launch(args, cloud, directory):
             raise ValueError("Private project saves require an internet-connected launch computer")
         if req.nat == "auto":
             req = replace(req, nat="ephemeral")
+    route = regional.publisher_network(cloud) if handoff else None
     requested = req
     req = project_network(requested, source, selection)
 
@@ -1398,6 +1402,7 @@ def launch(args, cloud, directory):
         details = {"boot_disk_gib": req.disk}
         if handoff:
             report["handoff"] = handoff
+            report["publisher_network"] = route
         if req.cache_image:
             details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
         if upload:
