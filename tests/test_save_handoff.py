@@ -16,6 +16,7 @@ from tests import test_preemption
 from tests.test_vp import GATEWAY, GPU, Simulated, placement
 from tests.test_worker import WorkerCase
 from vp import leases, lifecycle, network, preempt, project, regional
+from vp.cloud import ApiError
 from vp.ownership import attribute, owner_id
 
 OPTIONS = {
@@ -144,6 +145,7 @@ class RegionalCloud(Simulated):
         self.boot_requests = []
         self.events = []
         self.requests = []
+        self.insert_error = None
         self.guest = None
         self.policy = {"etag": "abc", "bindings": []}
         self.insertion = {"name": "cpu-insert", "status": "PENDING", "targetId": "99"}
@@ -245,7 +247,10 @@ class RegionalCloud(Simulated):
         if method == "POST" and "instances?" in path:
             if body["name"].startswith("vp-continue-"):
                 self.events.append("insert")
-                self.requests.append((path, body))
+                self.requests.append((path, copy.deepcopy(body)))
+                if self.insert_error:
+                    error, self.insert_error = self.insert_error, None
+                    raise error
                 return self.insertion
             self.events.append("gpu")
             result = super().call(path, method, body, missing)
@@ -414,6 +419,44 @@ class Regional(unittest.TestCase):
         self.assertIn("restart", self.cloud.events)
         self.assertEqual(len(self.cloud.firewall_posts), 1)
         network.ensure.assert_not_called()
+
+    def test_publisher_external_ip_constraint_retries_on_cloud_nat(self):
+        self.launch()
+        network.ensure.reset_mock()
+        self.cloud.insert_error = ApiError(
+            412,
+            "Constraint constraints/compute.vmExternalIpAccess violated for project",
+        )
+        self.release()
+        (first, direct), (retry, private) = self.cloud.requests
+        self.assertTrue(direct["networkInterfaces"][0]["accessConfigs"])
+        self.assertFalse(private["networkInterfaces"][0].get("accessConfigs"))
+        self.assertEqual(
+            private["networkInterfaces"][0]["subnetwork"], GATEWAY["subnet"]
+        )
+        network.ensure.assert_called_once()
+        stage = self.read()["handoff"]
+        self.assertEqual(stage["publisher_network"], "cloud-nat")
+        prefix = f"/zones/{ZONE}/instances?requestId="
+        self.assertTrue(first.startswith(prefix) and first != prefix)
+        self.assertTrue(stage["insert_request"])
+        self.assertEqual(retry, prefix + stage["insert_request"])
+        self.assertNotEqual(first, retry)
+        self.assertEqual(private["name"], direct["name"])
+        self.assertEqual(private["disks"], direct["disks"])
+
+    def test_unrelated_publisher_insert_precondition_does_not_retry(self):
+        self.launch()
+        network.ensure.reset_mock()
+        self.cloud.insert_error = ApiError(
+            412,
+            "Constraint constraints/compute.trustedImageProjects violated for project",
+        )
+        with self.assertRaisesRegex(ApiError, "trustedImageProjects"):
+            self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+        network.ensure.assert_not_called()
+        self.assertEqual(self.read()["handoff"]["publisher_network"], "external-ipv4")
 
     def test_firewall_readback_blocks_insert_and_rejects_drift(self):
         self.launch()
