@@ -10,7 +10,10 @@ Projectless SSH workers default to `--nat auto` unless the profile requires an e
 
 Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access without creating a gateway. This checks the live default subnet and leaves its settings untouched. It does not isolate workers from an existing gateway. Auto previews cache subnet settings by account, project and region for seven days. Use `--refresh` to refresh subnet settings and prices. VP rechecks the selected subnet before creating the VM.
 
-Private Google Access supports Google APIs such as Cloud Storage. For public package installs use `--nat ephemeral` or require a gateway with `--nat existing`. Project checkouts and tunnels retain their configured internet access. Use `--region` or `--zone` to restrict placement.
+Private Google Access supports Google APIs such as Cloud Storage. For public package installs use `--nat ephemeral` or require a gateway with `--nat existing`. SSH project launches can use private access when a verified CPU image or GPU environment cache exactly matches the project recipe. Build it first with `vp image build .`. Use `--nat private` to reject a missing match. Tunnels still require a gateway.
+
+VP stages pinned Git bundles in the private recovery bucket and verifies their contents before checkout. Anyone who can read this cache can read the bundled Git history. On a private worker, saves go to GCS. Run `vp save pending` on the launch computer to find pending saves and `vp save pending SAVE_ID` to publish with the selected GitHub CLI profile. A failed push leaves the recovery copy available.
+ Use `--region` or `--zone` to restrict placement.
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 

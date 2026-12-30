@@ -181,6 +181,8 @@ EXAMPLES = {
     "save": [
         ("save watch", "Print future periodic saves"),
         ("save hush", "Silence future periodic saves"),
+        ("save pending", "List private saves awaiting GitHub publication"),
+        ("save pending SAVE_ID", "Retry a verified save from its original checkout"),
         ("save status", "Check the latest autosave"),
         ("save", "Save this worker or all running workers from the launch computer"),
         ("save --plan", "Check what would be saved without uploading"),
@@ -384,7 +386,7 @@ for topic in ("gpu", "cpu", "region", "zone", "target", "access", "restore", "tu
     for command, note in EXAMPLES[topic]:
         words = command.split()
         if words[0] == topic and words[1:2] and words[1] in {
-            "list", "owner", "worker", "clear", "set", "watch", "hush", "status"
+            "list", "owner", "worker", "clear", "set", "watch", "hush", "status", "pending"
         }:
             EXAMPLES.setdefault(" ".join(words[:2]), []).append((command, note))
 
