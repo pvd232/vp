@@ -512,17 +512,9 @@ def compare(
 
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
-    if req.zone:
-        return plan(cloud, req)
     if regions is None:
-        regions = search_regions(cloud, req.kind, req.region)
-        # A pinned launch has no regional price choice. A Spot comparison
-        # still requests both rates, even for a single region.
-        if len(regions) == 1:
-            report = plan(cloud, req, regions=regions)
-            if req.kind == "cpu":
-                latency.annotate(report["ranked"])
-            return report
+        region = req.zone.rsplit("-", 1)[0] if req.zone else req.region
+        regions = search_regions(cloud, req.kind, region)
 
     key = shape_key(req.machine, req.accelerator, req.accelerator_count)
     models = {"standard", "spot", rate_model(req.model)}

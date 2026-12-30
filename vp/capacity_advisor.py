@@ -156,8 +156,6 @@ def forecast(cloud, req, region, zones):
     fallback = [(zone, None, None) for zone in zones]
     if req.model == "STANDARD":
         return fallback, "standard"
-    if req.zone:
-        return fallback, "provider admission"
     schedule = {"provisioningModel": req.model}
     if req.model == "FLEX_START":
         schedule["maxRunDuration"] = f"{req.seconds}s"
