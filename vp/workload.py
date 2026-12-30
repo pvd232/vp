@@ -33,7 +33,7 @@ def _inventory(source, path, selectors, bucket):
     sizes = {}
     prefix = f"gs://{bucket}/"
     for selector in selectors:
-        if not isinstance(selector, str):
+        if not isinstance(selector, str) or not selector:
             raise ValueError("Expected a dotted VP input path")
         nodes = [manifest]
         for field in selector.split("."):
@@ -48,7 +48,7 @@ def _inventory(source, path, selectors, bucket):
                 children.extend(node.values() if field == "*" else [node[field]])
             nodes = children
         for item in nodes:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or not item:
                 raise ValueError(f"Expected a file record at {selector}")
             uri, size = item.get("remote_path"), item.get("bytes")
             if (
@@ -69,7 +69,7 @@ def resolve(source, handoff):
     options = project.get("tool", {}).get("vp", {}).get("cost")
     if options is None:
         return None
-    if not isinstance(options, dict):
+    if not isinstance(options, dict) or not options:
         raise ValueError("Expected a [tool.vp.cost] table")
     if "input_manifest" in options:
         if "input_bytes" in options:
@@ -95,6 +95,10 @@ def resolve(source, handoff):
         or "input_bytes" not in options
     ):
         raise ValueError("Check [tool.vp.cost] keys, location and input size")
+    if options.get("egress_destination") not in (None, "north-america") or (
+        "egress_destination" in options and "egress_usd_per_gib" in options
+    ):
+        raise ValueError("Choose north-america or provide an effective egress rate")
     if not handoff:
         options.pop("publisher_seconds", None)
     return Workload(

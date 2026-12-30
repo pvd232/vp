@@ -1459,8 +1459,9 @@ def launch(args, cloud, directory):
             report["tunnel"] = "planned"
         report.update(details)
         if "pricing_error" in report and not (args.plan and args.json):
+            status = "incomplete" if req.workload else "unavailable"
             print(
-                f"{args.kind.upper()} prices unavailable. {report['pricing_error']}",
+                f"{args.kind.upper()} prices {status}. {report['pricing_error']}",
                 file=sys.stderr,
             )
         if args.plan:
