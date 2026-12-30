@@ -453,6 +453,7 @@ def sync(
                 ):
                     for name in (host, short) if active == host else (host,):
                         effective = subprocess.run(
+                            check=False,
                             ["ssh", "-G", "-F", candidate, name],
                             stdin=subprocess.DEVNULL,
                             capture_output=True,
