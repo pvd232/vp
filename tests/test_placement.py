@@ -241,7 +241,7 @@ class PricedPlacement(unittest.TestCase):
             cli.show_plan(report)
         self.assertIn("1–2  us-west4-{b,c}", text.getvalue())
         self.assertIn("3  us-west4-a", text.getvalue())
-        self.assertEqual(text.getvalue().count("0.01000"), 2)
+        self.assertEqual(text.getvalue().count(" 0.01000"), 2)
         self.assertEqual(len(report["ranked"]), 5)
 
     def test_pins_include_rates_for_both_worker_types(self):

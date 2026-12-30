@@ -17,9 +17,11 @@ vp cpu --standard --duration 30m --plan
 
 Check the project, branch and commit. The preview reads the selected revision and skips the Git bundle. When you see **Ranked zones**, remove `--plan` to build the bundle and start billable compute.
 
+`vp cpu --plan` and `vp gpu --plan` keep each ranked offer on one line, even in narrow terminals. Pipe the output to `less -S` to scroll horizontally. A dash (—) marks an unavailable value. **Latency** shows SSH round-trip time, with `~` for estimates. **USD/h** is the hourly compute rate. **Cost** estimates compute charges for the full requested runtime (four hours by default), excluding disks and networking.
+
 CPU and GPU previews and `vp spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
 
-The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago vp cpu --plan` to choose a different time zone for a preview. On a VP worker the reference is its own region. If either endpoint is unknown, the CLI omits the mileage. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
+The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago vp cpu --plan` to choose a different time zone for a preview. On a VP worker the reference is its own region. If either endpoint is unknown, **Distance** shows a dash. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
 
 ```sh
 vp cpu --standard --duration 30m

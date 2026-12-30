@@ -63,7 +63,7 @@ class PlacementLocations(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             cli.show_plan(result)
         self.assertIn("distance from New York (time zone)", out.getvalue())
-        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +— +— +90% +1h")
+        self.assertRegex(out.getvalue(), r"us-east4-b +Ashburn, VA +~217 mi +— +— +— +90% +1h")
         self.assertRegex(out.getvalue(), r"Obtainable +Forecast")
         self.assertEqual(out.getvalue().count("temporary Cloud NAT"), 1)
         self.assertIn("outbound internet access", out.getvalue())
@@ -120,7 +120,16 @@ class PlacementLocations(unittest.TestCase):
             redirect_stdout(io.StringIO()) as out,
         ):
             cli.show_plan(result)
-        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +— +— +90% +1h")
+        self.assertRegex(out.getvalue(), r"us-east4-a +Ashburn, VA +~217 mi +— +— +— +90% +1h")
+
+    def test_narrow_spot_comparison_wraps_long_zone_lists(self):
+        data = report("us-east4-a", "us-east4-b", "us-east4-c", "us-east4-d")
+        data["usd_per_hour"] = {"us-east4": {"spot": 0.01, "standard": 0.04}}
+        with patch.dict(os.environ, COLUMNS="42"):
+            rows = pricing.table(data).splitlines()[2:]
+        self.assertLessEqual(max(map(len, rows)), 42)
+        self.assertRegex(rows[0], r"^Region +us-east4$")
+        self.assertIn("d 90%", " ".join(" ".join(rows).split()))
 
     def test_unobserved_columns_stay_in_cpu_and_gpu_plans(self):
         data = report("us-east4-a")
@@ -131,9 +140,15 @@ class PlacementLocations(unittest.TestCase):
                 header, row = cli.plan_table(data)
                 self.assertEqual(
                     header.split(),
-                    ["Rank", "Zones", "City", "Distance", "Latency", "Cost", "Obtainable", "Forecast", "NAT"],
+                    ["Rank", "Zones", "City", "Distance", "Latency", "USD/h", "Cost", "Obtainable", "Forecast", "NAT"],
                 )
-                self.assertEqual(row.split(), ["1", "us-east4-a", *["—"] * 6, "New"])
+                self.assertEqual(row.split(), ["1", "us-east4-a", *["—"] * 7, "New"])
+
+    def test_cost_uses_unrounded_rate_and_fractional_hours(self):
+        data = report("us-east4-a")
+        data["seconds"] = 5400
+        data["ranked"][0]["compute_usd_per_hour"] = 0.123456
+        self.assertRegex(cli.plan_table(data)[1], r"0\.12346 +\$0\.18518")
 
     def test_clock_and_missing_observations_align_in_every_row(self):
         data = locations.annotate(
@@ -156,19 +171,20 @@ class PlacementLocations(unittest.TestCase):
             body = (
                 text.split("Ranked zones", 1)[1].split("\n", 1)[1].split("\n\n", 1)[0]
             )
-            self.assertLessEqual(max(map(len, body.splitlines())), width)
             if width == 120:
-                header, first, second, third = body.splitlines()
-                for label, values in (
-                    ("Cost", ["$0.00988/h", "$0.04505/h", "—"]),
-                    ("Latency", ["82.3 ms", "—", "42.6 ms"]),
-                    ("Obtainable", ["90%"] * 3),
-                    ("Forecast", ["1h"] * 3),
-                ):
-                    end = header.index(label) + len(label)
-                    for line, value in zip((first, second, third), values, strict=True):
-                        self.assertEqual(line[end - len(value) : end], value)
-                self.assertEqual(text.count("New means"), 1)
-                self.assertEqual(text.count("Shared means"), 1)
+                self.assertLessEqual(max(map(len, body.splitlines())), width)
+            header, first, second, third = body.splitlines()
+            for label, values in (
+                ("USD/h", ["0.00988", "0.04505", "—"]),
+                ("Cost", ["$0.03952", "$0.18020", "—"]),
+                ("Latency", ["82.3 ms", "—", "42.6 ms"]),
+                ("Obtainable", ["90%"] * 3),
+                ("Forecast", ["1h"] * 3),
+            ):
+                end = header.index(label) + len(label)
+                for line, value in zip((first, second, third), values, strict=True):
+                    self.assertEqual(line[end - len(value) : end], value)
+            self.assertEqual(text.count("New means"), 1)
+            self.assertEqual(text.count("Shared means"), 1)
         self.assertEqual(pricing.compact_time(5415), "1h 30m 15s")
         self.assertEqual(pricing.compact_time(0), "0s")

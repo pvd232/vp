@@ -1266,6 +1266,7 @@ class ExampleInvocations(unittest.TestCase):
             with self.subTest(machine=machine):
                 self.launch_json(kind, "--plan", "--machine", machine, *flags)
                 req = self.effects["pricing.placement"].call_args.args[1]
+                self.assertEqual(req.seconds, 4 * 3600)
                 self.assertEqual((req.kind, req.machine), (kind, machine))
                 self.assertEqual((req.accelerator, req.accelerator_count), (gpu, count))
                 self.assertEqual(req.zone, "us-west4-a" if "--zone" in flags else None)

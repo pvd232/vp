@@ -119,6 +119,7 @@ def plan_table(report):
             suffixes = ",".join(item["zone"].rsplit("-", 1)[1] for item in rows)
             zones = row["region"] + "-{" + suffixes + "}"
         spot = row["estimated_spot_seconds"]
+        rate = row.get("compute_usd_per_hour")
         data.append(
             {
                 "Rank": str(first) if first == last else f"{first}–{last}",
@@ -126,7 +127,10 @@ def plan_table(report):
                 "City": row.get("city", ""),
                 "Distance": pricing.distance(row),
                 "Latency": latency.label(row),
-                "Cost": pricing.hourly_label(row, report["model"]),
+                "USD/h": f"{rate:.5f}" if rate is not None else "",
+                "Cost": f"${rate * report['seconds'] / 3600:.5f}"
+                if rate is not None
+                else "",
                 "Obtainable": f"{row['obtainability']:.0%}"
                 if row["obtainability"] is not None
                 else "",
@@ -532,7 +536,7 @@ def _parse_command(argv):
         p.add_argument(
             "--plan",
             action="store_true",
-            help="Preview placement, hourly compute cost in USD, SSH latency, image and networking without creating resources",
+            help="Preview placement, hourly rates and compute cost for the requested runtime, SSH latency, image and networking without creating resources",
         )
         p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
         if kind == "gpu":

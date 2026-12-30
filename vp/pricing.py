@@ -596,7 +596,7 @@ def distance(row):
     return f"~{row['distance_miles']:,} mi" if "distance_miles" in row else ""
 
 
-def columns(rows, *, left):
+def columns(rows, *, left, allow_vertical=False):
     """Choose one layout for the entire table, including missing observations."""
     if not rows:
         return []
@@ -619,7 +619,7 @@ def columns(rows, *, left):
 
     if not fits():
         gap = " "
-    if fits():
+    if not allow_vertical or fits():
         return [line({k: k for k in keys}), *map(line, rows)]
 
     # At phone widths, align labels vertically instead of splitting individual rows.
@@ -689,7 +689,9 @@ def table(report):
                 "Obtainable by zone": detail,
             }
         )
-    lines.extend(columns(data, left={"Region", "City", "Obtainable by zone"}))
+    lines.extend(
+        columns(data, left={"Region", "City", "Obtainable by zone"}, allow_vertical=True)
+    )
     if report.get("pricing_error"):
         lines.append(report["pricing_error"])
     return "\n".join(lines)
