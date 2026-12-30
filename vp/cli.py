@@ -162,7 +162,7 @@ def show_plan(report, *, github=None):
         rows.append(
             (
                 "Handoff",
-                f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release",
+                f"{stage['disk_gib']} GiB retained workspace, regional bucket and CPU on release → public HF {stage['repository']}",
             )
         )
     if report.get("code_project"):

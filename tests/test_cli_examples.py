@@ -249,7 +249,9 @@ class ExampleInvocations(unittest.TestCase):
             return
         if command == "handoff":
             self.client.assert_not_called()
-            self.effects["config.resolve"].assert_called_once_with(gcp_project=None)
+            self.effects["config.resolve"].assert_called_once_with(
+                gcp_project=words[words.index("--gcp") + 1] if "--gcp" in words else None
+            )
             return
         if command == "access":
             self.effects["gcp_setup.worker_is_owner"].assert_called_once_with(self.cloud)
@@ -1771,8 +1773,8 @@ class ExampleInvocations(unittest.TestCase):
                 self.effects["worker.prepare"].return_value = self.source
             with (
                 self.subTest(command=command),
-                patch("vp.regional.manage") as manage,
-                patch("vp.regional.load", return_value={"disk_gib": 120}) as handoff,
+                patch("vp.regional.manage", side_effect=lambda *_: print("{}")) as manage,
+                patch("vp.regional.load", return_value={"disk_gib": 120, "repository": "lab/results"}) as handoff,
                 patch("vp.regional.check_isolation") as isolation,
                 patch.object(sys, "argv", ["vp", *words]),
                 redirect_stdout(out),
