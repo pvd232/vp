@@ -462,7 +462,7 @@ class Regional(unittest.TestCase):
         self.assertNotIn("empty_save", self.read()["handoff"])
         self.assertEqual(self.cloud.events, ["gpu", "bucket"])
 
-    def test_empty_receipt_is_not_reused_on_live_gpu(self):
+    def interrupted_empty_release(self):
         stage = self.launch()["handoff"]
         self.save.return_value = (
             "saved · 0123456789ab · gs://source-bucket · "
@@ -473,6 +473,53 @@ class Regional(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "interrupted"),
         ):
             self.release()
+        self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
+
+    def test_stop_invalidates_empty_save_before_restart(self):
+        self.interrupted_empty_release()
+
+        def change(cloud, record, action, body=None):
+            if action == "stop":
+                cloud.vm.update(
+                    status="TERMINATED", lastStopTimestamp="2026-11-13T12:01:00Z"
+                )
+            elif action == "setScheduling":
+                cloud.vm["scheduling"] = body
+            else:
+                self.assertEqual(action, "start")
+                self.assertNotIn("empty_save", self.read()["handoff"])
+                cloud.vm.update(
+                    status="RUNNING", lastStartTimestamp="2026-11-13T12:02:00Z"
+                )
+            return cloud.vm
+
+        with (
+            patch.object(lifecycle, "change", side_effect=change),
+            patch.object(lifecycle, "connect"),
+        ):
+            lifecycle.manage(self.cloud, "stop", self.name)
+            self.assertNotIn("empty_save", self.read()["handoff"])
+            lifecycle.manage(self.cloud, "start", self.name)
+        self.assertEqual(self.read()["status"], "allocated")
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.cloud.vm = self.cloud.disk = None
+        with self.assertRaisesRegex(RuntimeError, "expired without confirmed handoff"):
+            self.release()
+        self.assertEqual(self.read()["status"], "allocated")
+        regional.supervise.assert_not_called()
+
+    def test_start_reconciles_provider_restart_after_empty_save(self):
+        self.interrupted_empty_release()
+        self.cloud.vm["lastStartTimestamp"] = "2026-11-13T12:02:00Z"
+        with patch.object(lifecycle, "connect"):
+            lifecycle.manage(self.cloud, "start", self.name)
+        self.assertNotIn("empty_save", self.read()["handoff"])
+        self.assertEqual(
+            self.read()["boot"], leases.timestamp(self.cloud.vm["lastStartTimestamp"])
+        )
+
+    def test_empty_receipt_is_not_reused_on_live_gpu(self):
+        self.interrupted_empty_release()
         # A transient missing response must not authorize a later live DELETE.
         with (
             patch.object(

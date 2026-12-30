@@ -716,6 +716,8 @@ def save_stop(rec, vm):
         paused_boot=boot,
         deadline=None,
     )
+    # A restart remounts the workspace writable. Persist this before any start RPC.
+    rec.get("handoff", {}).pop("empty_save", None)
     leases.save(rec)
     return budget
 
@@ -925,9 +927,13 @@ def start(cloud, rec, vm):
     if vm["status"] != "RUNNING":
         raise RuntimeError(f"{name} is {vm['status']}. Check vp status.")
     new_deadline = deadline(vm)
+    boot = timestamp(vm["lastStartTimestamp"])
+    if boot != rec.get("boot"):
+        # The provider may already have restarted the VM without a local stop.
+        rec.get("handoff", {}).pop("empty_save", None)
     rec.update(
         status="allocated",
-        boot=timestamp(vm["lastStartTimestamp"]),
+        boot=boot,
         boot_budget=int(vm["scheduling"]["maxRunDuration"]["seconds"]),
         deadline=new_deadline,
     )
