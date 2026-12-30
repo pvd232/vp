@@ -48,7 +48,7 @@ project administration privileges.
 
 VP exports `VIPER_STAGING_BUCKET` on both workers. Source backups still use
 the original recovery bucket. Stop writers and leave the project directory
-before running `vp release gpu` from the launcher. Release seals the public
+before running `vp release gpu` from the launcher. Release marks the workspace
 mount read-only, verifies the save, transfers the disk in the same zone and
 requests the CPU without waiting for publication. A failed release can leave
 the mount read-only. Spot rescue alone cannot confirm a handoff.
@@ -60,6 +60,16 @@ checks that the workspace has no writer. It can recreate a missing disposable
 boot disk from the same pinned image. A replacement disk blocks recovery.
 The retained workspace disk and bucket can continue to incur charges. Verify
 publication and recovery before retiring them.
+
+During release, VP calls `viper.api.save(handoff=True)` once. VIPER closes
+registration, verifies the regional GCS copies and records the public
+publication operation on the retained disk. Periodic saves do not authorize
+public uploads. Only enable this option when the full registered inventory
+is approved for public distribution.
+
+Check VIPER's publication status and `cleaned` flag separately. VM shutdown
+alone cannot confirm either result. VP recovery archives, credentials and
+logs remain private. The notification settings in `vp save status` are unchanged.
 
 ## GitHub sync
 
@@ -96,25 +106,6 @@ Use `vp save --plan` to see the included and skipped counts. A partial save has 
 Preserve local stashes and separate worktrees before release. Unmerged branch and tag tips already verified against the original GitHub repository do not block a save; other local refs require separate backups. Resolve merge conflicts before releasing. Git-ignored files such as virtual environments, credentials and build outputs are excluded unless already tracked. Valid VIPER version pointers are included even when ignored. Recovery supports ordinary files and a maximum expanded archive of 64 MiB. Copy larger outputs to artifact storage. Before confirming a save, VP replays its archive using a temporary Git index. It stops if a file replaces a directory or vice versa, line-ending conversions change a dependency manifest, or Git hides edits. Finish work in linked worktrees and remove those worktrees before releasing. Changes to symlinks and projects with submodules require separate handling.
 
 With no cloud destination, VP can release an unchanged checkout. If a save fails, resolve the problem and retry before deleting the VM. On Spot preemption, the watcher attempts to preserve the checkout even if artifact publication fails. The notice period can expire before upload finishes. An interruption can also leave an older save as the newest available one. Check `vp restore list` before relying on a specific snapshot.
-
-## Planned public-artifact continuation
-
-For release, VP first quiesces workload writers. `vp save` then makes one
-`viper.api.save(handoff=True)` call. Viper closes the artifact-registration
-epoch, verifies its regional GCS copy and records the matching ordinary HF
-publication operation on the persistent disk before returning. Normal release
-may delete the GPU after that operation is durable; it does not wait for HF upload.
-
-A regional CPU worker runs Viper's existing publication worker. VP requests it
-after handoff and retries failed startup from the separate auto-delete-disabled
-disk and GCS copy. The disk transfers to exactly one CPU writer. VP
-provisions the bucket, disk and CPU but never publishes or deletes artifact bytes. VP shows
-Viper's publication status and `cleaned` value; existing `vp save status`
-notification behavior remains unchanged.
-
-Spot rescue performs one bounded final check. A late pointer or timeout reports
-an incomplete handoff. VP recovery archives, credentials and logs remain
-private and never enter the public dataset.
 
 ## Access and isolation
 
