@@ -76,11 +76,15 @@ impersonate the CPU or modify its image and VM. Never put a token in this file.
 ### Publisher networking
 
 Reserve the JSON `service_account` exclusively for continuation publishers.
-For new handoff leases, only this CPU gets an ephemeral external IPv4 address
+For new handoff leases, only this CPU requests an ephemeral external IPv4 address
 for outbound HTTPS. The address can change on restart. GPU, tunnel and
 ordinary CPU networking stay unchanged. Existing leases without
-`handoff.publisher_network` keep their Cloud NAT policy. New leases record
-`external-ipv4` automatically. No JSON changes are needed.
+`handoff.publisher_network` keep their Cloud NAT policy. New leases prefer
+`external-ipv4`. When the effective organization policy denies all external
+addresses, VP plans `cloud-nat` instead. A specific instance refusal under
+`constraints/compute.vmExternalIpAccess` also switches publication to Cloud NAT
+with a fresh request ID. This retains NAT processing fees. Timeouts and unrelated
+errors never authorize that change. VP does not modify organization policies.
 
 Before inserting or restarting a publisher, VP checks the project’s default
 VPC for `vp-publisher-deny-ingress-<SA_ID>`. Use the part of the email before

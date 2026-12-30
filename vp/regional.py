@@ -349,13 +349,30 @@ def _labels(record):
     return {"managed-by": "vp", "owner": record["owner"], "vp-lease": record["lease"]}
 
 
+def publisher_network(cloud):
+    """Check project-wide prohibitions before allocating a publisher address."""
+    try:
+        policy = cloud.call(
+            f"https://cloudresourcemanager.googleapis.com/v1/projects/{cloud.project}"
+            ":getEffectiveOrgPolicy",
+            "POST",
+            {"constraint": "constraints/compute.vmExternalIpAccess"},
+        )
+    except (ApiError, OSError):
+        # Compute enforces per-instance conditions at insert even without read access.
+        return PUBLISHER_NETWORK
+    if policy.get("listPolicy", {}).get("allValues") == "DENY":
+        return "cloud-nat"
+    return PUBLISHER_NETWORK
+
+
 def plan(record, zone):
     """Pin a zonal, single-writer disk to the actual GPU placement."""
     stage = record["handoff"]
     region = zone.rsplit("-", 1)[0]
     name = record["name"] + "-work"
     stage.update(
-        publisher_network=PUBLISHER_NETWORK,
+        publisher_network=stage.get("publisher_network", PUBLISHER_NETWORK),
         bucket="vp-stage-" + record["lease"],
         region=region,
         cpu_zone=zone,
@@ -841,7 +858,7 @@ def _request_cpu(cloud, record, disk, *, resumed):
             save(record)
         if vm["status"] == "TERMINATED":
             return _stopped(cloud, record, vm)
-        if _direct(stage):
+        if "publisher_network" in stage:
             _publisher_firewall(cloud, stage)
         return 30
     if _users(disk):
@@ -863,6 +880,10 @@ def _request_cpu(cloud, record, disk, *, resumed):
             raise RuntimeError("Unconfirmed CPU identity after insertion")
         if target_id and stage.get("cpu_id") and target_id != stage["cpu_id"]:
             raise RuntimeError("Continuation insertion target changed")
+        if prior and _direct(stage) and "constraints/compute.vmExternalIpAccess" in str(
+            prior.get("error", {})
+        ):
+            stage["publisher_network"] = "cloud-nat"
     if resumed:
         check_isolation(cloud, stage)
     if stage.get("insert_operation") or stage.get("cpu_id"):
@@ -1076,7 +1097,8 @@ def _publisher_firewall(cloud, stage):
 
 def _gateway(cloud, record):
     stage = record["handoff"]
-    if _direct(stage):
+    if "publisher_network" in stage:
+        direct = _direct(stage)
         path = f"/regions/{stage['region']}/subnetworks/default"
         subnet = cloud.call(path)
         if _canonical(subnet.get("selfLink", "")) != _publisher_subnet(
@@ -1084,7 +1106,8 @@ def _gateway(cloud, record):
         ) or _canonical(subnet.get("network", "")) != _resource(record, DEFAULT_VPC):
             raise ValueError("Publisher subnet is outside the expected default VPC")
         _publisher_firewall(cloud, stage)
-        return {"subnet": _publisher_subnet(record)}
+        if direct:
+            return {"subnet": _publisher_subnet(record)}
     # Private Google Access alone cannot reach the Hub.
     policy = "existing" if record["nat"] == "existing" else "ephemeral"
     return network.ensure(cloud, record["handoff"]["region"], policy)
