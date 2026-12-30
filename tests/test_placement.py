@@ -220,14 +220,27 @@ class PricedPlacement(unittest.TestCase):
         self.assertEqual(text.getvalue().count("0.01000"), 2)
         self.assertEqual(len(report["ranked"]), 5)
 
-    def test_pins_skip_billing_for_both_worker_types(self):
+    def test_pins_include_rates_for_both_worker_types(self):
         self.recent.return_value = {WEST: 180}
         for kind in ("cpu", "gpu"):
             report = pricing.placement(self.cloud, Request(kind, "SPOT", 3600, WEST))
             self.assertEqual(self.plan.call_args.kwargs["regions"], (WEST,))
             self.assertEqual([r["region"] for r in report["ranked"]], [WEST])
-            self.assertEqual("latency_fallback" in report["ranked"][0], kind == "cpu")
-        self.prices.assert_not_called()
+            row = report["ranked"][0]
+            self.assertEqual(row["compute_usd_per_hour"], 0.01)
+            self.assertEqual(row["ssh_rtt_ms"], 180)
+            pinned = Request(kind, "SPOT", 3600, zone=WEST + "-b")
+            self.assertEqual(pricing.placement(self.cloud, pinned)["ranked"], [row])
+
+    def test_pinned_spot_requests_advice_only_for_selected_zone(self):
+        from vp.capacity_advisor import forecast
+
+        zone = WEST + "-a"
+        self.cloud.call.return_value = {}
+        forecast(self.cloud, Request("cpu", "SPOT", 3600, zone=zone), WEST, [zone])
+        self.cloud.call.assert_called_once()
+        policy = self.cloud.call.call_args.args[2]["distributionPolicy"]
+        self.assertEqual(policy["zones"], [{"zone": "zones/" + zone}])
 
     def test_gpu_plan_prices_and_groups_without_ssh(self):
         with patch.object(latency, "annotate", wraps=latency.annotate) as annotate:
