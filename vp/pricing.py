@@ -568,6 +568,10 @@ def placement(cloud, req, *, regions=None, refresh=False):
             probability = 0.5
         ms = row.get("ssh_rtt_ms", row.get("estimated_ssh_rtt_ms", 100))
         rate = row.get("compute_usd_per_hour", math.inf)
+        if req.nat == "auto" and row["network"]["create"]:
+            # Only a new gateway requires another IP. Private access can coexist with NAT.
+            # https://cloud.google.com/nat/pricing
+            rate += 0.005
         score = rate / probability * (1 + 0.15 * ms / (ms + 100)) if probability else math.inf
         return (
             score,

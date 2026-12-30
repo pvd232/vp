@@ -543,6 +543,9 @@ def _remote_tunnel(cloud, target, resource, *, plan):
         raise ValueError(
             "Worker identity changed or the attached service account differs."
         )
+    # A projectless SSH checkout may only have access to Google APIs.
+    # Verify internet egress before reserving a tunnel label.
+    network.egress(cloud, vm["zone"].rsplit("-", 1)[0], "existing")
     label = worker.prepare_tunnel(cloud, resource, vm=current, plan=plan)
     if plan:
         return vm, None

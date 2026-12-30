@@ -593,6 +593,21 @@ class ExampleInvocations(unittest.TestCase):
             placement.reset_mock()
         self.effects["leases.admit"].assert_not_called()
 
+    def test_network_follows_resolved_project_and_connection(self):
+        placement = self.effects["pricing.placement"]
+        for policy in ("auto", "private"):
+            for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
+                with self.assertRaises(SystemExit):
+                    self.launch_json("gpu", *flags, "--nat", policy, "--plan")
+        placement.assert_not_called()
+        self.effects["onboarding.repository"].return_value = None
+        for kind in ("cpu", "gpu"):
+            self.launch_json(kind, "--ssh", "--plan")
+            self.assertEqual(placement.call_args.args[1].nat, "auto")
+        self.effects["config.resolve"].return_value = replace(self.settings, nat="existing")
+        self.launch_json("gpu", "--ssh", "--plan")
+        self.assertEqual(placement.call_args.args[1].nat, "existing")
+
     def test_bare_network_defaults_and_location_overrides(self):
         """Keep pinned placements intact while allowing a forced NAT policy."""
         self.launch_json(
@@ -840,6 +855,7 @@ class ExampleInvocations(unittest.TestCase):
     def running_tunnel_worker(self):
         from vp.ownership import owner_id
 
+        self.egress = self.enterContext(patch("vp.network.egress"))
         owner = owner_id(self.cloud)
         vm = {
             "name": "vp-cpu-123-45",
@@ -855,6 +871,16 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["lifecycle.connection"].return_value = (vm, ["ssh"], ["-T"])
         self.effects["leases.admit"].side_effect = AssertionError("Unexpected launch")
         return vm
+
+    def test_tunnel_requires_internet_before_reservation(self):
+        vm = self.running_tunnel_worker()
+        self.cloud.call.return_value = vm
+        self.egress.side_effect = ValueError("No existing Cloud NAT")
+        with self.assertRaises(SystemExit):
+            self.launch_json("cpu", "--tunnel", "demo")
+        self.egress.assert_called_once_with(self.cloud, "us-west4", "existing")
+        self.cloud.call.assert_called_once_with("/zones/us-west4-a/instances/" + vm["name"])
+        self.effects["lifecycle.connection"].assert_not_called()
 
     def test_tunnel_only_attaches_and_repeats_without_relabeling(self):
         vm = self.running_tunnel_worker()

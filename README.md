@@ -6,9 +6,11 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 ## Quick start
 
-Preview a bare worker with `vp gpu --bare --ssh --plan` or `vp cpu --bare --ssh --plan`. These launches default to `--nat auto` unless the profile requires an existing gateway. VP prefers regions with Private Google Access on the default subnet, then ready managed gateways, then regions requiring a new gateway. It keeps live capacity advice separate from the seven-day subnet cache, which is scoped to the account, project and region. Use `--refresh` to refresh subnet settings and prices. VP checks the selected subnet again before creating a VM.
+Projectless SSH workers default to `--nat auto` unless the profile requires an existing gateway. Try `vp gpu --bare --ssh --plan` or `vp cpu --ssh --plan` outside Git. VP uses Private Google Access where enabled, otherwise it reuses a managed gateway or creates a temporary one. Automatic ranking adds the [hourly cost of a new NAT IP](https://cloud.google.com/nat/pricing) ($0.005) to compute before weighting availability and latency. It excludes traffic and per-VM gateway charges. USD/h and Cost show compute alone.
 
-Use `--region` or `--zone` to restrict placement. Compute Engine decides admission and supplies the error for a denied location. Private Google Access supports Google APIs such as Cloud Storage. For installations from the public internet, pass `--nat ephemeral` or use `--nat existing` to require a gateway. Project and tunnel launches retain their configured NAT policy.
+Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access without creating a gateway. This checks the live default subnet and leaves its settings untouched. It does not isolate workers from an existing gateway. Auto previews cache subnet settings by account, project and region for seven days. Use `--refresh` to refresh subnet settings and prices. VP rechecks the selected subnet before creating the VM.
+
+Private Google Access supports Google APIs such as Cloud Storage. For public package installs use `--nat ephemeral` or require a gateway with `--nat existing`. Project checkouts and tunnels retain their configured internet access. Use `--region` or `--zone` to restrict placement.
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 

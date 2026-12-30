@@ -89,6 +89,7 @@ EXAMPLES = {
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
         ("gpu --bare --ssh --refresh --plan", "Refresh subnet settings and GPU prices"),
+        ("gpu --bare --ssh --nat private --plan", "Only show zones with Private Google Access"),
         ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),
         ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two attached GPUs on your configured machine"),
         ("gpu --machine a3-highgpu-1g --region us-central1 --plan", "Preview a Google Cloud GPU machine type"),

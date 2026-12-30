@@ -500,8 +500,8 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--nat",
-            choices=("ephemeral", "existing", "auto"),
-            help="Bare SSH workers prefer Private Google Access (auto). Use ephemeral for managed internet access or existing to require a gateway.",
+            choices=("auto", "private", "ephemeral", "existing"),
+            help="Projectless SSH uses Private Google Access when available (auto). Use private to require it, ephemeral for managed internet access or existing to require a gateway.",
         )
         p.add_argument(
             "--refresh",
@@ -863,8 +863,6 @@ def dispatch(cli, args):
         args.image = args.image or args.image_arg
         if args.bare and (args.project or args.branch):
             cli.error("--bare excludes a project and branch")
-        if args.nat == "auto" and not args.bare:
-            cli.error("--nat auto requires --bare and a Google API-only workload")
         if args.kind == "cpu" and args.model == "FLEX_START":
             cli.error("Use --standard or --spot for a CPU.")
         if getattr(args, "flex_wait", None) is not None and args.model != "FLEX_START":
@@ -1055,12 +1053,11 @@ def _run_configured(cli, args, settings, repo, launching):
         args.model = args.model or ("SPOT" if options.get("spot", True) else "STANDARD")
         if args.model == "SPOT" and args.duration < 3600:
             cli.error("Spot leases require a duration of at least 1h")
-        if args.nat == "auto" and args.tunnel:
-            cli.error("Use --ssh with --nat auto. Tunnels require internet access.")
-        if args.bare and not args.tunnel and settings.nat == "ephemeral":
-            args.nat = args.nat or "auto"
-        else:
-            args.nat = args.nat or settings.nat
+        needs_internet = bool(args.project or args.tunnel)
+        if needs_internet and args.nat in ("auto", "private"):
+            cli.error(f"--nat {args.nat} requires a projectless SSH worker. Use --bare --ssh.")
+        if args.nat is None:
+            args.nat = settings.nat if needs_internet or settings.nat == "existing" else "auto"
         args.image = args.image or settings.image
         args.machine = getattr(args, "machine", None) or options.get("machine")
         if args.kind == "gpu":
@@ -1217,8 +1214,7 @@ def launch(args, cloud, directory):
         source = replace(source, bucket=name)
 
     def package(selected):
-        # Auto NAT can select a subnet with Google access only.
-        if selected and args.nat in ("existing", "ephemeral"):
+        if selected:
             selected = replace(selected, fetch_url=worker.fetch_url(selected))
         return selected, worker.package(directory, selected)
 
