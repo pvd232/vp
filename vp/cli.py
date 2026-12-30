@@ -1299,6 +1299,12 @@ def launch(args, cloud, directory):
         ):
             raise ValueError("Checkout changes the selected handoff identity")
         handoff = regional.load(cloud, path)
+        if not args.plan:
+            print(
+                f"Release publishes registered VIPER snapshots to public Hugging Face "
+                f"dataset {handoff['repository']}. Use --no-handoff to skip.",
+                file=sys.stderr,
+            )
     if handoff:
         regional.check_project(source)
         if args.plan:

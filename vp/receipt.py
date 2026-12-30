@@ -168,6 +168,9 @@ def emit(kind, lease, direct, *, as_json=False):
             )
         if saved := lease.get("restore"):
             field("Restored", saved_work(saved))
+    if stage := lease.get("handoff"):
+        field("Public dataset", f"https://huggingface.co/datasets/{stage['repository']}")
+        field("On release", "Publish registered VIPER snapshots through a regional CPU")
     if upload := lease.get("scp"):
         field("Data", f"{upload} · automatic downloads skipped")
     if key := lease.get("github_deploy_key"):
