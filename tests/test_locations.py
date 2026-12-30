@@ -131,7 +131,7 @@ class PlacementLocations(unittest.TestCase):
                 header, row = cli.plan_table(data)
                 self.assertEqual(
                     header.split(),
-                    "Rank Zones City Distance Latency Cost Obtainable Forecast NAT".split(),
+                    ["Rank", "Zones", "City", "Distance", "Latency", "Cost", "Obtainable", "Forecast", "NAT"],
                 )
                 self.assertEqual(row.split(), ["1", "us-east4-a", *["—"] * 6, "New"])
 
