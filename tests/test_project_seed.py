@@ -12,6 +12,94 @@ from unittest.mock import Mock, patch
 from vp import project, seed, worker
 
 
+class GitViperSeed(unittest.TestCase):
+    def setUp(self):
+        self.url = "https://github.com/example/viper.git"
+        self.pin = "a" * 40
+        self.files = {
+            "pyproject.toml": (
+                '[project]\nname = "rico"\n'
+                f'dependencies = ["viper-provenance[gcs,torch] @ git+{self.url}@{self.pin}"]\n'
+            ).encode(),
+            "uv.lock": (
+                '[[package]]\nname = "viper-provenance"\n'
+                f'source = {{ git = "{self.url}?rev={self.pin}#{self.pin}" }}\n'
+            ).encode(),
+            ".python-version": b"3.13",
+        }
+
+    def identity(self):
+        return seed.identity(Path("rico"), "HEAD", "rico", self.files)
+
+    def test_git_pin_uses_python_only_and_invalidates_on_revision_change(self):
+        marker = self.identity()
+        self.assertIsNone(marker["viper_revision"])
+        self.assertIsNone(marker["lean_tree"])
+        self.assertEqual(seed.builds(Path("rico"), marker), [])
+        for name in ("pyproject.toml", "uv.lock"):
+            self.files[name] = self.files[name].replace(self.pin.encode(), b"b" * 40)
+        updated = self.identity()
+        self.assertIsNotNone(updated)
+        self.assertNotEqual(marker, updated)
+
+    def test_only_matching_full_git_pins_enable_cache(self):
+        original = self.files.copy()
+        for name, old, new in (
+            ("pyproject.toml", self.pin, "main"),
+            ("pyproject.toml", self.pin, "abcdef0"),
+            ("pyproject.toml", "viper-provenance", "other"),
+            ("uv.lock", "#" + self.pin, "#" + "b" * 40),
+            ("uv.lock", self.url, self.url + "-other"),
+        ):
+            with self.subTest(name=name, old=old, new=new):
+                self.files = original.copy()
+                self.files[name] = original[name].replace(old.encode(), new.encode())
+                self.assertIsNone(self.identity())
+
+    def test_uv_source_pin(self):
+        self.files["pyproject.toml"] = (
+            '[project]\ndependencies = ["viper-provenance"]\n[tool.uv.sources]\n'
+            f'viper-provenance = {{ git = "{self.url}", rev = "{self.pin}" }}\n'
+        ).encode()
+        self.assertIsNone(self.identity()["viper_revision"])
+
+    def test_strict_python_claim_checks_layers_without_lean_or_sibling(self):
+        marker = self.identity()
+        with tempfile.TemporaryDirectory() as tmp:
+            disk = Path(tmp)
+            root = disk / "rico"
+            root.mkdir()
+            (disk / seed.MARKER).write_text(json.dumps(marker))
+
+            def checkout(repo, command, ref):
+                self.assertEqual(repo, root)
+                if command == "rev-parse":
+                    self.assertEqual(ref, "HEAD")
+                    return b"HEAD"
+                return self.files[ref.removeprefix("HEAD:")]
+
+            with (
+                patch.object(seed, "git", side_effect=checkout),
+                patch.object(
+                    seed, "seed_exists", side_effect=lambda p, kind: p.is_file()
+                ),
+                patch.object(
+                    seed, "seed_json", side_effect=lambda p: json.loads(p.read_bytes())
+                ),
+                patch.object(seed, "run") as run,
+            ):
+                layers = seed.layers(root, marker)
+                self.assertEqual(layers["lean"], {})
+                path = disk / seed.LAYERS
+                path.write_text(json.dumps(layers))
+                self.assertTrue(seed.claim(root, strict=True, seed=disk))
+                layers["python"]["lock"] = "wrong"
+                path.write_text(json.dumps(layers))
+                with self.assertRaisesRegex(ValueError, "layer identity"):
+                    seed.claim(root, strict=True, seed=disk)
+                run.assert_not_called()
+
+
 class ProjectSeed(unittest.TestCase):
     def test_seed_identity_ignores_experiments_but_tracks_lean_and_viper(self):
         manifest = (
