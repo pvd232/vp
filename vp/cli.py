@@ -45,6 +45,7 @@ from vp import (
     receipt,
     restore,
     seed,
+    telemetry,
     transfer,
     worker,
 )
@@ -783,6 +784,8 @@ def main():
     """Start the command with private files and one elapsed clock."""
     os.umask(0o077)
     cli, args = parse_cli(sys.argv[1:])
+    if args.kind in ("cpu", "gpu", "spot"):
+        telemetry.refresh()
     # The launcher and every setup subprocess must find the same SDK.
     sdk = str(Path.home() / "google-cloud-sdk/bin")
     path = os.environ.get("PATH", os.defpath)

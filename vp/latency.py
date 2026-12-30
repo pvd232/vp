@@ -10,6 +10,7 @@ from statistics import linear_regression, median
 from tempfile import NamedTemporaryFile
 
 from . import locations
+from .telemetry import estimates as shared_estimates
 
 TTL = 30 * 86400
 HALF_LIFE = 7 * 86400
@@ -109,11 +110,6 @@ def _recent(origin):
         if weights:
             result[region] = total / weights
     return result
-
-
-def shared_estimates(origin):
-    """Return cached destination region to RTT (ms) estimates for this origin."""
-    return {}
 
 
 def fit(pairs):
