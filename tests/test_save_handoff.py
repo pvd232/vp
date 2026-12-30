@@ -49,13 +49,13 @@ class RegionalMounts(unittest.TestCase):
         self.stub(
             "findmnt",
             """
-case ${!#} in
-    SOURCE) echo /dev/disk/by-id/google-vp-workspace ;;
-    MAJ:MIN,FSROOT) echo '8:1 /' ;;
-    TARGET,MAJ:MIN,FSROOT)
+case "$*" in
+    "-nro SOURCE -M $HOME/projects") echo /dev/disk/by-id/google-vp-workspace ;;
+    "-rn -M /mnt/vp-cache -o MAJ:MIN,FSROOT") echo '8:1 /' ;;
+    "-rnR -M $HOME/projects -o TARGET,MAJ:MIN,FSROOT")
         echo "$HOME/projects 8:2 /"
         if [[ -n $BINDS ]]; then echo "$BINDS"; fi ;;
-    TARGET) echo "$HOME/projects" ;;
+    "-rnR -M $HOME/projects -o TARGET") echo "$HOME/projects" ;;
     *) exit 2 ;;
 esac
 """,
