@@ -102,6 +102,13 @@ class EnvironmentTests(unittest.TestCase):
             environment.viper_settings({"viper_cloud": remote}),
             ("demo-bucket", "viper", "local"),
         )
+        self.assertEqual(
+            environment.viper_settings({
+                "viper_cloud": remote,
+                "storage": {"destination": "viper://my-lab/my-model"},
+            }),
+            ("demo-bucket", "viper", "viper://my_lab/my_model"),
+        )
         for prefix in ("../outside", "/outside", "some//path", "some/./path"):
             with self.subTest(prefix=prefix), self.assertRaises(ValueError):
                 environment.viper_settings({"viper_cloud": dict(remote, prefix=prefix)})
