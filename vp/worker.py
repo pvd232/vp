@@ -589,6 +589,7 @@ def tools():
         "project_seed.sh",
         "claim_cache.sh",
         "regional.sh",
+        "continuation.sh",
         "sync_environment.sh",
         "worker.sh",
     )
