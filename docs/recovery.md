@@ -72,7 +72,39 @@ startup scripts and provide a root-owned, non-editable VIPER installation at
 `/opt/vp-regional/bin/python`. Grant the separate CPU identity access to the
 specified secret version. Keep the GPU identity unable to read the secret,
 impersonate the CPU or modify its image and VM. Never put a token in this file.
-The CPU needs outbound HTTPS through Cloud NAT.
+
+### Publisher networking
+
+Reserve the JSON `service_account` exclusively for continuation publishers.
+For new handoff leases, only this CPU gets an ephemeral external IPv4 address
+for outbound HTTPS. The address can change on restart. GPU, tunnel and
+ordinary CPU networking stay unchanged. Existing leases without
+`handoff.publisher_network` keep their Cloud NAT policy. New leases record
+`external-ipv4` automatically. No JSON changes are needed.
+
+Before inserting or restarting a publisher, VP checks the project’s default
+VPC for `vp-publisher-deny-ingress-<SA_ID>`. Use the part of the email before
+`@` for `<SA_ID>`. For the example above the name is
+`vp-publisher-deny-ingress-vp-continuation`. The enabled rule must have
+direction `INGRESS`, priority `0`, source `0.0.0.0/0`, and deny protocol `all`.
+Its sole target is the full publisher service account email. Use no other
+selectors or allow entries. This blocks unsolicited IPv4 traffic including
+SSH and IAP. The publisher uses an IPv4-only interface without worker SSH tags.
+VP pins the default VPC and regional default subnet on the interface and
+checks subnet membership on every insertion, replacement and restart.
+It requires the deny rule in the effective VPC rules and inspects global
+and regional effective firewall policies. VP conservatively rejects any
+enabled policy ingress action other than deny or delegation, even if its
+selectors might exclude the publisher. An unreadable policy blocks launch.
+
+Allow the launcher to read the rule and subnet, use external IPs on that
+subnet and query effective policies with `compute.networks.getEffectiveFirewalls`
+and `compute.networks.getRegionEffectiveFirewalls`.
+An administrator can precreate the rule. Otherwise VP needs
+permission to create it, update the network policy and poll global operations.
+VP reads the rule back after creation and stops on a conflict or verification
+failure. It never overwrites a conflicting rule. Keep the rule in place
+across retries and releases because all publishers using the account share it.
 
 For handoff, the launcher needs project lookup and Policy Troubleshooter
 access. VP checks permissions without reading the token or changing IAM grants.

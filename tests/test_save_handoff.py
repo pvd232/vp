@@ -129,6 +129,14 @@ esac
 class RegionalCloud(Simulated):
     def __init__(self):
         super().__init__()
+        self.firewall = None
+        self.firewall_posts = []
+        self.subnet = {
+            "selfLink": self.link("/regions/asia-east1/subnetworks/default"),
+            "network": self.link("/global/networks/default"),
+        }
+        self.effective = {}
+        self.regional_effective = {}
         self.cpu_boot = self.work = self.cpu = self.bucket = None
         self.items = []
         self.access = {}
@@ -144,6 +152,30 @@ class RegionalCloud(Simulated):
         return f"https://www.googleapis.com/compute/v1/projects/{self.project}{path}"
 
     def call(self, path, method="GET", body=None, missing=False):
+        if path == "/regions/asia-east1/subnetworks/default":
+            return self.subnet
+        if path == "/global/networks/default/getEffectiveFirewalls":
+            return {"firewalls": [self.firewall], **self.effective}
+        if path.startswith(
+            "/regions/asia-east1/firewallPolicies/getEffectiveFirewalls?"
+        ):
+            from urllib.parse import parse_qs
+
+            if parse_qs(path.split("?")[1]) != {
+                "network": [self.link("/global/networks/default")]
+            }:
+                raise AssertionError(path)
+            return self.regional_effective
+        if path == "/global/firewalls" and method == "POST":
+            self.firewall_posts.append(body)
+            self.firewall = copy.deepcopy(body)
+            self.firewall.update(
+                selfLink=self.link(path + "/" + body["name"]),
+                network=self.link("/global/networks/default"),
+            )
+            return {"name": "firewall"}
+        if path == "/global/firewalls/vp-publisher-deny-ingress-vp-continuation":
+            return self.firewall
         if path == regional.TROUBLESHOOT:
             probe = body["accessTuple"]
             self.probes.append(probe)
@@ -237,6 +269,9 @@ class RegionalCloud(Simulated):
 
     def boot(self):
         self.cpu = copy.deepcopy(self.requests[-1][1])
+        self.cpu["networkInterfaces"][0]["network"] = self.link(
+            "/global/networks/default"
+        )
         self.cpu.update(id="99", status="TERMINATED", lastStartTimestamp="start")
         self.cpu["disks"][0]["source"] = self.link(
             f"/zones/{ZONE}/disks/" + self.cpu["name"]
@@ -322,7 +357,20 @@ class Regional(unittest.TestCase):
         self.assertEqual(cpu["disks"][1]["source"], stage["source"])
         self.assertNotIn("onHostMaintenance", cpu["scheduling"])
         self.assertEqual(cpu["scheduling"]["instanceTerminationAction"], "STOP")
-        self.assertNotIn("accessConfigs", cpu["networkInterfaces"][0])
+        self.assertNotIn("tags", cpu)
+        self.assertEqual(
+            cpu["networkInterfaces"],
+            [
+                {
+                    "network": "projects/example-project/global/networks/default",
+                    "subnetwork": "projects/example-project/regions/asia-east1/subnetworks/default",
+                    "stackType": "IPV4_ONLY",
+                    "accessConfigs": [
+                        {"name": "External NAT", "type": "ONE_TO_ONE_NAT"}
+                    ],
+                }
+            ],
+        )
         script = attribute(cpu, "startup-script")
         self.assertIn("VIPER_HF_TOKEN_SECRET=" + OPTIONS["token_secret"], script)
         self.assertIn(
@@ -338,6 +386,194 @@ class Regional(unittest.TestCase):
         self.release()
         self.assertEqual(len(self.cloud.requests), 1)
         self.save.assert_called_once()
+
+    def test_publisher_firewall_and_no_gateway(self):
+        stage = self.launch()["handoff"]
+        self.assertEqual(stage["publisher_network"], "external-ipv4")
+        self.assertNotIn("accessConfigs", self.cloud.vm["networkInterfaces"][0])
+        self.assertIsNone(self.cloud.firewall)
+        network.ensure.reset_mock()
+        self.release()
+        self.assertEqual(
+            self.cloud.firewall_posts,
+            [
+                {
+                    "name": "vp-publisher-deny-ingress-vp-continuation",
+                    "network": "projects/example-project/global/networks/default",
+                    "direction": "INGRESS",
+                    "priority": 0,
+                    "disabled": False,
+                    "targetServiceAccounts": [OPTIONS["service_account"]],
+                    "sourceRanges": ["0.0.0.0/0"],
+                    "denied": [{"IPProtocol": "all"}],
+                }
+            ],
+        )
+        self.cloud.boot()
+        self.release()
+        self.assertIn("restart", self.cloud.events)
+        self.assertEqual(len(self.cloud.firewall_posts), 1)
+        network.ensure.assert_not_called()
+
+    def test_firewall_readback_blocks_insert_and_rejects_drift(self):
+        self.launch()
+        original = self.cloud.wait
+
+        def wait(scope, op, **kwargs):
+            if scope == "/global":
+                self.cloud.firewall["disabled"] = True
+            return original(scope, op, **kwargs)
+
+        with (
+            patch.object(self.cloud, "wait", side_effect=wait),
+            self.assertRaisesRegex(ValueError, "firewall"),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.cloud.firewall["disabled"] = False
+        for change in (
+            {"name": "other"},
+            {
+                "selfLink": "projects/other/global/firewalls/"
+                + self.cloud.firewall["name"]
+            },
+            {"network": "projects/other/global/networks/default"},
+            {"priority": 1},
+            {"direction": "EGRESS"},
+            {"sourceRanges": ["10.0.0.0/8"]},
+            {"destinationRanges": ["10.0.0.0/8"]},
+            {"targetServiceAccounts": [self.cloud.service_account]},
+            {"targetTags": ["other"]},
+            {"allowed": [{"IPProtocol": "tcp"}]},
+            {"denied": [{"IPProtocol": "tcp"}]},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(self.cloud.firewall, change),
+                self.assertRaisesRegex(ValueError, "firewall"),
+            ):
+                self.release()
+        self.assertFalse(self.cloud.requests)
+        self.assertEqual(len(self.cloud.firewall_posts), 1)
+
+    def test_publisher_subnet_checked_on_insert_replacement_and_restart(self):
+        self.launch()
+        wrong = self.cloud.link("/global/networks/other")
+        with (
+            patch.dict(self.cloud.subnet, network=wrong),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertFalse(self.cloud.requests)
+        self.release()
+        self.cloud.insertion.update(status="DONE", error={"message": "stockout"})
+        with (
+            patch.dict(self.cloud.subnet, network=wrong),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertEqual(len(self.cloud.requests), 1)
+        self.release()
+        self.cloud.boot()
+        with (
+            patch.dict(self.cloud.subnet, selfLink="other"),
+            self.assertRaisesRegex(ValueError, "subnet"),
+        ):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+
+    def test_effective_policies_checked_before_insert_and_restart(self):
+        self.launch()
+        with (
+            patch.dict(self.cloud.effective, firewalls=[]),
+            self.assertRaisesRegex(ValueError, "not effective"),
+        ):
+            self.release()
+        override = {"rules": [{"direction": "INGRESS", "action": "allow"}]}
+        for scope in (self.cloud.effective, self.cloud.regional_effective):
+            for policy in (override, {}, {"rules": [{}]}):
+                with (
+                    patch.dict(scope, firewallPolicys=[policy]),
+                    self.assertRaisesRegex(ValueError, "firewall"),
+                ):
+                    self.release()
+        self.assertFalse(self.cloud.requests)
+        self.cloud.effective["firewallPolicys"] = [
+            {
+                "rules": [
+                    {"direction": "INGRESS", "action": "goto_next"},
+                    {"direction": "EGRESS", "action": "allow"},
+                    {"direction": "INGRESS", "action": "deny"},
+                ]
+            }
+        ]
+        self.release()
+        self.cloud.boot()
+        self.cloud.regional_effective["firewallPolicys"] = [override]
+        with self.assertRaisesRegex(ValueError, "firewall"):
+            self.release()
+        self.assertNotIn("restart", self.cloud.events)
+
+    def test_publisher_resume_rechecks_firewall_and_interface(self):
+        self.launch()
+        self.release()
+        self.cloud.boot()
+        for status in ("RUNNING", "TERMINATED"):
+            self.cloud.cpu["status"] = status
+            with (
+                patch.dict(self.cloud.firewall, priority=100),
+                self.assertRaisesRegex(ValueError, "firewall"),
+            ):
+                self.release()
+        nic = self.cloud.cpu["networkInterfaces"][0]
+        for change in (
+            {"network": "projects/other/global/networks/default"},
+            {"subnetwork": "projects/other/regions/asia-east1/subnetworks/default"},
+            {"accessConfigs": []},
+            {"accessConfigs": nic["accessConfigs"] * 2},
+            {"accessConfigs": [{"name": "External NAT", "type": "OTHER"}]},
+            {"stackType": "IPV4_IPV6"},
+            {"ipv6AccessConfigs": [{}]},
+        ):
+            with (
+                self.subTest(change=change),
+                patch.dict(nic, change),
+                self.assertRaises(RuntimeError),
+            ):
+                self.release()
+        self.assertNotIn("restart", self.cloud.events)
+        self.cloud.firewall = None
+        self.release()
+        self.assertEqual(len(self.cloud.firewall_posts), 2)
+        self.assertIn("restart", self.cloud.events)
+
+    def test_publisher_rejects_unknown_mode_and_wrong_identity_before_creation(self):
+        record = self.launch()
+        for change in (
+            {"publisher_network": "unknown"},
+            {"service_account": "vp-continuation@other.iam.gserviceaccount.com"},
+            {"gpu_account": OPTIONS["service_account"]},
+        ):
+            with patch.dict(record["handoff"], change), self.assertRaises(ValueError):
+                regional._gateway(self.cloud, record)
+        self.assertIsNone(self.cloud.firewall)
+
+    def test_unmarked_lease_keeps_private_publisher_on_nat(self):
+        record = self.launch()
+        del record["handoff"]["publisher_network"]
+        record["nat"] = "existing"
+        leases.save(record)
+        network.ensure.reset_mock()
+        self.release()
+        network.ensure.assert_called_once_with(self.cloud, "asia-east1", "existing")
+        self.cloud.boot()
+        nic = self.cloud.cpu["networkInterfaces"][0]
+        self.assertNotIn("accessConfigs", nic)
+        with patch.dict(nic, accessConfigs=[{}]), self.assertRaises(RuntimeError):
+            self.release()
+        self.release()
+        self.assertEqual(network.ensure.call_count, 2)
+        self.assertIsNone(self.cloud.firewall)
 
     def test_stage_rejects(self):
         record = self.launch()
