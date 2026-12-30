@@ -20,13 +20,17 @@ from vp.recovery import _git
 HOST_KEY = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 
 
-def github_origin(repo):
+def local_origin(repo):
     """Read the checkout URL without resolving URL rewrites."""
-    value = (
+    return (
         _git(repo, "config", "--local", "--default", "", "--get", "remote.origin.url")
         .decode()
         .strip()
     )
+
+
+def github_origin(repo):
+    value = local_origin(repo)
     return value if "github.com" in value.lower() else ""
 
 
@@ -147,11 +151,12 @@ def verified_refs(repo, repository, launch_branch):
     return refs
 
 
-def publish(repo, slug, branch, commit):
+def publish(repo, slug, branch, commit, *, transport=None):
     """Push one immutable object without force, then verify the exact remote tip."""
     ref = "refs/heads/" + branch
+    transport = transport or _transport
     try:
-        _transport(
+        transport(
             repo,
             slug,
             "push",
@@ -159,7 +164,7 @@ def publish(repo, slug, branch, commit):
             "--recurse-submodules=no",
             f"{commit}:{ref}",
         )
-        remote = _transport(repo, slug, "ls-remote", "--refs", ref)
+        remote = transport(repo, slug, "ls-remote", "--refs", ref)
     except ValueError as exc:
         raise RuntimeError(
             "GitHub push or verification failed. Check GitHub access and branch divergence."
@@ -169,6 +174,28 @@ def publish(repo, slug, branch, commit):
             "GitHub branch changed during save. Check the remote before retrying."
         )
     _git(repo, "update-ref", "refs/remotes/origin/" + branch, commit)
+
+
+def publishable_changes(repo, parent, tree):
+    """Apply the same credential checks to worker saves and launcher replays."""
+    changes = recovery._changes(repo, parent, tree)
+    if not changes:
+        return False
+    for name in changes:
+        if recovery.PRIVATE_NAME.search(name) or Path(name).name in {
+            ".env",
+            ".netrc",
+            ".git-credentials",
+        }:
+            raise ValueError("Potential credential path in Git changes")
+    added = _git(repo, *recovery.PATCH, "-U0", parent, tree, "--")
+    if any(
+        recovery.PRIVATE_DATA.search(line[1:])
+        for line in added.splitlines()
+        if line.startswith(b"+")
+    ):
+        raise ValueError("Potential credential in Git changes")
+    return True
 
 
 @dataclass
@@ -219,8 +246,7 @@ class Sync:
         _, _, self.tree, _ = recovery._replay(
             repo, archive, info["base"], isolated=False, checkout=False
         )
-        changes = recovery._changes(repo, self.parent, self.tree)
-        if not changes:
+        if not publishable_changes(repo, self.parent, self.tree):
             if _git(repo, "diff", "--cached", "--name-only") or _git(
                 repo, "diff", "--name-only"
             ):
@@ -229,20 +255,6 @@ class Sync:
                 )
             self.commit = self.parent
             return
-        for name in changes:
-            if recovery.PRIVATE_NAME.search(name) or Path(name).name in {
-                ".env",
-                ".netrc",
-                ".git-credentials",
-            }:
-                raise ValueError("Potential credential path in Git changes")
-        added = _git(repo, *recovery.PATCH, "-U0", self.parent, self.tree, "--")
-        if any(
-            recovery.PRIVATE_DATA.search(line[1:])
-            for line in added.splitlines()
-            if line.startswith(b"+")
-        ):
-            raise ValueError("Potential credential in Git changes")
         self.commit = (
             _git(
                 repo,
