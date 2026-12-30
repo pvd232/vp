@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from inspect import signature
 from pathlib import Path
 
@@ -43,6 +43,10 @@ def launch_root():
     """A uv tool upgrade moves the executable, never the worker launch files."""
     worker = Path.home() / "tools/vp"
     return worker if (worker / "launch-project").is_file() else ROOT
+
+
+def private_project():
+    return (launch_root() / "private-project").is_file()
 
 
 def wait():
@@ -106,8 +110,13 @@ def previous_save(cloud, bucket, scope, vm, signature, *, pending=False):
         return None
     item = cloud.call(f"{STORAGE}/{bucket}/o/" + key.replace("/", "%2F"), missing=True)
     if item and item.get("md5Hash") == checksum:
+        queued = (item.get("metadata") or {}).get("vp-publish") == "pending"
+        if pending and private_project() and not queued:
+            return None
         return PendingCheckpoint(
-            "unchanged · Save ID: " + restore.recovery_id(key),
+            "unchanged · Save ID: "
+            + restore.recovery_id(key)
+            + (" · GitHub pending " + restore.recovery_id(key) if queued else ""),
             key,
             signature,
             checksum,
@@ -195,25 +204,31 @@ def backup(
                 raise ValueError("Checkout origin differs from the launch repository")
             branch = active
             repository = restore.repository_id(origin, repo.name, branch)
-    if automatic and not dry_run:
+    private = private_project()
+    if (automatic or private) and not dry_run:
         vm, _ = metadata("instance/name")
-        captured = (recovery.state(repo), recovery.pointers(repo))
-        sources = recovery.new_sources(repo, captured[1])
+        captured = captured or (recovery.state(repo), recovery.pointers(repo))
+        sources = sources or recovery.new_sources(repo, captured[1])
         signature = fingerprint(captured, sources)
         if captured[0][0] != branch:
             raise ValueError("Branch changed during checkpoint")
-        if sources[1] == 0 and (
-            prior := previous_save(
-                cloud,
-                bucket,
-                restore.prefix(owner, repository, revision),
-                vm,
-                signature,
+        if (
+            automatic
+            and sources[1] == 0
+            and (
+                prior := previous_save(
+                    cloud,
+                    bucket,
+                    restore.prefix(owner, repository, revision),
+                    vm,
+                    signature,
+                )
             )
         ):
             return prior.message
         if (
             sync
+            and not (private and automatic)
             and sources[1] == 0
             and (
                 pending := previous_save(
@@ -229,6 +244,10 @@ def backup(
             # Retry the same commit without uploading a second recovery object.
             sync.target(repo, launch_repository, launch_branch)
             if sync.slug:
+                if private:
+                    pending = replace(
+                        pending, message=f"saved · {pending.ident} · gs://{bucket}"
+                    )
                 sync.branch, sync.commit = branch, captured[0][1]
                 return pending
     with tempfile.TemporaryDirectory(dir=Path.home()) as tmp:
@@ -252,16 +271,36 @@ def backup(
                 sync.prepare(
                     repo, archive, info, launch_repository, launch_branch, dry_run
                 )
+                if private and not sync.slug:
+                    origin = git_sync.local_origin(repo)
+                    if (
+                        restore.repository_id(origin, repo.name, launch_branch)
+                        != launch_repository
+                    ):
+                        raise ValueError(
+                            "Checkout origin differs from the launch repository"
+                        )
             except (ValueError, OSError, subprocess.SubprocessError) as exc:
                 sync.error = str(exc)
             if dry_run and sync.slug:
-                counts += f" · GitHub {sync.branch} (would sync)"
+                action = "queue for launcher" if private else "sync"
+                counts += f" · GitHub {sync.branch} (would {action})"
         if dry_run:
             if sync and sync.error:
                 raise ValueError(sync.error)
             restore.prefix(owner, repository, revision)
             return f"preview · {counts} · gs://{bucket}"
         vm, _ = metadata("instance/name")
+        attributes = {}
+        if sync and sync.commit:
+            attributes["vp-head"] = sync.commit
+            if private:
+                # The archive replays the tree, but commit-tree also includes
+                # the worker identity and timestamp. Preserve the exact object.
+                if sync.commit != sync.parent:
+                    raw = recovery._git(repo, "cat-file", "commit", sync.commit)
+                    attributes["vp-commit"] = base64.urlsafe_b64encode(raw).decode()
+                attributes["vp-publish"] = "pending"
         key = restore.object_key(owner, repository, revision, vm, archive)
         target = f"gs://{bucket}/{key}"
         progress.stage("Uploading the recovery archive")
@@ -272,8 +311,11 @@ def backup(
                 "cp",
                 "--if-generation-match=0",
                 *(
-                    [f"--custom-metadata=vp-head={sync.commit}"]
-                    if sync and sync.commit
+                    [
+                        "--custom-metadata="
+                        + ",".join(f"{k}={v}" for k, v in attributes.items())
+                    ]
+                    if attributes
                     else []
                 ),
                 f"--account={cloud.service_account}",
@@ -309,6 +351,12 @@ def backup(
             ).decode()
         ):
             raise RuntimeError(f"Could not verify {target}")
+        if (
+            private
+            and attributes
+            and not attributes.items() <= (obj.get("metadata") or {}).items()
+        ):
+            raise RuntimeError(f"Could not verify pending GitHub metadata for {target}")
     ident = restore.recovery_id(key)
     result = f"saved · {ident} · {counts} · gs://{bucket}"
     complete = info.get("skipped", 0) == 0
@@ -321,13 +369,13 @@ def backup(
     if sync and sync.commit and complete:
         try:
             sync.install(repo, captured)
-            if automatic:
+            if automatic or private:
                 signature = fingerprint(
                     ((sync.branch, sync.commit, b"", b""), captured[1]), ({}, 0)
                 )
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             sync.error = str(exc)
-    if automatic:
+    if automatic or (private and sync and sync.commit and complete and not sync.error):
         return PendingCheckpoint(result, key, signature, obj["md5Hash"], complete)
     return result
 
@@ -348,7 +396,8 @@ def recovery_inputs(repo):
         # already holds its exact tip. Never trust stale origin tracking refs.
         verified = {}
         if (
-            git_sync.github_origin(repo)
+            not private_project()
+            and git_sync.github_origin(repo)
             and (launch_root() / "launch-project").read_text().strip()
         ):
             repository, _ = metadata("instance/attributes/vp-repository")
@@ -493,7 +542,9 @@ def publications(
     return result.stdout.strip()
 
 
-def save_project(project, *, dry_run=False, automatic=False, emergency=False):
+def save_project(
+    project, *, dry_run=False, automatic=False, emergency=False, remote=False
+):
     """The same project snapshot for manual save, release and preemption."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", project):
         raise ValueError("Invalid launch project")
@@ -599,7 +650,15 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
         installed = (
             sync.commit and not sync.error and not saved.startswith("partial · ")
         )
-        if installed:
+        queued = installed and private_project()
+        if queued:
+            record_checkpoint(checkpoint, pending=True)
+            saved += f" · GitHub pending {checkpoint.ident}"
+            if remote:
+                saved += f" {sync.slug} {sync.branch} {sync.commit} {checkpoint.key}"
+        elif private_project() and not sync.slug and remote and not dry_run:
+            saved += " · GCS only"
+        elif installed:
             progress.stage("Pushing and verifying the GitHub branch")
             try:
                 git_sync.publish(repo, sync.slug, sync.branch, sync.commit)
@@ -637,7 +696,7 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
                     notify(failure)
                 return failure
             raise RuntimeError(failure)
-        if installed:
+        if installed and not queued:
             # A later verified push of this branch also publishes earlier commits.
             with (launch_root() / "checkpoint.lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -653,7 +712,7 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
                         and recovery._branch(repo) == sync.branch
                     ):
                         marker.unlink()
-        if checkpoint:
+        if checkpoint and automatic:
             if checkpoint.complete:
                 try:
                     if not record_checkpoint(checkpoint):
@@ -669,6 +728,8 @@ def save_project(project, *, dry_run=False, automatic=False, emergency=False):
                     if sync.commit and checkpoint.complete
                     else ""
                 )
+                if queued:
+                    github = f" GitHub pending {checkpoint.ident}."
                 notify(f"{status}. {archive} (current branch only).{github}")
         elif emergency and saved.startswith("unchanged"):
             notify(saved)
@@ -724,8 +785,58 @@ def save_here(*, dry_run=False, instance_id=None, automatic=False, emergency=Fal
             raise RuntimeError("Found a checkout without a configured launch project")
         project = checkouts[0].parent.name
     return save_project(
-        project, dry_run=dry_run, automatic=automatic, emergency=emergency
+        project,
+        dry_run=dry_run,
+        automatic=automatic,
+        emergency=emergency,
+        remote=bool(instance_id and not automatic),
     )
+
+
+def acknowledged(root, key, checksum):
+    """A retry from a different launcher cannot remove the local marker."""
+    if not private_project():
+        return False
+    bucket = (root / "launch-bucket").read_text().strip()
+    if not valid_bucket_name(bucket) or not re.fullmatch(
+        r"vp/recovery/[0-9a-f]{32}/[0-9a-f]{32}/[0-9a-f-]+/[a-z0-9-]+\.tar\.gz", key
+    ):
+        return False
+    obj = Cloud().call(f"{STORAGE}/{bucket}/o/" + key.replace("/", "%2F"), missing=True)
+    return bool(
+        obj
+        and obj.get("md5Hash") == checksum
+        and (obj.get("metadata") or {}).get("vp-publish") == "verified"
+    )
+
+
+def confirm_save(instance, ident):
+    """Recheck the live checkout after the launcher's GitHub round trip."""
+    if metadata("instance/id")[0] != instance or not private_project():
+        raise RuntimeError("Worker identity changed")
+    root = launch_root()
+    repo = Path.home() / "projects" / (root / "launch-project").read_text().strip()
+    revision = (root / "launch-revision").read_text().strip()
+    bucket = (root / "launch-bucket").read_text().strip()
+    journals = set((repo / ".viper/publications").glob("*/operation.json"))
+    plan = publications(
+        repo, dry_run=True, revision=revision, bucket=bucket, require_complete=True
+    )
+    if re.search(r"\b[1-9][0-9]* (pending|to retry)\b", plan):
+        raise RuntimeError("VIPER publications still incomplete")
+    with (root / "checkpoint.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        signature, key, _ = (root / "pending-github").read_text().splitlines()
+        captured, operations, sources = recovery_inputs(repo)
+        if (
+            restore.recovery_id(key) != ident
+            or {repo / path for path in operations} != journals
+            or fingerprint(captured, sources) != signature
+        ):
+            raise RuntimeError(
+                "Project changed during GitHub publication. Retry saving."
+            )
+        os.replace(root / "pending-github", root / "last-checkpoint")
 
 
 def rescue(project):
@@ -762,6 +873,10 @@ def rescue(project):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--confirm-save":
+        confirm_save(*sys.argv[2:])
+        print("verified")
+        sys.exit(0)
     if len(sys.argv) == 3 and sys.argv[1] == "--check-bucket":
         try:
             check_recovery_bucket(Cloud(), sys.argv[2], worker=True)

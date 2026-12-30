@@ -924,7 +924,7 @@ def local_name():
     return name
 
 
-def save_one(cloud, vm, *, dry_run=False, mode=None):
+def save_one(cloud, vm, *, dry_run=False, mode=None, record=None):
     """Contact an exact running instance while preserving the user's SSH aliases."""
     from .preempt import save_here
 
@@ -943,8 +943,13 @@ def save_one(cloud, vm, *, dry_run=False, mode=None):
             return save_notifications(mode, ident)
         return save_here(dry_run=dry_run, instance_id=ident)
     ssh, flags = ssh_route(cloud, vm)
+    if record is None and not mode and not dry_run:
+        record = local(cloud, vm)
+    private = ((record or {}).get("network") or {}).get("private_google_access")
     if (
-        not mode
+        record
+        and not private
+        and not mode
         and not dry_run
         and getattr(getattr(cloud, "settings", None), "ssh_forward_agent", False)
         is True
@@ -981,12 +986,43 @@ def save_one(cloud, vm, *, dry_run=False, mode=None):
         "preview · " if dry_run else ("saved · ", "partial · saved · ")
     ):
         raise RuntimeError(f"Unexpected save response from {name}")
+    if not mode and not dry_run and message.startswith("saved · "):
+        if " · GitHub pending " in message:
+            from . import publisher
+
+            save_id = message.split(" · ")[1]
+            if not private or not re.fullmatch("[a-f0-9]{12}", save_id):
+                raise RuntimeError("GitHub pending. Retry from the original launcher.")
+            try:
+                message = publisher.finish(cloud, record, message)
+            except ERRORS as exc:
+                raise RuntimeError(
+                    f"GitHub pending {save_id}. Retry with vp save pending {save_id}. {exc}"
+                ) from exc
+            command = (
+                f'test "$(hostname -s)" = {name} && '
+                f'exec /usr/bin/python3 -IB "$HOME/tools/vp/vp/preempt.py" --confirm-save {ident} {save_id}'
+            )
+            check = subprocess.run(
+                [*ssh, "--verbosity=error", "--command=" + command, *flags],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            if check.returncode or check.stdout.strip() != "verified":
+                raise RuntimeError(
+                    f"Save {save_id} published but worker state could not be confirmed. Retry saving."
+                )
+        elif private and " · GCS only" not in message:
+            raise RuntimeError("Missing private save publication receipt")
     return message
 
 
 def save_notifications(mode, instance_id=None):
     """Apply a persistent preference to this worker without taking a snapshot."""
-    from .preempt import launch_root
+    from .preempt import acknowledged, launch_root
     from .restore import recovery_id
 
     if instance_id and metadata.read("instance/id")[0] != instance_id:
@@ -1003,10 +1039,10 @@ def save_notifications(mode, instance_id=None):
     message = f"Periodic saves every 5 minutes · notifications {setting}"
     if mode == "status":
         try:
-            _, pending, _ = (root / "pending-github").read_text().splitlines()
+            _, pending, checksum = (root / "pending-github").read_text().splitlines()
         except (FileNotFoundError, ValueError):
             pending = None
-        if pending:
+        if pending and not acknowledged(root, pending, checksum):
             message += f" · GitHub pending {recovery_id(pending)}"
         try:
             _, key, _ = (root / "last-checkpoint").read_text().splitlines()
@@ -1065,7 +1101,9 @@ def save_before_release(cloud, record, name):
     leases.verify(record, vm, disk, project=cloud.project, owner=owner)
     leases.verify_cache_disk(cloud, record)
     try:
-        result = save_one(cloud, dict(vm, zone=record["zone"]))
+        result = save_one(cloud, dict(vm, zone=record["zone"]), record=record)
+        if " · GitHub pending " in result:
+            raise RuntimeError(result)
         if result.startswith("partial · "):
             raise RuntimeError(
                 f"{receipt.save(role(name), result)}\nPreserve the remaining files or ignore disposable files before release."
