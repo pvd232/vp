@@ -45,8 +45,8 @@ from vp import (
     receipt,
     restore,
     seed,
-    telemetry,
     ssh_config,
+    telemetry,
     transfer,
     worker,
 )

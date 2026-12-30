@@ -6,6 +6,7 @@ import threading
 import time
 from http.client import HTTPException
 from pathlib import Path
+from statistics import median
 from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 
@@ -16,18 +17,19 @@ CACHE = Path.home() / ".cache/vp/regional-rtt"
 ERRORS = (OSError, HTTPException, ValueError, TypeError, OverflowError, RecursionError)
 
 
-def source():
+def source(point=None):
     if os.getenv("VP_TELEMETRY") == "0":
         return None
-    point = locations.origin(False)
+    point = point or locations.origin(False)
     if point:
-        return min(locations.REGIONS, key=lambda r: locations.miles(point, locations.REGIONS[r]))
+        return min(
+            locations.REGIONS,
+            key=lambda r: locations.miles(point, locations.REGIONS[r]),
+        )
 
 
 def publish(region, samples):
     """Called only by the detached, verified SSH sampler."""
-    from statistics import median
-
     if region not in locations.REGIONS or not (start := source()):
         return
     ms = round(median(samples))
@@ -38,13 +40,13 @@ def publish(region, samples):
         with urlopen(f"{ENDPOINT}/{start}", data=data, timeout=4):
             pass
     except ERRORS:
-        pass
+        return
+    _refresh(start)
 
 
 def estimates(origin):
-    if os.getenv("VP_TELEMETRY") == "0":
+    if not (start := source(origin)):
         return {}
-    start = min(locations.REGIONS, key=lambda r: locations.miles(origin, locations.REGIONS[r]))
     path = CACHE / start
     try:
         if 0 <= time.time() - path.stat().st_mtime < 86400:
