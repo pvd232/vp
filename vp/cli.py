@@ -1217,7 +1217,7 @@ def _run_configured(cli, args, settings, repo, launching):
         report = compare(cloud, args.resource, args.region, args.refresh, machine_type=args.machine, accelerator=args.gpu, accelerator_count=args.count)
         report = locations.annotate(report, worker=bool(lifecycle.local_name()))
         print(json.dumps(report, indent=2) if args.json else table(report))
-        if "pricing_error" in report:
+        if args.json and "pricing_error" in report:
             print(report["pricing_error"], file=sys.stderr)
         return
     if args.kind == "nat":
@@ -1467,7 +1467,9 @@ def launch(args, cloud, directory):
             report["tunnel"] = "planned"
         report.update(details)
         if "pricing_error" in report and not (args.plan and args.json):
-            status = "incomplete" if req.workload else "unavailable"
+            status = "incomplete" if req.workload or any(
+                "compute_usd_per_hour" in row for row in report["ranked"]
+            ) else "unavailable"
             print(
                 f"{args.kind.upper()} prices {status}. {report['pricing_error']}",
                 file=sys.stderr,

@@ -29,7 +29,7 @@ from .cloud import ApiError
 CATALOG = "https://cloudbilling.googleapis.com/v1/services/6F81-5844-456A/skus"
 FRESH_SECONDS = 3600
 FALLBACK_SECONDS = 24 * FRESH_SECONDS
-CACHE = Path.home() / ".cache/vp/compute-usd-v4.json"
+CACHE = Path.home() / ".cache/vp/compute-usd-v5.json"
 PRICING = "https://cloud.google.com/products/compute/pricing/"
 SPOT = "https://cloud.google.com/spot-vms/pricing"
 # Provider pricing pages, rather than a list of shapes or SKU identifiers.
@@ -179,8 +179,14 @@ def accelerator_key(name):
     )
 
 
+# Compute Engine exposes two guest CPUs on every E2 shared-core size.
+# https://cloud.google.com/compute/docs/general-purpose-machines#e2_shared-core
+E2_CORES = {"micro": 0.25, "small": 0.5, "medium": 1}
+N1_SHARED = {"F1Micro": "f1-micro", "G1Small": "g1-small"}
+
+
 def component_rates(skus):
-    """Read unambiguous public attached-GPU and balanced-disk rates."""
+    """Read unambiguous public machine, GPU and disk rates."""
     observed = {}
     for sku in skus:
         title = sku["description"].partition(" running in ")[0].partition(" in ")[0]
@@ -196,6 +202,9 @@ def component_rates(skus):
             continue
         if title == "Balanced PD Capacity" and usage == "OnDemand":
             key, model, unit = "pd-balanced", "disk", "GiBy.mo"
+        elif category.get("resourceGroup") in N1_SHARED:
+            key = N1_SHARED[category["resourceGroup"]]
+            unit = "h"
         elif host := re.fullmatch(
             r"([a-z0-9]+) (?:(Predefined|Custom) )?Instance (Core|Ram)",
             name,
@@ -289,9 +298,14 @@ def component_quote(machine, shape, region, model, prices):
             return slices.pop()
         if slices:
             return None
+    cpus = shape.get("guestCpus")
+    size = variant.removeprefix("custom-").split("-")[0]
+    if family == "e2" and size in E2_CORES:
+        cpus = E2_CORES[size]
+    elif shape.get("isSharedCpu"):
+        return None
     if (
-        shape.get("isSharedCpu")
-        or shape.get("bundledLocalSsds")
+        shape.get("bundledLocalSsds")
         or shape.get("scratchDisks")
         or machine.endswith("-ext")
     ):
@@ -304,11 +318,11 @@ def component_quote(machine, shape, region, model, prices):
     if (
         len(core) != 1
         or len(ram) != 1
-        or not shape.get("guestCpus")
+        or not cpus
         or not shape.get("memoryMb")
     ):
         return None
-    total = core.pop() * shape["guestCpus"] + ram.pop() * shape["memoryMb"] / 1024
+    total = core.pop() * cpus + ram.pop() * shape["memoryMb"] / 1024
     for gpu in gpus:
         value = rate(
             "-".join(accelerator_key(gpu["guestAcceleratorType"].rsplit("/", 1)[-1]))
@@ -384,12 +398,14 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
         merge(source(SPOT, lambda: provider_table(cloud, SPOT)))
     # A GPU machine's published total already includes its CPU, RAM, GPU and
     # bundled storage. For attached GPUs, the base machine is priced separately.
-    remaining = {
+    hosts = {
         (key[0] if isinstance(key, tuple) else key, region, model)
         for key, region, model in requests
-        if (key[0] if isinstance(key, tuple) else key) in predefined
-        and model
-        not in rates.get(key[0] if isinstance(key, tuple) else key, {}).get(region, {})
+    }
+    remaining = {
+        (machine, region, model)
+        for machine, region, model in hosts
+        if machine in predefined and model not in rates.get(machine, {}).get(region, {})
     }
     attached = any(isinstance(key, tuple) for key, _, _ in requests)
     if kind == "gpu" and not attached:
@@ -405,15 +421,15 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
         prices = source(url, lambda url=url: provider_table(cloud, url))
         merge(prices)
         remaining = {item for item in remaining if item[0] not in prices}
+    shared = set(N1_SHARED.values()) | {"e2-" + size for size in E2_CORES}
     fallback = {
-        (key[0] if isinstance(key, tuple) else key, region, model)
-        for key, region, model in requests
+        (machine, region, model)
+        for machine, region, model in hosts
         if model in ("spot", "standard")
-        and not any(
-            model in item
-            for item in rates.get(
-                key[0] if isinstance(key, tuple) else key, {}
-            ).values()
+        and model not in rates.get(machine, {}).get(region, {})
+        and (
+            machine in shared
+            or not any(model in item for item in rates.get(machine, {}).values())
         )
     }
     components = {}
@@ -427,8 +443,12 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
             # Machine tables remain usable. Attached GPUs still require a GPU
             # component below, so a host-only rate cannot become a GPU quote.
             catalog_error = str(error)
+    # N1 shared-core SKUs already include memory.
+    merge({name: components[name] for name in N1_SHARED.values() if name in components})
     shapes = {}
     for machine, region, model in fallback:
+        if machine in N1_SHARED.values():
+            continue
         # Only inspect a machine when the live catalog has candidate components.
         family = machine.split("-", 1)[0]
         if family == "custom":
@@ -631,6 +651,17 @@ def placement(cloud, req, *, regions=None, refresh=False):
         )
 
     rows.sort(key=rank)
+    if "pricing_error" not in report:
+        missing = {row["region"] for row in rows if "compute_usd_per_hour" not in row}
+        if missing:
+            label = model.replace("_", "-").capitalize()
+            where = (
+                ", ".join(sorted(missing)) if len(missing) <= 3 else f"{len(missing)} regions"
+            )
+            report["pricing_error"] = (
+                f"No unique {label} quote for {req.machine} in {where}. "
+                "A dash means the price is unknown."
+            )
     return report
 
 

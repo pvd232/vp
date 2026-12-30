@@ -178,6 +178,60 @@ class PricingTests(unittest.TestCase):
             catalog.assert_called_once()
             tables.assert_called_once()
 
+    def test_shared_core_spot_prices_use_bundles_or_fractional_cpus(self):
+        micro = sku("Spot Preemptible Micro Instance with burstable CPU", 684_000)
+        small = sku("Spot Preemptible Small Instance with 1 VCPU", 2_313_000)
+        micro["category"]["resourceGroup"] = "F1Micro"
+        small["category"]["resourceGroup"] = "G1Small"
+        skus = [micro, small]
+        for variant in ("", "Custom "):
+            prefix = f"Spot Preemptible E2 {variant}Instance "
+            skus.extend(
+                [
+                    sku(prefix + "Core", 4_000_000),
+                    sku(prefix + "Ram", 1_000_000, "GiBy.h"),
+                ]
+            )
+        expected = {
+            "f1-micro": 0.000684,
+            "g1-small": 0.002313,
+            "e2-micro": 0.002,
+            "e2-small": 0.004,
+            "e2-medium": 0.008,
+            "e2-custom-micro-1280": 0.00225,
+        }
+        memory = {
+            "e2-micro": 1024,
+            "e2-small": 2048,
+            "e2-medium": 4096,
+            "e2-custom-micro-1280": 1280,
+        }
+
+        def shape(cloud, machine, region):
+            return {"guestCpus": 2, "isSharedCpu": True, "memoryMb": memory[machine]}
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(
+                pricing,
+                "provider_table",
+                return_value={
+                    "e2-micro": {"us-east1": {"spot": 0.007}},
+                },
+            ),
+            patch.object(pricing, "catalog", return_value=skus),
+            patch.object(pricing, "machine_shape", side_effect=shape),
+        ):
+            needed = {(m, VEGAS, "spot") for m in expected}
+            needed.add(("e2-micro", "us-east1", "spot"))
+            rates = pricing.price_list(Mock(), False, needed=needed, disk=False)[
+                "prices"
+            ]
+            for machine, price in expected.items():
+                self.assertAlmostEqual(rates[machine][VEGAS]["spot"], price)
+            self.assertEqual(rates["e2-micro"]["us-east1"]["spot"], 0.007)
+
     def test_custom_shape_and_unlisted_slice_use_provider_metadata(self):
         machine = "new2-custom-6-12288"
         slice_machine = "new3-maxgpu-4g"

@@ -22,6 +22,7 @@ ORIGIN = ("New York", 40.71, -74.01)
 
 class LocalTimings(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(latency, "shared_estimates", return_value={}))
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(latency, "_cache", return_value=self.directory))
         self.origin = self.enterContext(
@@ -171,6 +172,7 @@ class LocalTimings(unittest.TestCase):
 
 class PricedPlacement(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(latency, "shared_estimates", return_value={}))
         self.cloud = Mock(settings=Settings(regions=(EAST, WEST, MID)))
         self.rates = {
             EAST: {"spot": 0.04, "standard": 0.05},
@@ -404,6 +406,9 @@ class PricedPlacement(unittest.TestCase):
         report = pricing.placement(self.cloud, req)
         self.assertEqual([r["region"] for r in report["ranked"]], [MID, EAST, WEST])
         self.assertNotIn("compute_usd_per_hour", report["ranked"][-1])
+        self.assertIn("No unique Spot quote", report["pricing_error"])
+        self.assertIn(WEST, report["pricing_error"])
+        self.assertIn("price is unknown", pricing.table(report))
         self.prices.side_effect = OSError("offline")
         report = pricing.placement(self.cloud, req)
         self.assertEqual(report["pricing_error"], "offline")
