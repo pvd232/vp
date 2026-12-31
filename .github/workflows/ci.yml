@@ -17,11 +17,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The full macOS matrix runs on main. PRs keep one macOS smoke check.
+        # The full macOS matrix runs on main. PRs use a separate Intel runner pool.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest"]') }}
         python: ["3.11", "3.12", "3.13", "3.14"]
         include:
-          - os: macos-latest
+          - os: macos-26-intel
             python: "3.14"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

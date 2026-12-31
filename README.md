@@ -516,3 +516,5 @@ For automatic remote extension installation in Antigravity IDE, install Lean 4
 locally and include `leanprover.lean4` alongside `ms-python.python` in
 `remote.defaultExtensionsIfInstalledLocally`. The editor installs extensions
 on connection.
+
+[Persistent MCP gateway](docs/gateway.md) covers shared terminal access to private SSH workers.
