@@ -60,6 +60,29 @@ def page(*tables):
 
 
 class PricingTests(unittest.TestCase):
+    def test_forecast_inventory_scoped_and_expires(self):
+        cloud = Mock(account="alice", project="lab")
+        req = pricing.Request("cpu", "SPOT", 3600, forecast=True)
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(pricing, "CACHE", Path(root) / "prices"),
+            patch.object(pricing, "time") as clock,
+            patch.object(pricing, "search_regions", return_value=("us-east1",)) as regions,
+            patch.object(pricing, "offered_zones", return_value={"us-east1-b"}) as zones,
+        ):
+            clock.time.return_value = 100
+            first = pricing._inventory(cloud, req, None)
+            self.assertEqual(first, (("us-east1",), {"us-east1-b"}, 100))
+            clock.time.return_value = 101
+            self.assertEqual(pricing._inventory(cloud, req, None), first)
+            regions.assert_called_once()
+            zones.assert_called_once()
+            clock.time.return_value += pricing.FRESH_SECONDS
+            pricing._inventory(cloud, req, None)
+            cloud.account = "bob"
+            pricing._inventory(cloud, req, None)
+            self.assertEqual(zones.call_count, 3)
+
     def test_provider_prices_match_machine_region_and_model(self):
         headers = [
             "Machine type",

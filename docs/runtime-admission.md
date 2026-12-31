@@ -6,7 +6,7 @@ Use bare workers for standalone VMs. Project workers use IAP and private network
 
 ## Operator setup
 
-1. Run `vp cpu . --ssh --plan --json`. The missing-profile diagnostic names the required file and scope. Check the
+1. Run `vp cpu . --ssh --plan --refresh --json`. The missing-profile diagnostic names the required file and scope. Check the
    GitHub origin, revision, cloud project and account. Prepare a trusted
    [builder image](runtime-fill.md) and review the [storage boundary](runtime-storage.md).
 2. Create an owner-controlled file at
@@ -18,8 +18,8 @@ Use bare workers for standalone VMs. Project workers use IAP and private network
    region cannot serve launches. Use this mode only after accepting the
    limitations of project-level policy visibility. Never accept an observed
    policy version automatically.
-4. Preview with `vp cpu . --ssh --nat private --plan --json` or its GPU
-   equivalent. Check the regional reason on the source row. Remove `--plan`
+4. Preview with `vp cpu . --ssh --nat private --plan --refresh --json` or its GPU
+   equivalent. Check the regional reason on the source row. Remove `--plan --refresh`
    to launch. A plan only looks up entries. An unavailable or invalid cache
    stops the configured path. For MCP, connect through the gateway over IAP.
    Direct worker tunnels are limited to bare launches.

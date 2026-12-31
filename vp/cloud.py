@@ -99,6 +99,10 @@ class Cloud:
         weakref.finalize(self, self.connections.close)
         self.refresh()
 
+    def enable_forecast(self):
+        """Limit optional capacity reads without weakening mandatory network checks."""
+        self.connections.enable_compute()
+
     def refresh(self):
         self.token = subprocess.check_output(
             [
@@ -141,8 +145,9 @@ class Cloud:
             ):
                 request.add_header("X-Goog-User-Project", self.project)
             try:
-                if request.host in Connections.hosts:
-                    transport = self.connections.open(request)
+                if request.host in self.connections.hosts:
+                    timeout = 2 if url.endswith("/advice/capacity") else 30
+                    transport = self.connections.open(request, timeout=timeout)
                 else:
                     transport = urllib.request.urlopen(request, context=self.context, timeout=30)
                 with transport as response:

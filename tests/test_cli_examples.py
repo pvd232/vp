@@ -1900,10 +1900,15 @@ class ExampleInvocations(unittest.TestCase):
                     manage.assert_called_once()
                     self.assertEqual(manage.call_args.args[1].action, words[1])
                 if "--handoff" in words:
+                    verify = "--run" in words or "--refresh" in words
                     handoff.assert_called_once_with(
-                        self.cloud, Path(words[words.index("--handoff") + 1])
+                        self.cloud, Path(words[words.index("--handoff") + 1]),
+                        verify_image=verify,
                     )
-                    isolation.assert_called_once_with(self.cloud, handoff.return_value)
+                    if verify:
+                        isolation.assert_called_once_with(self.cloud, handoff.return_value)
+                    else:
+                        isolation.assert_not_called()
                     self.assertIn("120 GiB retained workspace", out.getvalue())
                 else:
                     handoff.assert_not_called()

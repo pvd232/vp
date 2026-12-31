@@ -412,9 +412,9 @@ def plan(cloud, req, *, regions=None, offered=None):
     # Region tasks wait on independent pools. The limits apply to the whole
     # search, even when several regions have many eligible zones.
     with (
-        ThreadPoolExecutor(max_workers=4) as routes,
+        ThreadPoolExecutor(max_workers=12) as routes,
         ThreadPoolExecutor(max_workers=20) as advisor,
-        ThreadPoolExecutor(max_workers=10) as pool,
+        ThreadPoolExecutor(max_workers=20 if broad else 10) as pool,
     ):
         if broad and req.model != "STANDARD":
             options["routes"] = routes

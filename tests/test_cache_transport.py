@@ -122,6 +122,20 @@ class TransportTest(unittest.TestCase):
         with self.pool.open(request) as response:
             return response.read()
 
+    def test_compute_pool_is_opt_in_for_forecasts(self):
+        url = "https://compute.googleapis.com/compute/v1/projects/example/regions"
+        with self.assertRaises(ValueError):
+            self.read(url)
+        self.pool.enable_compute()
+        with self.pool.open(Request(url), timeout=0.5) as response:
+            response.read()
+        self.assertEqual(self.connection.timeout, 0.5)
+        self.read(url)
+        self.assertEqual(self.connection.timeout, 30)
+        self.connection.sock.settimeout.assert_called_with(30)
+        self.connect.assert_called_once()
+        self.assertNotIn("compute.googleapis.com", Connections.hosts)
+
     def test_preconnect_sends_nothing_and_only_serves_its_own_pool(self):
         self.pool.prime_storage()
         self.connection.connect.assert_called_once()

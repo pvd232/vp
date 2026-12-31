@@ -1332,6 +1332,8 @@ def _worker_command(args, settings, options, tunnels, directory):
             cloud = auth.result() if auth else Cloud(settings)
     except subprocess.TimeoutExpired as error:
         return onboarding.configuration_error(error, args.json)
+    if args.plan and not args.refresh:
+        cloud.enable_forecast()
     if args.kind == "gpu":
         args.machine, args.gpu, args.count = hardware(
             cloud, options, args.machine, args.gpu, args.count, args.region, args.zone

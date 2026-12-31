@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from vp import cli, enrollment, worker
 
@@ -38,7 +38,16 @@ class Launcher(unittest.TestCase):
         self.flags = ["--", "-a", "-T", "-o", "ControlPath=installer"]
         self.err = self.enterContext(redirect_stderr(io.StringIO()))
         self.run = self.enterContext(patch("subprocess.run"))
-        self.enterContext(patch("vp.cli.Cloud", side_effect=lambda settings: settings))
+
+        def cloud(settings):
+            return Mock(
+                project=settings.project,
+                account=settings.account,
+                service_account=settings.service_account,
+                settings=settings,
+            )
+
+        self.enterContext(patch("vp.cli.Cloud", side_effect=cloud))
         self.enterContext(patch("vp.cli.admit", return_value=self.lease))
         self.release = self.enterContext(patch("vp.cli.release"))
         self.enterContext(

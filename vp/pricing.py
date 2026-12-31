@@ -1,5 +1,6 @@
 """Read-only cost estimates and Spot comparisons using Google's public USD catalog."""
 
+import hashlib
 import json
 import math
 import os
@@ -545,17 +546,43 @@ def compare(
     return placement(cloud, req, regions=regions, refresh=refresh)
 
 
+def _inventory(cloud, req, region):
+    """Cache broad discovery only. Capacity and network have separate lifetimes."""
+    identity = [cloud.account, cloud.project, req.kind, req.machine, region]
+    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+    path = CACHE.parent / "forecast-inventory-v1" / key[:2]
+    data = read_cache(path)
+    try:
+        age = time.time() - data["checked"]
+        regions, zones = data["regions"], data["zones"]
+        if (
+            data["key"] == key and 0 <= age < FRESH_SECONDS
+            and all(isinstance(items, list) and items for items in (regions, zones))
+            and all(re.fullmatch("[a-z0-9-]+", name) for name in regions + zones)
+        ):
+            return tuple(regions), set(zones), data["checked"]
+    except (KeyError, TypeError):
+        pass
+
+    checked = time.time()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        offered = pool.submit(offered_zones, cloud, req)
+        regions = search_regions(cloud, req.kind, region)
+        zones = offered.result() or set()
+    if regions and zones:
+        save_cache(path, {"key": key, "checked": checked, "regions": regions, "zones": sorted(zones)})
+    return regions, zones, checked
+
+
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
     refresh = refresh or req.refresh
     inventory = {}
+    checked = None
     if regions is None:
         region = req.zone.rsplit("-", 1)[0] if req.zone else req.region
-        if req.forecast and region in (None, "us") and not cloud.settings.regions:
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                offered = pool.submit(offered_zones, cloud, req)
-                regions = search_regions(cloud, req.kind, region)
-                inventory["offered"] = offered.result() or set()
+        if req.forecast and not refresh and region in (None, "us") and not cloud.settings.regions:
+            regions, inventory["offered"], checked = _inventory(cloud, req, region)
         else:
             regions = search_regions(cloud, req.kind, region)
 
@@ -580,6 +607,8 @@ def placement(cloud, req, *, regions=None, refresh=False):
             **({"allow_partial": True} if req.workload is not None else {}),
         )
         report = plan(cloud, req, regions=regions, **inventory)
+        if checked is not None:
+            report["inventory_checked_at"] = checked
         try:
             progress.stage("Looking up compute prices")
             data = prices.result()

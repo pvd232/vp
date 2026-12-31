@@ -105,7 +105,6 @@ class Connections:
     hosts = frozenset(
         {
             "storage.googleapis.com",
-            "compute.googleapis.com",
             "iam.googleapis.com",
             "iamcredentials.googleapis.com",
             "cloudresourcemanager.googleapis.com",
@@ -117,6 +116,12 @@ class Connections:
         self.idle = {host: [] for host in self.hosts}
         self.lock = Lock()
         self.proxy = urllib.request.getproxies().get("https")
+
+    def enable_compute(self):
+        """Reuse connections for concurrent read-only placement forecasts."""
+        host = "compute.googleapis.com"
+        self.idle.setdefault(host, [])
+        self.hosts = self.hosts | {host}
 
     def close(self):
         with self.lock:
@@ -165,7 +170,7 @@ class Connections:
         self._return(host, connection)
 
     @contextmanager
-    def open(self, request, *, direct=False):
+    def open(self, request, *, direct=False, timeout=30):
         """Lease one socket exclusively. No redirects or replay of writes."""
         host = request.host
         if request.type != "https" or host not in self.hosts:
@@ -174,7 +179,7 @@ class Connections:
             client = urllib.request.build_opener(
                 _NoRedirect(), urllib.request.HTTPSHandler(context=self.context)
             )
-            with client.open(request, timeout=30) as response:
+            with client.open(request, timeout=timeout) as response:
                 yield response
             return
 
@@ -186,6 +191,10 @@ class Connections:
                 if not reused:
                     connection = self._new(host)
                 try:
+                    # A reused socket may have served a shorter forecast request.
+                    connection.timeout = timeout
+                    if connection.sock is not None:
+                        connection.sock.settimeout(timeout)
                     connection.request(
                         method,
                         request.selector,

@@ -83,6 +83,7 @@ class BuildTests(unittest.TestCase):
             self.cloud.service_account,
         )
         cloud.token, cloud.context = "test", None
+        cloud.connections = SimpleNamespace(hosts=())
         client = Builds(cloud, REGION, builder=BUILDER)
         with patch("vp.cloud.urllib.request.urlopen", side_effect=TimeoutError) as send:
             with self.assertRaises(TimeoutError):

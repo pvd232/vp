@@ -8,7 +8,7 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 Projectless SSH workers default to `--nat auto` unless the profile requires an existing gateway. Try `vp gpu --bare --ssh --plan` or `vp cpu --bare --ssh --plan` from any directory. VP uses Private Google Access where enabled, otherwise it reuses a managed gateway or creates a temporary one. Automatic ranking adds the [hourly cost of a new NAT IP](https://cloud.google.com/nat/pricing) ($0.005) to compute before weighting availability and latency. It excludes traffic and per-VM gateway charges. USD/h and Cost show compute alone.
 
-Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access without creating a gateway. This checks the live default subnet and leaves its settings untouched. It does not isolate workers from an existing gateway. Auto previews cache subnet settings by account, project and region for seven days. Use `--refresh` to refresh subnet settings and prices. VP rechecks the selected subnet before creating the VM.
+Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access without creating a gateway. A fresh private forecast checks the default subnet and leaves its settings untouched. It does not isolate workers from an existing gateway. Auto previews cache subnet settings by account, project and region for seven days. Use `--refresh` to refresh subnet settings and prices. VP rechecks the selected subnet before creating the VM.
 
 Every project launch requires a pushed GitHub revision, committed `.python-version`, `pyproject.toml` and `uv.lock`, and an approved [regional runtime profile](docs/runtime-admission.md). VP uses Private Google Access for storage and SSH or [gateway MCP](docs/gateway.md) over IAP for access. A missing profile stops the launch before allocation. Choose a region or zone prepared for the profile.
 
@@ -23,7 +23,13 @@ vp init
 vp cpu --ssh --nat private --standard --duration 30m --plan
 ```
 
-Check the project, branch and commit. The preview reads the selected revision and skips packaging. Project launches default to private SSH even if you saved a tunnel or gateway for bare workers. When you see **Ranked zones**, remove `--plan` to start billable compute.
+Check the project, branch and commit. VP reads the selected commit directly for a local checkout. For a GitHub URL, it checks the advertised branch tip and reads that commit from a matching local repository when available. Otherwise it fetches one revision into a temporary bare repository, requesting small blobs first. It skips packaging.
+
+A normal plan forecasts placement and cost. It leaves regional runtime and publisher access unchecked. Add `--refresh` for live verification, including current prices, image, permissions and regional manifests. Upload, restore and submitted-job previews also run additional checks. Every actual launch independently verifies its inputs and access.
+
+VP can reuse a complete matching forecast for up to two minutes. The CLI shows the age and JSON includes `preview_age_seconds`. Broad searches can reuse region and machine inventory for an hour. JSON includes `inventory_checked_at` in Unix seconds for those searches. VP still asks for capacity on a forecast miss. A slow capacity response can leave a zone unscored. Use `--refresh` to bypass both caches and retry with the full timeout.
+
+Project launches default to private SSH even if you saved a tunnel or gateway for bare workers. When you see **Ranked zones**, remove `--plan` to start billable compute.
 
 `vp cpu --plan` and `vp gpu --plan` keep each ranked offer on one line, even in narrow terminals. Pipe the output to `less -S` to scroll horizontally. A dash (—) marks an unavailable value. **Latency** shows SSH round-trip time, with `~` for estimates. **USD/h** is the hourly compute rate. **Cost** estimates the known charges for the requested runtime (four hours by default). Without a workload declaration it shows compute only.
 
@@ -425,7 +431,7 @@ risking duplicate VMs.
 
 ### Inspect runtime layers
 
-Run `vp gpu . --plan --json` or `vp cpu . --plan --json` to inspect
+Run `vp gpu . --plan --refresh --json` or `vp cpu . --plan --refresh --json` to inspect
 `runtime.layers` before launch. VP reads the selected commit, including the
 dependency lock, build settings, Lean trees and declared inputs. A Python code
 edit changes the source key. A Lean edit also changes that build's key.
