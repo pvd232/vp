@@ -646,7 +646,7 @@ class ExampleInvocations(unittest.TestCase):
             )
         cache.image = identity["image"]
         cache.policy.bucket.return_value = item["bucket"]
-        cache.fill.side_effect = lambda *args: items[args[-1]]
+        cache.resolve.return_value = items
         admission = self.effects["leases.admit"]
         lease = admission.return_value
         state = self.enterContext(tempfile.TemporaryDirectory())

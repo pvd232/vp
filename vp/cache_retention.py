@@ -26,6 +26,24 @@ def collect(complete, owned, same_generation, protected, retired_at, now):
     )
 
 
+class _Reader:
+    """One directory check belongs to one active reader and one placement."""
+
+    def __init__(self, cache, scope, directory):
+        self.cache = cache
+        self.directory = (scope, directory)
+
+    def take(self, cache):
+        if cache is not self.cache:
+            raise ValueError("Reader belongs to another runtime cache")
+        directory = self.directory
+        self.directory = None
+        return directory
+
+    def close(self):
+        self.directory = None
+
+
 class Registry:
     def __init__(self, cache):
         self.cache = cache
@@ -81,12 +99,14 @@ class Registry:
     @contextmanager
     def reading(self):
         """A crashed reader blocks collection until an operator confirms it is gone."""
-        self.ensure(self.cache.directory_zone, create=True)
+        directory = self.ensure(self.cache.directory_zone, create=True)
         token = uuid.uuid4().hex
         self.update(lambda state: state["readers"].append(token))
+        reader = _Reader(self.cache, self.scope, directory)
         try:
-            yield
+            yield reader
         finally:
+            reader.close()
             self.update(lambda state: state["readers"].remove(token))
 
     def remember(self, manifest, boot, lease):

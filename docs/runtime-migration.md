@@ -182,3 +182,31 @@ Git changes and one new VIPER pointer. The launcher independently compared
 the pinned result bytes and checked worker, publisher and boot disk absence
 before deleting only the corresponding staging objects and detached test
 workspace. The regional caches and independent user resources remain.
+
+## RC-07-speed follow-up
+
+Warm admission now checks each distinct bucket once in the initial
+placement. The active retention reader hands off its directory check once.
+The regional check covers consecutive hits. A miss clears the shared checks
+before normal fill, and a different region requires fresh evidence. Each
+archive still requires a valid manifest, matching identity, generation,
+metadata and checksums. Progress distinguishes checking a layer from
+filling it.
+
+We timed one real admission per configuration against the Taiwan objects
+above. The probe used a fresh process and the regular reader and placement
+preparation. It rejected builds, writes to replicas and VM insertion. It
+compared each generation, SHA-256 and origin build with its cold receipt.
+The interval includes reader registration and removal. It excludes source
+checkout, placement, allocation and the worker itself.
+
+| Warm admission | Bucket audits | Elapsed seconds |
+|---|---:|---:|
+| RC-07 GPU | 10 | 77.1 |
+| Intermediate GPU with separate reader check | 3 | 31.6 |
+| RC-07-speed GPU | 2 | 28.1 |
+| RC-07-speed CPU | 2 | 33.3 |
+
+Network conditions varied. The timings illustrate individual runs. The
+four full publications above used RC-07. The follow-up was tested through
+live admission without provisioning additional workers.

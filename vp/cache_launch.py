@@ -14,7 +14,6 @@ from . import (
     cache_fill,
     cache_storage,
     leases,
-    progress,
     runtime,
     runtime_inputs,
 )
@@ -93,16 +92,19 @@ class Launch:
         self.elapsed = 0.0
         self.prepared_at = None
 
-    def _resolve(self, zone, *, preview):
-        method = self.cache.lookup if preview else self.cache.fill
-        layers = {}
-        for name in sorted(self.layers):
-            progress.stage(
-                f"Checking regional {name}" if preview else f"Preparing regional {name}"
-            )
-            item = method(self.source, self.request, self.selection, zone, name)
-            if item is None and preview:
-                continue
+    def _resolve(self, zone, *, preview, reader=None):
+        layers = self.cache.resolve(
+            self.source,
+            self.request,
+            self.selection,
+            zone,
+            self.layers,
+            preview=preview,
+            reader=reader,
+        )
+        if not preview and layers.keys() != self.layers:
+            raise ValueError("Incomplete regional runtime")
+        for name, item in layers.items():
             if (
                 not item
                 or item["identity"]["image"] != self.cache.image
@@ -112,7 +114,6 @@ class Launch:
                 or item["bucket"] != self.cache.policy.bucket(zone)
             ):
                 raise ValueError("Regional layer differs from the selected launch")
-            layers[name] = item
         return layers
 
     def preview(self, zone, report):
@@ -136,13 +137,13 @@ class Launch:
                     quote_reason="Fill cost unknown",
                 )
 
-    def prepare(self, zone):
+    def prepare(self, zone, *, reader=None):
         """Re-resolve on a region change. A forecast refresh within a region can reuse the result."""
         region = zone.rsplit("-", 1)[0]
         if self.manifest and self.manifest["region"] == region:
             return
         start = time.monotonic()
-        layers = self._resolve(zone, preview=False)
+        layers = self._resolve(zone, preview=False, reader=reader)
         self.prepared_at = time.monotonic()
         self.elapsed += self.prepared_at - start
         manifest = {

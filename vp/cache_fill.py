@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import replace
 
-from . import cache_storage, git_access, runtime, runtime_inputs
+from . import cache_storage, git_access, progress, runtime, runtime_inputs
 from .cache_build import Builds
 from .cache_objects import Conflict, Objects
 from .cache_recipe import recipe
@@ -116,6 +116,38 @@ class Cache:
         operation = self._prepare(source, request, selection, zone, layer, pinned)
         return operation.lookup()
 
+    def resolve(
+        self, source, request, selection, zone, layers, *, preview, reader=None
+    ):
+        """Share bucket checks only across consecutive hits in this placement.
+
+        The launcher holds one registry reader through worker verification.
+        Standalone fill still acquires its own reader.
+        """
+        checked = set()
+        if not preview and reader is not None:
+            directory = reader.take(self)
+            if directory is not None:
+                checked.add(directory)
+        found = {}
+        for layer in sorted(layers):
+            progress.stage(f"Checking regional {layer}")
+            operation = self._prepare(source, request, selection, zone, layer, None)
+            try:
+                entry = operation.lookup(checked)
+            except Conflict:
+                if preview:
+                    raise
+                entry = None
+            if entry is None:
+                checked.clear()
+                if preview:
+                    continue
+                progress.stage(f"Filling regional {layer}")
+                entry = operation.run(3600)
+            found[layer] = entry
+        return found
+
     def _prepare(self, source, request, selection, zone, layer, pinned):
         """Recompute the key using RC-01. Never accept a caller-provided digest as the key."""
         if layer not in LAYERS:
@@ -165,18 +197,21 @@ class _Fill:
             raise ValueError("A registered runtime bucket is missing")
         return name
 
-    def lookup(self):
-        if not cache_storage.ensure(
-            self.cache.launcher,
-            self.cache.policy,
-            self.cache.directory_zone,
-            self.identity["scope"],
-        ):
-            return None
+    def lookup(self, checked=None):
+        if checked is None:
+            checked = set()
+        scope = self.identity["scope"]
+        home = (scope, self.home)
+        if home not in checked:
+            if not cache_storage.ensure(
+                self.cache.launcher, self.cache.policy, self.cache.directory_zone, scope
+            ):
+                return None
+            checked.add(home)
         row, _ = self._read()
-        if self.target in row["replicas"]:
-            return self._replica(row, self.target)
-        return None
+        if self.target not in row["replicas"]:
+            return None
+        return self._replica(row, self.target, checked)
 
     def _read(self):
         row, version = self.cache.directory.read(self.home, self.path)
@@ -194,10 +229,16 @@ class _Fill:
             self.pinned = row["pin"]
         return row, version
 
-    def _replica(self, row, bucket):
-        ref = row["replicas"][bucket]
-        if self._bucket(ref["zone"]) != bucket:
+    def _replica(self, row, bucket, checked=None):
+        zone = row["replicas"][bucket]["zone"]
+        if self.cache.policy.bucket(zone) != bucket:
             raise ValueError("Runtime replica outside approved scope")
+        key = (self.identity["scope"], bucket)
+        if checked is None or key not in checked:
+            if self._bucket(zone) != bucket:
+                raise ValueError("Runtime replica outside approved scope")
+            if checked is not None:
+                checked.add(key)
         return verified_replica(self.cache, row, bucket)
 
     def _save(self, row, version):

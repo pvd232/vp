@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+from tests import test_cache_fill
 from tests.test_cache_install import descriptor
 from tests.test_vp import GPU, SUBNET, Simulated, placement
 from vp import cache_launch, leases, network
@@ -32,7 +33,7 @@ class RuntimeAdmission(unittest.TestCase):
         self.cache = Mock()
         self.cache.policy.bucket = bucket
         self.cache.image = descriptor("source", b"data")["identity"]["image"]
-        self.cache.fill.side_effect = self.fill
+        self.cache.resolve.side_effect = self.resolve
         source = SimpleNamespace(manifests={}, revision="c" * 40)
         plan = {
             "image": image,
@@ -67,6 +68,12 @@ class RuntimeAdmission(unittest.TestCase):
         self.assertEqual(policy, "private")
         return {"subnet": SUBNET, "private_google_access": True, "create": False}
 
+    def resolve(self, source, request, selection, zone, layers, *, preview, reader):
+        return {
+            name: self.fill(source, request, selection, zone, name)
+            for name in sorted(layers)
+        }
+
     def fill(self, source, request, selection, zone, name):
         self.events.append((name, zone))
         return dict(descriptor(name, b"data"), bucket=bucket(zone), build="build")
@@ -94,6 +101,13 @@ class RuntimeAdmission(unittest.TestCase):
             cache_launch.Launch(
                 self.cache, self.delivery.source, self.request, {"image_id": "88"}, plan
             )
+        self.assertEqual(self.events, [])
+
+    def test_partial_batch_stops_before_allocation(self):
+        self.cache.resolve.side_effect = None
+        self.cache.resolve.return_value = {}
+        with self.assertRaisesRegex(ValueError, "Incomplete regional runtime"):
+            self.admit()
         self.assertEqual(self.events, [])
 
     def test_missing_profile_stops_before_allocation(self):
@@ -149,13 +163,15 @@ class RuntimeAdmission(unittest.TestCase):
             self.assertEqual(json.loads(path.read_bytes())["runtime_id"], "a" * 64)
 
     def test_bad_replica_prevents_second_insert(self):
+        original = self.fill
+
         def stale(*args):
-            entry = self.fill(*args)
+            entry = original(*args)
             if entry["bucket"] == bucket(NEXT):
                 entry["generation"] = "latest"
             return entry
 
-        self.cache.fill.side_effect = stale
+        self.fill = stale
         with self.assertRaisesRegex(ValueError, "descriptor"):
             self.admit()
         self.assertEqual(
@@ -163,3 +179,44 @@ class RuntimeAdmission(unittest.TestCase):
         )
         self.assertIsNone(self.cloud.vm)
         self.assertIsNone(self.cloud.disk)
+
+
+class ManifestChecks(unittest.TestCase):
+    def test_share_bucket_checks_but_verify_every_object_on_each_launch(self):
+        fixture = test_cache_fill.FillTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        cache = fixture.cache
+        layers = ("python", "source", "tools")
+        entries = {name: fixture.fill(NEXT, name) for name in layers}
+        args = fixture.source, fixture.project.request, {"image_id": "123"}, NEXT, layers
+        with (
+            patch("vp.cache_storage.ensure", wraps=fixture.ensure) as ensure,
+            patch.object(cache.objects, "stat", wraps=cache.objects.stat) as stat,
+        ):
+            for preview in (True, False):
+                self.assertEqual(cache.resolve(*args, preview=preview), entries)
+                self.assertEqual(
+                    [call.args[2] for call in ensure.call_args_list],
+                    [cache.directory_zone, NEXT],
+                )
+                self.assertEqual(stat.call_count, len(layers))
+                ensure.reset_mock()
+                stat.reset_mock()
+            with cache.registry.reading() as reader:
+                ensure.reset_mock()
+                cache.resolve(*args, preview=False, reader=reader)
+                self.assertEqual([c.args[2] for c in ensure.call_args_list], [NEXT])
+                ensure.reset_mock()
+                cache.resolve(*args, preview=False, reader=reader)
+                self.assertEqual(
+                    [c.args[2] for c in ensure.call_args_list],
+                    [cache.directory_zone, NEXT],
+                )
+            with cache.registry.reading() as expired:
+                pass
+            stat.reset_mock()
+            ensure.side_effect = ValueError("Access revoked")
+            with self.assertRaisesRegex(ValueError, "Access revoked"):
+                cache.resolve(*args, preview=False, reader=expired)
+            stat.assert_not_called()

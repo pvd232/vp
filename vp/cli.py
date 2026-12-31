@@ -1505,9 +1505,10 @@ def launch(args, cloud, directory):
         else ""
     )
     with ExitStack() as readers, project.multiplex() as control_path:
+        admission = {}
         if delivery:
-            readers.enter_context(cache.registry.reading())
-        admission = {"prepare": delivery.prepare} if delivery else {}
+            reader = readers.enter_context(cache.registry.reading())
+            admission["prepare"] = partial(delivery.prepare, reader=reader)
         with setup_lease(cloud, req, report, **admission) as lease:
             name, zone = lease["name"], lease["zone"]
             if delivery:
