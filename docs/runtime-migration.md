@@ -340,3 +340,59 @@ A two-second socket timeout applies to optional capacity queries in the
 ordinary forecast. Missing capacity stays unknown and partial reports cannot
 populate the two-minute cache. Use `--refresh` for full checks. No benchmark
 allocated a worker or changed cloud resources.
+
+## RC-11 broad Spot forecasts
+
+The two-second capacity timeout in RC-10 dropped real scores. Iowa
+returned valid responses after that cutoff. Forecasts now open Compute TLS
+connections during authentication, then use the regular API timeout. Each
+zonal query still checks the exact placement, shape, model and instance count.
+If a provider call fails, VP reports the gap and retains valid sibling scores
+for the next preview. Launch admission always requests independent advice.
+
+A Spot capacity request omits the lease duration. A duration change therefore
+keeps the original per-zone observation for up to 120 seconds and recalculates
+placement costs. The clock starts before the original request. The score
+cache contains no credentials. Its key includes both principals, cloud project,
+worker kind, machine, model and accelerator configuration. The current inventory
+and network checks decide which zones can use those scores.
+
+### Installed Mac measurements on December 31, 2026
+
+From outside a checkout, time `vp cpu --plan --json` and `vp gpu --plan --json`
+through process exit. These runs included the Git wrapper. They used the
+existing hourly catalog and inventory caches. Compare the exact zone sets
+with a full-timeout baseline and require a finite probability, a finite
+uptime and a positive price for every zone. A zero probability is valid.
+The baseline before overlapping TLS setup took 6.189 and 5.835 seconds for
+CPU and 6.374 and 5.835 seconds for GPU.
+
+| Installed command | CPU, 28 zones | GPU, 42 zones |
+|---|---:|---:|
+| Default, fresh capacity | 3.656 s | 4.142 s |
+| Change duration to 17 hours | 2.494 s | 3.121 s |
+| Repeat default, matching report | 0.345 s | 0.279 s |
+
+On a repeat after the scores expired, fdbe8c0 took 26.357 seconds for
+CPU and 5.562 seconds for GPU. The first CPU score request started about
+24.42 seconds after opening the output file. This measurement cannot
+attribute that interval to any one dependency.
+
+Revision c22a1a5 lets authentication finish independently of speculative
+connections and skips SDK update checks during token lookup. After the
+next expiration, we measured wall time around the installed subprocess
+with output captured in memory. Monotonic timings agreed within 1 ms.
+
+| Final installed run | CPU, 28 zones | GPU, 42 zones |
+|---|---:|---:|
+| Default, fresh capacity | 3.927 s | 3.843 s |
+| Change duration to 22 hours | 2.228 s | 2.664 s |
+| Repeat default, matching report | 0.612 s | 0.404 s |
+
+Both fresh results omitted `preview_age_seconds` and had zero rows with
+`advice_cached`. The duration change reused each original score and
+timestamp. Every timed command in the tables above returned the full
+baseline zone set with prices, capacity scores and uptime estimates.
+The five-second target is a measured result. A cold price catalog, slow
+authentication or a delayed provider response can still take longer.
+No VM was allocated.
