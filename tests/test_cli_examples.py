@@ -179,7 +179,7 @@ class ExampleInvocations(unittest.TestCase):
             },
         )
         prepare = stub("worker.prepare", self.source)
-        self.enterContext(patch("vp.worker.preview", prepare))
+        stub("worker.preview").side_effect = lambda *a, **kw: prepare.return_value
         self.enterContext(patch("vp.preview_cache.ROOT", None))
         # The demo checkout has no committed VIPER configuration.
         stub("environment._manifest", {})
@@ -414,7 +414,7 @@ class ExampleInvocations(unittest.TestCase):
                 self.assertIs(
                     self.effects["worker.package"].call_args.args[1], install.args[2]
                 )
-            prepare = self.effects["worker.prepare"]
+            prepare = self.effects["worker.preview" if "--plan" in words else "worker.prepare"]
             if "--bare" in words:
                 prepare.assert_not_called()
                 self.effects["onboarding.repository"].assert_not_called()
@@ -914,7 +914,7 @@ class ExampleInvocations(unittest.TestCase):
                     )
                     lookup.assert_called_once_with("viper")
                     self.effects["onboarding.repository"].assert_called_with(url)
-                    call = self.effects["worker.prepare"].call_args
+                    call = self.effects["worker.preview" if preview else "worker.prepare"].call_args
                     self.assertEqual(call.args[:2], (url, "topic"))
                     self.assertNotIn("bundle", call.kwargs)
                     self.assertEqual(admit.call_count, int(not preview))

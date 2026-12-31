@@ -25,7 +25,7 @@ vp cpu --ssh --nat private --standard --duration 30m --plan
 
 Check the project, branch and commit. VP reads the selected commit directly for a local checkout. For a GitHub URL, it checks the advertised branch tip and reads that commit from a matching local repository when available. Otherwise it fetches one revision into a temporary bare repository, requesting small blobs first. It skips packaging.
 
-A normal plan forecasts placement and cost. It leaves regional runtime and publisher access unchecked. Add `--refresh` for live verification, including current prices, image, permissions and regional manifests. Upload, restore and submitted-job previews also run additional checks. Every actual launch independently verifies its inputs and access.
+A normal plan forecasts placement and cost using committed files. It skips the working tree scan and dependency lock. It leaves regional runtime and publisher access unchecked. Add `--refresh` for live verification, including current prices, image, permissions and regional manifests. Upload, restore and submitted-job previews also run additional checks. Every actual launch independently verifies its inputs and access.
 
 VP can reuse a complete matching forecast for up to two minutes. The CLI shows the age and JSON includes `preview_age_seconds`. Broad searches can reuse region and machine inventory for an hour. JSON includes `inventory_checked_at` in Unix seconds for those searches. VP still asks for capacity on a forecast miss. A slow capacity response can leave a zone unscored. Use `--refresh` to bypass both caches and retry with the full timeout.
 

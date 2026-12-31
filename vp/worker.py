@@ -199,11 +199,11 @@ def _remote_tip(path, branch, directory):
     return branch, revision
 
 
-def preview(value, branch, directory):
+def preview(value, branch, directory, *, forecast=False):
     """Read a selected commit without cloning the project or moving local refs."""
     path, name = _project(value, branch)
     if isinstance(path, Path):
-        return _branch(path, name, path, branch)
+        return _branch(path, name, path, branch, forecast=forecast)
 
     from .git_access import _github_slug
 
@@ -249,7 +249,7 @@ def preview(value, branch, directory):
             ],
             repo,
         )
-    return _source(path, name, repo, branch, revision, preview=True)
+    return _source(path, name, repo, branch, revision, preview=True, forecast=forecast)
 
 
 def prepare(value, branch, directory):
@@ -272,7 +272,7 @@ def prepare(value, branch, directory):
     return _branch(path, name, repo, branch)
 
 
-def _branch(path, name, repo, branch):
+def _branch(path, name, repo, branch, *, forecast=False):
     if branch and path == repo:
         ref = "refs/heads/" + branch
     else:
@@ -305,10 +305,11 @@ def _branch(path, name, repo, branch):
         ref.removeprefix("refs/heads/"),
         revision,
         preview=path == repo,
+        forecast=forecast,
     )
 
 
-def _source(path, name, repo, branch, revision, *, preview=False):
+def _source(path, name, repo, branch, revision, *, preview=False, forecast=False):
     def git(*args):
         return subprocess.check_output(
             ["git", "--no-replace-objects", "-C", repo, *args]
@@ -318,7 +319,9 @@ def _source(path, name, repo, branch, revision, *, preview=False):
     origin = (
         credential_free_remote(_config(path, "remote.origin.url")) if local else path
     )
-    dirty = local and bool(
+    # Forecasts use only committed inputs. Walking a large or cloud-backed
+    # working tree can cost more than all the placement requests combined.
+    dirty = local and not forecast and bool(
         subprocess.check_output(
             [
                 "git",
@@ -336,7 +339,7 @@ def _source(path, name, repo, branch, revision, *, preview=False):
     paths = git("ls-tree", "--name-only", revision).decode().splitlines()
     manifests = {
         key: git("show", f"{revision}:{key}")
-        for key in project.MANIFESTS
+        for key in (("pyproject.toml",) if forecast else project.MANIFESTS)
         if key in paths
     }
     identity = path if local else repo

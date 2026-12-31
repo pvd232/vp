@@ -53,6 +53,16 @@ class PreviewSource(WorkerCase):
         self.assertIn("?" + data, inventory.splitlines())
         self.assertFalse((self.repo / ".git/shallow").exists())
 
+    def test_forecast_skips_worktree_scan_and_lockfile(self):
+        (self.repo / "uv.lock").write_text("version = 1")
+        git(self.repo, "add", "uv.lock")
+        git(self.repo, "commit", "-qm", "add lockfile")
+        with patch("subprocess.check_output", wraps=subprocess.check_output) as run:
+            source = worker.preview(self.repo, "main", self.root, forecast=True)
+        self.assertNotIn("uv.lock", source.manifests)
+        self.assertFalse(any("status" in call.args[0] for call in run.call_args_list))
+        self.assertIn("uv.lock", worker.preview(self.repo, "main", self.root).manifests)
+
     def test_local_preview_ignores_edits_and_replacement_objects(self):
         self.config.write_text('bucket="ignored"')
         git(self.repo, "commit", "-qam", "new settings")

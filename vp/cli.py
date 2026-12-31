@@ -223,7 +223,9 @@ def show_plan(report, *, github=None):
         receipt.show_selection(selection, indent=max(len(key) for key, _ in rows) + 4)
     if report.get("runtime"):
         receipt.show_runtime(report["runtime"])
-    if report.get("dirty"):
+    if report.get("working_tree_checked") is False:
+        print("Committed files only. The preview skips local changes.")
+    elif report.get("dirty"):
         print("Local changes excluded · using the selected commit as the base.")
     if report["ranked"]:
         print("\nRanked zones" + locations.heading(report))
@@ -1315,6 +1317,12 @@ def _preview_handoff(args, settings, source):
         args.handoff = path
 
 
+def _forecast(args):
+    return args.plan and not getattr(args, "refresh", False) and not any(
+        getattr(args, name, None) is not None for name in ("restore", "run", "scp")
+    )
+
+
 def _worker_command(args, settings, options, tunnels, directory):
     source = key = None
     try:
@@ -1324,7 +1332,9 @@ def _worker_command(args, settings, options, tunnels, directory):
                 if args.project:
                     if not preview_cache.candidate(args, settings, options):
                         auth = pool.submit(Cloud, settings)
-                    source = worker.preview(args.project, args.branch, directory)
+                    source = worker.preview(
+                        args.project, args.branch, directory, forecast=_forecast(args)
+                    )
                     _preview_handoff(args, settings, source)
                 key, report = preview_cache.lookup(args, settings, options, source)
                 if report is not None:
@@ -1365,9 +1375,7 @@ def project_network(req, source):
 
 def launch(args, cloud, directory, *, preview=None, key=None):
     """Share one pipeline from source selection through SSH for every worker."""
-    forecast = args.plan and not getattr(args, "refresh", False) and not any(
-        getattr(args, name, None) is not None for name in ("restore", "run", "scp")
-    )
+    forecast = _forecast(args)
     if forecast:
         cloud.enable_forecast()
     handoff = None
@@ -1492,7 +1500,9 @@ def launch(args, cloud, directory, *, preview=None, key=None):
             branch=source.branch,
             revision=source.revision,
         )
-        if getattr(source, "dirty", False):
+        if forecast:
+            details["working_tree_checked"] = False
+        elif getattr(source, "dirty", False):
             details["dirty"] = True
             if not args.plan:
                 print(
