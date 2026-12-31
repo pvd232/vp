@@ -1,0 +1,504 @@
+{
+  "sources": {
+    "evidence/GP-01/design/rc13/decisions.md": "ccb31cd417d4184e9625e367090c984334873319830f6c014448175e1614ae76",
+    "README.md": "af2d7ffdaca81f3e6aae89124d4428be624f9ccd402fb2ce475af027952fe569",
+    "docs/contract.md": "2e0ae84d98cf0c6ff4cdfd55a0b5fee85d57c38c4da8379123a205b9c6dac829",
+    "docs/gateway.md": "e720eb41431f92d68bcb47bc817351b2c13e705ec3cbf55bd2a4b93e9ce2f03a",
+    "contracts/regional-runtime.md": "3de5d56b61a2273892aeb317f3729ed898507b4893ba711817d3957ffc49a13b",
+    "AGENTS.md": "4287341ab06f976f4f3f8270ae30d42e4cb30f3e029ff16dafae7cc74f366762"
+  },
+  "contracts": {
+    "contracts/GP-01.md": "d20967cc60d8420a0f9e893a5b7c3806d93be88ef678781c71ab271e7c63c44d"
+  },
+  "obligations": {
+    "gateway": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "core capability of the gateway"
+    },
+    "modular": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "modularly designed"
+    },
+    "lifetime": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "not necessarily on demand"
+    },
+    "readonly": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "read-only planning on the gateway"
+    },
+    "independence": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "my mac shouldn't even be in the picture for prod"
+    },
+    "identity": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "Authenticated Google Cloud connections"
+    },
+    "prices": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "cache these"
+    },
+    "inventory": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "Regional pricing and machine inventory caches"
+    },
+    "fresh": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "Fresh capacity forecasts for frequently requested hardware"
+    },
+    "coverage": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "full capacity coverage"
+    },
+    "rank": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "Placement and ranking logic"
+    },
+    "manifest-boundary": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "Regional runtime manifest caches"
+    },
+    "cpu": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "CPU and GPU benchmarks"
+    },
+    "gpu": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "CPU and GPU benchmarks"
+    },
+    "cold": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "live cold"
+    },
+    "warm": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "cold and warm"
+    },
+    "deadline": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "under 5 seconds"
+    },
+    "review": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "max subagent review"
+    },
+    "driver": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "I want to write this pairblock"
+    },
+    "git": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "same git policy"
+    },
+    "tag": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "tagged to a git commit that captures the entire implementation"
+    },
+    "workspace": {
+      "source": "evidence/GP-01/design/rc13/decisions.md",
+      "quote": "Documents directory"
+    },
+    "shared": {
+      "source": "docs/contract.md",
+      "quote": "One command surface for CPU and GPU"
+    },
+    "principal": {
+      "source": "docs/contract.md",
+      "quote": "Use one resolved project and principal per command."
+    },
+    "resources": {
+      "source": "docs/contract.md",
+      "quote": "Doctor and plans leave cloud resources unchanged."
+    },
+    "credentials": {
+      "source": "AGENTS.md",
+      "quote": "Preserve credential isolation and verification."
+    },
+    "iap": {
+      "source": "docs/gateway.md",
+      "quote": "through IAP to each enrolled worker"
+    },
+    "iam": {
+      "source": "contracts/regional-runtime.md",
+      "quote": "Report IAM changes at closeout."
+    },
+    "org": {
+      "source": "contracts/regional-runtime.md",
+      "quote": "Flag organization policy changes before applying them."
+    },
+    "transfers": {
+      "source": "contracts/regional-runtime.md",
+      "quote": "Never route archives, package payloads, build outputs or checkpoints through a Mac or gateway."
+    },
+    "ttl": {
+      "source": "README.md",
+      "quote": "reuse local pricing tables for up to 24 hours"
+    },
+    "timestamp": {
+      "source": "README.md",
+      "quote": "oldest price timestamp in UTC"
+    },
+    "inventory-ttl": {
+      "source": "README.md",
+      "quote": "reuse machine and region inventory for an hour"
+    },
+    "subnets": {
+      "source": "README.md",
+      "quote": "Auto previews cache subnet settings by account, project and region for seven days."
+    },
+    "bypass": {
+      "source": "README.md",
+      "quote": "Use `--refresh` to bypass forecast caches."
+    },
+    "admission": {
+      "source": "README.md",
+      "quote": "Launches always get independent capacity advice."
+    },
+    "network": {
+      "source": "README.md",
+      "quote": "Automatic ranking adds the"
+    },
+    "latency": {
+      "source": "README.md",
+      "quote": "unknown latency uses 100 ms for ranking only"
+    },
+    "zero": {
+      "source": "README.md",
+      "quote": "Zero probability and missing prices sort last."
+    }
+  },
+  "links": {
+    "gateway": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01"
+      ],
+      "reason": "The gateway owns execution."
+    },
+    "modular": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01"
+      ],
+      "reason": "The planner is independent of client transport."
+    },
+    "lifetime": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01"
+      ],
+      "reason": "Lifetime is deliberately unconstrained."
+    },
+    "readonly": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Discovery only, including the advisory POST."
+    },
+    "independence": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01"
+      ],
+      "reason": "Test with workstation and relay absent."
+    },
+    "identity": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Reuse attached credentials, enforce caller scope."
+    },
+    "prices": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03"
+      ],
+      "reason": "Reuse public prices by age."
+    },
+    "inventory": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03"
+      ],
+      "reason": "Separate inventory lifetime and scope."
+    },
+    "fresh": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03",
+        "GP-R04"
+      ],
+      "reason": "New observations on every measured trial."
+    },
+    "coverage": {
+      "status": "covered",
+      "requirements": [
+        "GP-R04"
+      ],
+      "reason": "Bijection with eligible zones and valid fields."
+    },
+    "rank": {
+      "status": "covered",
+      "requirements": [
+        "GP-R05"
+      ],
+      "reason": "Shared VP ordering and explicit origin."
+    },
+    "manifest-boundary": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01",
+        "GP-R02"
+      ],
+      "reason": "Project readiness remains under RC-01 through RC-03. The first slice cannot claim that broader capability."
+    },
+    "cpu": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Require CPU timings."
+    },
+    "gpu": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Require GPU timings."
+    },
+    "cold": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Empty process and caches, all calls recorded."
+    },
+    "warm": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Persistent process, new observations."
+    },
+    "deadline": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Strict per-sample upper bound."
+    },
+    "review": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Candidate review separate from prototype review."
+    },
+    "driver": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Peter owns implementation, Codex supplies review."
+    },
+    "git": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Scoped agent commits and remote verification."
+    },
+    "tag": {
+      "status": "covered",
+      "requirements": [
+        "GP-R06"
+      ],
+      "reason": "Only the integrated tested candidate gets the block tag."
+    },
+    "workspace": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01",
+        "GP-R06"
+      ],
+      "reason": "Separate development and cloud execution."
+    },
+    "shared": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01",
+        "GP-R05"
+      ],
+      "reason": "Keep shared placement for both shapes."
+    },
+    "principal": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Bind one trusted identity for the request."
+    },
+    "resources": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Verify effective cloud operations."
+    },
+    "credentials": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Deny supplied credentials and arbitrary operations."
+    },
+    "iap": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Preserve the private worker access path."
+    },
+    "iam": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Operator reports changes separately from planning."
+    },
+    "org": {
+      "status": "covered",
+      "requirements": [
+        "GP-R02"
+      ],
+      "reason": "Preserve advance notice."
+    },
+    "transfers": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01",
+        "GP-R02"
+      ],
+      "reason": "Planning exchanges only control metadata."
+    },
+    "ttl": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03"
+      ],
+      "reason": "Use gateway storage and preserve expiry."
+    },
+    "timestamp": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03"
+      ],
+      "reason": "The report retains the original quote time."
+    },
+    "inventory-ttl": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03"
+      ],
+      "reason": "Check scope and exact expiry."
+    },
+    "subnets": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03",
+        "GP-R04"
+      ],
+      "reason": "Scope and independently reconcile subnet eligibility."
+    },
+    "bypass": {
+      "status": "covered",
+      "requirements": [
+        "GP-R03"
+      ],
+      "reason": "Explicit refresh cannot replay cached data."
+    },
+    "admission": {
+      "status": "covered",
+      "requirements": [
+        "GP-R01",
+        "GP-R03"
+      ],
+      "reason": "Planning never authorizes launch."
+    },
+    "network": {
+      "status": "covered",
+      "requirements": [
+        "GP-R05"
+      ],
+      "reason": "Apply network adjustment without changing compute quotes."
+    },
+    "latency": {
+      "status": "covered",
+      "requirements": [
+        "GP-R05"
+      ],
+      "reason": "Preserve fallback and identify origin."
+    },
+    "zero": {
+      "status": "covered",
+      "requirements": [
+        "GP-R04",
+        "GP-R05"
+      ],
+      "reason": "Zero is valid and sorts last. Incomplete prices fail the completeness gate."
+    }
+  },
+  "relaxed": {
+    "GP-R01": {
+      "owner": "Owner — Gateway service and client adapters. Keep the planner independent of MCP, CLI and process lifetime. Both clients must be able to use one private service interface. A gateway restart must recover from cloud state and approved gateway storage alone. No local checkout, login, relay, token, cache, ranking step, scheduling process or fallback on the operator machine may be required.",
+      "verifier": "Verifier — Exercise the packaged planner from an independent cloud client, then through each supported adapter. Record client and gateway revisions, process lifetime, endpoint and dependency traces.",
+      "success": "Success — Start with no operator connection or home directory mounted. Complete both requests, restart the planner and repeat. Return one correlated response per request.",
+      "rejection": "Rejection — Disconnect the gateway. A production caller must surface unavailability without silently planning locally. Reject malformed, oversized and unsupported inputs without consuming a second request.",
+      "theorem": "Lean target — Gateway.independent. Equal trusted inputs yield the same decision regardless of workstation state. Model unavailable transport explicitly.",
+      "production": "Production check — Replay dependency and request traces with the relay disabled. Test framing, concurrent clients, reconnect and gateway failure against the shipped interface."
+    },
+    "GP-R02": {
+      "owner": "Owner — Gateway identity and transport. Authenticate the caller and bind a trusted deployment project and attached principal before any downstream API call. Permit only the metadata reads needed to bootstrap identity and credentials. Compare them with independent deployment configuration. Obtain credentials from instance metadata, reuse connections and renew expired credentials under that same identity. Allow only discovery, price reads and capacity queries including the advisory POST. Local cache writes are allowed. Prevent secret access by the planner, arbitrary commands, URL passthrough, credential forwarding, identity overrides and cloud mutations. Preserve IAP access and existing tunnel isolation.",
+      "verifier": "Verifier — Compare the effective identity, allowed destinations and operation trace to the reviewed deployment policy. Test the planner’s effective access to metadata and the standing SSH identity, even if its normal call trace is clean. Inspect credentials, errors and logs for disclosure without saving secret values.",
+      "success": "Success — An authorized client receives a plan through a token renewal. The existing tunnel remains healthy and resource state is unchanged.",
+      "rejection": "Rejection — Wrong project, substituted principal, unauthorized caller, denied permission or expired renewal must fail safely. No privilege escalation, VM, disk, build, network, IAM, storage or publication writes.",
+      "theorem": "Lean target — Gateway.readOnly. Every accepted trace is bound to one authorized identity and the allowed operations, including retries and failure paths.",
+      "production": "Production check — Observe actual metadata and API calls, compare effective permissions and resource inventories before and after. Test the deployed boundary separately from mocks."
+    },
+    "GP-R03": {
+      "owner": "Owner — Shared pricing and discovery code. Reuse RC-13 price tables for less than 24 hours and scoped machine and region inventory for less than one hour. Report the oldest quote time in UTC and inventory observation time. Keep original timestamps. Scope private data to the trusted environment and exact request dimensions. Allow public prices to be shared. Preserve explicit refresh semantics where supported. In this slice the attached gateway identity requests fresh zonal advice on every plan, including warm runs. Existing CLI score caching does not imply permission to replay those scores here. Automatic subnet hints follow RC-13’s seven-day maximum by principal, project and region. Record age and origin if reused, reconcile against live eligibility before certifying coverage and fail closed on disagreement. A cached hint alone cannot justify an exclusion. Never require a Mac to seed caches.",
+      "verifier": "Verifier — Instrument price, inventory and advice calls independently. Exercise a new process, restarts, expiration boundaries, clock skew, corrupt entries and identity changes.",
+      "success": "Success — Reuse six-hour prices with the price endpoint unavailable. Recompute the plan and request fresh advice even when inventory is valid. Reuse valid prices across service restarts.",
+      "rejection": "Rejection — Refuse future, malformed, wrong-scope or expired observations. A refresh cannot succeed on cache alone. A failed price fetch cannot turn an unknown rate into zero or extend a timestamp.",
+      "theorem": "Lean target — Gateway.fresh. Each reused observation satisfies its own scope and age predicate. A fresh request consumes no prior advice.",
+      "production": "Production check — Compare cache keys, timestamps and outbound calls to the model. Replay boundary times exactly at one hour and 24 hours and invalidate each cache in isolation."
+    },
+    "GP-R04": {
+      "owner": "Owner — Inventory, network and capacity advisor. Start from complete provider inventory in scope, including all pages. Establish exclusions through independent eligibility evidence. Report every exclusion and reason. Equal counts alone are insufficient. Return each eligible zone once with matching hardware, genuine zonal advice, original observation time, finite probability in [0,1], finite nonnegative Spot uptime and a finite positive hourly quote. Preserve zero probability. Fail explicitly on incomplete coverage.",
+      "verifier": "Verifier — Compare exact zone sets and multiplicity against a separately captured inventory and network snapshot for the same project, shape, scope and observation window. Check every returned field against its source.",
+      "success": "Success — A proven missing default subnet explains an exclusion. A zero score remains visible. Reconcile changed inventory before comparing runs. Historical counts are examples only.",
+      "rejection": "Rejection — Reject an empty result, a duplicate, a zone swap, a missing region, pagination gap, denied network read, advice timeout, wrong-zone reply, missing quote or invented score. Never classify an unknown as unsupported just to meet the deadline.",
+      "theorem": "Lean target — Gateway.coverage. A complete report is a bijection onto the independently eligible set with a valid observation for every member.",
+      "production": "Production check — Replay raw discovery, network and advisor fixtures and compare to the serialized reply. Inject each fault and check the client rejects partial success."
+    },
+    "GP-R05": {
+      "owner": "Owner — VP pricing and placement. Use the existing ranking code and provider hardware defaults. Keep request, project, machine, duration, model, network choice and cost units explicit. Distinguish compute-only charges from network adjustments. Use a declared latency origin and identify estimates. No Mac measurements are required. Preserve deterministic tie breaks, zero-score treatment and the shared pricing rules.",
+      "verifier": "Verifier — Run both paths on identical captured inputs and the same origin. Compare ordered zones, network classification, quotes and computed duration costs. Record the origin used.",
+      "success": "Success — A valid Spot-only request can omit a redundant Standard comparison. Integrated L4 costs are counted once. Missing latency uses the existing ranking default. Zero probability ranks last.",
+      "rejection": "Rejection — Fail parity for a different ordering, wrong lease cost, substituted origin, double-charged accelerator or a Spot quote returned as Standard. Never reimplement ranking in a client.",
+      "theorem": "Lean target — Gateway.ranking. Identical accepted inputs and origin produce the same ordered decisions and charges as the shared specification.",
+      "production": "Production check — Compare actual planner and CLI outputs on equal inputs including tied scores, hardware defaults, gateway charges and missing latency. Do not compare independently drifting live quotes as a parity test."
+    },
+    "GP-R06": {
+      "owner": "Owner — Gateway benchmark and release reviewer. Each successful CPU and GPU request must finish in strictly less than 5.000 seconds with full coverage. Measure monotonic wall time from the cloud client before dispatch through receipt and decoding of the entire response. Include process startup for cold tests, authentication, network waits, serialization and retries. Identify the transport and report connection establishment separately if already connected. Report remote client and MCP experience separately from gateway-local service time.",
+      "verifier": "Verifier — Freeze the run matrix before testing. For each shape run with a new process and empty price (including public tables), inventory, network, advice and whole-report caches. Isolate all cache roots and prevent shared-cache fallback. Start without an existing client token or connection pool. Then repeat on the same process with fresh advice. Separately restart with prices alone retained. Record revisions, environment, cache contents, exact zones, timing boundaries, per-call durations, failures and attempts.",
+      "success": "Success — Every scheduled cold and warm sample passes the deadline and coverage checks. Proposed gate for review: apply the same deadline to the price-only restart and the authorized remote client on the supported connected transport. Report both separately. Local process results alone cannot pass the remote gate. Preserve raw durations before rounding.",
+      "rejection": "Rejection — Exactly five seconds, an omitted attempt, a truncated response, reused advice, a successful exit after a service error or a restart relabeled as cold fails the gate. Medians cannot hide misses.",
+      "theorem": "Lean target — Gateway.acceptance. The evidence checker accepts exactly a complete scheduled matrix satisfying coverage, freshness and strict timing for each required sample.",
+      "production": "Production check — Replay the actual client records through the checker with one failing sample among fast samples. Independently verify clocks, process starts, cache isolation and service identity. A proof of the decision rule cannot prove observed latency."
+    }
+  }
+}

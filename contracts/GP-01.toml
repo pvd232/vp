@@ -1,0 +1,152 @@
+schema_version = 1
+contract_id = "GP-01"
+execution_mode = "relaxed"
+lookup = "Gateway.lookup"
+
+[[requirements]]
+id = "GP-R01"
+claim = "GP-01.md#gp-r01--run-planning-entirely-on-the-gateway"
+depends_on = []
+verifier_ids = ["GP-VR-01"]
+
+[[requirements]]
+id = "GP-R02"
+claim = "GP-01.md#gp-r02--confine-requests-to-read-only-authority"
+depends_on = ["GP-R01"]
+verifier_ids = ["GP-VR-02"]
+
+[[requirements]]
+id = "GP-R03"
+claim = "GP-01.md#gp-r03--keep-prices-inventory-and-capacity-independent"
+depends_on = ["GP-R01", "GP-R02"]
+verifier_ids = ["GP-VR-03"]
+
+[[requirements]]
+id = "GP-R04"
+claim = "GP-01.md#gp-r04--account-for-every-eligible-zone"
+depends_on = ["GP-R02", "GP-R03"]
+verifier_ids = ["GP-VR-04"]
+
+[[requirements]]
+id = "GP-R05"
+claim = "GP-01.md#gp-r05--preserve-placement-and-ranking-semantics"
+depends_on = ["GP-R03", "GP-R04"]
+verifier_ids = ["GP-VR-05"]
+
+[[requirements]]
+id = "GP-R06"
+claim = "GP-01.md#gp-r06--measure-complete-cold-and-warm-plans-under-five-seconds"
+depends_on = ["GP-R01", "GP-R02", "GP-R03", "GP-R04", "GP-R05"]
+verifier_ids = ["GP-VR-06"]
+
+[[verifiers]]
+id = "GP-VR-01"
+requirement_ids = ["GP-R01"]
+check = "GP-01.md / GP-R01 / Verifier, Success, Rejection, Production check"
+
+[[verifiers]]
+id = "GP-VR-02"
+requirement_ids = ["GP-R02"]
+check = "GP-01.md / GP-R02 / Verifier, Success, Rejection, Production check"
+
+[[verifiers]]
+id = "GP-VR-03"
+requirement_ids = ["GP-R03"]
+check = "GP-01.md / GP-R03 / Verifier, Success, Rejection, Production check"
+
+[[verifiers]]
+id = "GP-VR-04"
+requirement_ids = ["GP-R04"]
+check = "GP-01.md / GP-R04 / Verifier, Success, Rejection, Production check"
+
+[[verifiers]]
+id = "GP-VR-05"
+requirement_ids = ["GP-R05"]
+check = "GP-01.md / GP-R05 / Verifier, Success, Rejection, Production check"
+
+[[verifiers]]
+id = "GP-VR-06"
+requirement_ids = ["GP-R06"]
+check = "GP-01.md / GP-R06 / Verifier, Success, Rejection, Production check"
+
+[[pair_blocks]]
+id = "PB-01"
+requirement_ids = ["GP-R01", "GP-R02"]
+depends_on = []
+repository_id = "vp"
+requirement_contribution = "Serve independently of the workstation and bind requests to the authorized gateway identity."
+completion_evidence = ["implementation_review"]
+
+[[pair_blocks]]
+id = "PB-02"
+requirement_ids = ["GP-R03", "GP-R06"]
+depends_on = ["PB-01"]
+repository_id = "vp"
+requirement_contribution = "Isolate inventory and price expiry and overlap cold discovery with the requested price fetch."
+completion_evidence = ["implementation_review"]
+
+[[pair_blocks]]
+id = "PB-03"
+requirement_ids = ["GP-R03", "GP-R04", "GP-R05"]
+depends_on = ["PB-02"]
+repository_id = "vp"
+requirement_contribution = "Require fresh advice, reconcile every eligible zone and use the shared ranking rules."
+completion_evidence = ["implementation_review"]
+
+[[pair_blocks]]
+id = "PB-04"
+requirement_ids = ["GP-R01", "GP-R02", "GP-R06"]
+depends_on = ["PB-01"]
+repository_id = "vp"
+requirement_contribution = "Provide private access without local fallback, enforce caller permissions and measure request overhead."
+completion_evidence = ["implementation_review"]
+
+[[pair_blocks]]
+id = "PB-05"
+requirement_ids = ["GP-R04", "GP-R05", "GP-R06"]
+depends_on = ["PB-03", "PB-04"]
+repository_id = "vp"
+requirement_contribution = "Compare full zone sets and ordered offers against independent inputs and run the complete timing matrix."
+completion_evidence = ["implementation_review"]
+
+[[lean]]
+id = "GP-R01"
+verifier_ids = ["GP-VR-01"]
+proposition = "Gateway.independence"
+theorem = "Gateway.independent"
+correspondence = "Open. See the production check in GP-01.md under GP-R01."
+
+[[lean]]
+id = "GP-R02"
+verifier_ids = ["GP-VR-02"]
+proposition = "Gateway.authority"
+theorem = "Gateway.readOnly"
+correspondence = "Open. See the production check in GP-01.md under GP-R02."
+
+[[lean]]
+id = "GP-R03"
+verifier_ids = ["GP-VR-03"]
+proposition = "Gateway.freshness"
+theorem = "Gateway.fresh"
+correspondence = "Open. See the production check in GP-01.md under GP-R03."
+
+[[lean]]
+id = "GP-R04"
+verifier_ids = ["GP-VR-04"]
+proposition = "Gateway.zoneCoverage"
+theorem = "Gateway.coverage"
+correspondence = "Open. See the production check in GP-01.md under GP-R04."
+
+[[lean]]
+id = "GP-R05"
+verifier_ids = ["GP-VR-05"]
+proposition = "Gateway.rankParity"
+theorem = "Gateway.ranking"
+correspondence = "Open. See the production check in GP-01.md under GP-R05."
+
+[[lean]]
+id = "GP-R06"
+verifier_ids = ["GP-VR-06"]
+proposition = "Gateway.measurements"
+theorem = "Gateway.acceptance"
+correspondence = "Open. See the production check in GP-01.md under GP-R06."
