@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from vp import __version__, lifecycle, onboarding, restore
+from vp import __version__, lifecycle, onboarding, restore, seed
 from vp.cloud import ApiError
 from vp.config import Settings
 from vp.examples import EXAMPLES
@@ -642,22 +642,45 @@ class ExampleInvocations(unittest.TestCase):
         self.assertEqual(placement.call_args.args[1].nat, "existing")
 
     def test_private_project_checkout_selects_transport_at_admission(self):
-        source = replace(self.source, origin="https://github.com/example/demo.git",
-                         manifests={**self.source.manifests, "project-seed.json": b"{}"})
+        files = self.source.manifests
+        pin = "b" * 40
+        url = "https://github.com/example/viper.git"
+        files["pyproject.toml"] += f'dependencies=["viper-provenance @ git+{url}@{pin}"]'.encode()
+        files["uv.lock"] += f"""
+[[package]]
+name="demo"
+source={{editable="."}}
+dependencies=[{{name="viper-provenance"}}]
+[[package]]
+name="viper-provenance"
+source={{git="{url}?rev={pin}#{pin}"}}
+""".encode()
+        files[seed.MARKER] = json.dumps(seed.identity(REPO, REVISION, "demo", files)).encode()
+        source = replace(self.source, origin="https://github.com/example/demo.git")
         self.effects["worker.prepare"].return_value = source
-        selection = {"match": "exact", "link": "image", "image": "image", "reason": "verified"}
+        image = "projects/research-lab/global/images/demo"
+        selection = {"match": "exact", "link": image, "image": image, "image_id": "123", "reason": "verified"}
+        self.cloud.call.return_value = {"status": "READY", "id": "123", "architecture": "X86_64"}
         placement = self.effects["pricing.placement"]
         net = self.effects["leases.admit"].return_value["network"]
         with (
-            patch("vp.worker.select_image", return_value=("image", REVISION, selection)),
+            patch("vp.worker.select_image", return_value=(image, REVISION, selection)),
             patch("vp.source_cache.stage", return_value={"generation": "1"}) as stage,
             patch("vp.deploy_keys.provision") as provision,
         ):
-            self.launch_json("cpu", "--ssh", "--plan")
+            preview = self.launch_json("cpu", "--ssh", "--plan")["runtime"]
+            self.assertEqual(preview["layers"]["python"]["action"], "reuse")
+            self.assertEqual(preview["region"], "us-east4")
+            self.cloud.call.assert_called_once_with(
+                "https://compute.googleapis.com/compute/v1/" + image, missing=True
+            )
+            self.effects["leases.admit"].assert_not_called()
+            self.effects["leases.admit"].return_value["zone"] = "asia-east1-a"
             self.assertEqual(placement.call_args.args[1].nat, "auto")
             stage.assert_not_called()
             net.update(private_google_access=True)
             receipt = self.launch_json("cpu", "--ssh")
+            self.assertEqual(receipt["runtime"], dict(preview, region="asia-east1"))
             self.assertTrue(receipt["connect"].endswith(" -- -a"))
             stage.assert_called_once()
             provision.assert_not_called()
@@ -666,6 +689,16 @@ class ExampleInvocations(unittest.TestCase):
             self.assertEqual(selected.cached_source, stage.return_value)
             self.launch_json("cpu", "--ssh", "--nat", "private", "--plan")
             self.assertEqual(placement.call_args.args[1].nat, "private")
+
+    def test_invalid_private_runtime_blocks_plan_and_admission(self):
+        self.source.manifests[seed.MARKER] = b"{}"
+        del self.source.manifests[".python-version"]
+        selection = {"match": "exact", "link": "image", "image": "image"}
+        with patch("vp.worker.select_image", return_value=("image", REVISION, selection)):
+            for flags in (["--plan"], []):
+                with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                    self.launch_json("cpu", "--ssh", "--nat", "private", *flags)
+        self.effects["leases.admit"].assert_not_called()
 
     def test_bare_network_defaults_and_location_overrides(self):
         """Keep pinned placements intact while allowing a forced NAT policy."""

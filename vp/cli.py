@@ -46,6 +46,7 @@ from vp import (
     receipt,
     regional,
     restore,
+    runtime,
     seed,
     source_cache,
     ssh_config,
@@ -208,6 +209,8 @@ def show_plan(report, *, github=None):
     print(receipt.block(f"Launch plan · {model}", rows))
     if selection := report.get("image_selection"):
         receipt.show_selection(selection, indent=max(len(key) for key, _ in rows) + 4)
+    if report.get("runtime"):
+        receipt.show_runtime(report["runtime"])
     if report.get("dirty"):
         print("Local changes excluded · using the selected commit as the base.")
     if report["ranked"]:
@@ -1356,6 +1359,10 @@ def launch(args, cloud, directory):
         req = replace(req, workload=estimate)
     requested = req
     req = project_network(requested, source, selection)
+    if (not args.plan and source and seed.MARKER in source.manifests
+            and selection and selection["match"] == "build" and requested.nat == "auto"):
+        # Validate frozen inputs before paying for the builder.
+        runtime.plan(cloud, requested, source, selection)
 
     # Overlap ref verification and any fallback packaging with placement.
     # Both must succeed before we admit a billable worker.
@@ -1460,6 +1467,13 @@ def launch(args, cloud, directory):
                     else "No project selected.",
                 }
         details["image_selection"] = selection
+        if source and not saved and not upload:
+            identity = runtime.plan(cloud, req, source, selection)
+            region = report["ranked"][0].get("region") if report["ranked"] else None
+            if identity.get("image"):
+                req = replace(req, image=identity["image"])
+                report["image"] = req.image
+            details["runtime"] = runtime.for_region(identity, region, source, req.workload)
         if args.model == "SPOT":
             from vp.leases import NOTICE_SECONDS
 
@@ -1582,6 +1596,10 @@ def launch(args, cloud, directory):
                 details["tunnel"] = "ready"
             if messages:
                 details["setup"] = messages
+            if "runtime" in details:
+                details["runtime"] = runtime.for_region(
+                    identity, zone.rsplit("-", 1)[0], source, req.workload
+                )
             receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
         if not args.tunnel:
             enrollment.try_enroll(cloud, host, args)

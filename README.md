@@ -452,6 +452,28 @@ remain. A definitive regional rejection falls back to ranked zones only after
 checking that no VM or disk was created. Unresolved requests stop instead of
 risking duplicate VMs.
 
+### Inspect runtime layers
+
+Run `vp gpu . --plan --json` or `vp cpu . --plan --json` to inspect
+`runtime.layers` before launch. VP reads the selected commit, including the
+dependency lock, build settings, Lean trees and declared inputs. A Python code
+edit changes the source key. A Lean edit also changes that build's key.
+Changing the lock or extras changes the Python key. The keys include the
+Google Cloud project, launch principal and repository scope. They stay the
+same when a stockout sends the worker to another region.
+
+The receipt records the admitted region and boot image ID. Layer costs cover
+additional transfers only. Zero means no separate archive download is needed
+for that image layer. A missing quote includes a reason. The workload input
+charge also appears in the ranked total, so count it once.
+
+`reuse` identifies a selected boot image or exact image seed. A compatible
+seed is `stale` until revalidated. A pending CPU image `build` has no boot key
+until the image exists. Unchecked regional objects and unverified cloud source
+access remain `unknown`. This preview does not create or populate regional
+caches. A private launch requires complete committed manifests and a supported
+platform. The worker still verifies the checkout and locked installation.
+
 A recent verified project image is reusable across changed source revisions and
 locks: CPU launches boot it directly, GPU launches retain the native NVIDIA CUDA
 boot image and attach a private, auto-deleting clone as a cache disk. Python

@@ -639,6 +639,30 @@ class LeaseTests(unittest.TestCase):
                 receipt = json.loads(next(self.state.glob("*/*.json")).read_text())
                 self.assertEqual(receipt["status"], "requesting")
 
+    def test_boot_pin_survives_placement_refresh(self):
+        self.report["ranked"][0]["checked_at"] = 0
+        self.report["runtime"] = {"image_id": "123"}
+        refreshed = {"ranked": [placement("us-east4-c")]}
+        actual = self.cloud.call
+
+        def provider(*args, **kwargs):
+            result = actual(*args, **kwargs)
+            if self.cloud.disk:
+                self.cloud.disk["sourceImageId"] = observed
+            return result
+
+        with (
+            patch.object(pricing, "placement", return_value=refreshed),
+            patch.object(self.cloud, "call", side_effect=provider),
+        ):
+            for observed in ("456", None):
+                with self.assertRaisesRegex(RuntimeError, "Granted instance differs"):
+                    leases.admit(self.cloud, CPU, self.report)
+                self.assertIsNone(self.cloud.vm)
+            observed = "123"
+            record = leases.admit(self.cloud, CPU, self.report)
+            self.assertEqual(record["zone"], "us-east4-c")
+
     def test_stale_advice_is_refreshed(self):
         self.report["ranked"][0]["checked_at"] = 0
         with patch.object(

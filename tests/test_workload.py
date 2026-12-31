@@ -84,3 +84,34 @@ input_bytes=200
 output_bytes=15
 """
         self.assertEqual(workload.resolve(self.source, None).output_bytes, 15)
+
+    def test_input_identity_tracks_frozen_inventory_not_prices_or_workspace(self):
+        self.inventory([5])
+        first = workload.input_identity(self.source)
+        (self.repo / "files.json").write_text("{}")
+        self.source.manifests["pyproject.toml"] += b"storage_hours=6\n"
+        self.assertEqual(first, workload.input_identity(self.source))
+        self.inventory([6])
+        self.assertNotEqual(first, workload.input_identity(self.source))
+
+    def test_input_identity_binds_pins_to_viper_destination(self):
+        self.source.manifests["pyproject.toml"] = (
+            b'[tool.vp.inputs]\na="' + b"f" * 64 + b'"'
+        )
+        self.source.bucket = None
+        self.source.viper_manifest = None
+        with self.assertRaisesRegex(ValueError, "VIPER cloud destination"):
+            workload.input_identity(self.source)
+        self.source.viper_manifest = (
+            b'[storage]\ndestination="viper://owner/models"\n'
+            b'[viper_cloud]\nprovider="gcs"\nbucket="demo-bucket"'
+        )
+        first = workload.input_identity(self.source)
+        self.source.bucket = "alternate-bucket"
+        self.assertNotEqual(first, workload.input_identity(self.source))
+        self.source.bucket = None
+        self.source.viper_manifest += b'\nprefix="other"'
+        self.assertNotEqual(first, workload.input_identity(self.source))
+        self.source.manifests["pyproject.toml"] = b'[tool.vp.inputs]\na="bad"'
+        with self.assertRaisesRegex(ValueError, "Invalid pinned"):
+            workload.input_identity(self.source)

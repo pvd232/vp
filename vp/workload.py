@@ -1,11 +1,13 @@
 """Resolve optional placement estimates from the same commit VP launches."""
 
+import hashlib
 import json
 import re
 import subprocess
 import tomllib
 
 from .costs import Workload
+from .environment import viper_settings
 
 
 def _inventory(source, path, selectors, bucket):
@@ -29,7 +31,8 @@ def _inventory(source, path, selectors, bucket):
         or int(entry[3]) > 8 * 1024**2
     ):
         raise ValueError("Expected one regular VP input manifest up to 8 MiB")
-    manifest = json.loads(subprocess.check_output([*git, "cat-file", "blob", entry[2]]))
+    raw = subprocess.check_output([*git, "cat-file", "blob", entry[2]])
+    manifest = json.loads(raw)
     sizes = {}
     prefix = f"gs://{bucket}/"
     for selector in selectors:
@@ -60,7 +63,38 @@ def _inventory(source, path, selectors, bucket):
                 or sizes.setdefault(uri, size) != size
             ):
                 raise ValueError(f"Invalid or conflicting VP file at {selector}")
-    return sum(sizes.values())
+    return sum(sizes.values()), hashlib.sha256(raw).hexdigest()
+
+
+def input_identity(source):
+    """Bind input pins and cost inventory to the commit, excluding price settings."""
+    project = tomllib.loads(source.manifests["pyproject.toml"].decode())
+    vp = project.get("tool", {}).get("vp", {})
+    pins = vp.get("inputs", {})
+    if not isinstance(pins, dict) or any(
+        not name or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
+        for name, digest in pins.items()
+    ):
+        raise ValueError("Invalid pinned VIPER input")
+    identity = {}
+    if pins:
+        settings = tomllib.loads((source.viper_manifest or b"").decode())
+        bucket, prefix, destination = viper_settings(settings)
+        if not bucket or destination == "local":
+            raise ValueError("Pinned inputs require a committed VIPER cloud destination")
+        identity["viper"] = {
+            "bucket": source.bucket or bucket,
+            "prefix": prefix,
+            "destination": destination,
+            "pins": pins,
+        }
+    cost = vp.get("cost", {})
+    if "input_manifest" in cost:
+        # The inventory fingerprints the declaration. VIPER still verifies artifact bytes.
+        paths = cost.get("input_paths")
+        _, digest = _inventory(source, cost["input_manifest"], paths, cost.get("bucket"))
+        identity["inventory"] = {"sha256": digest, "paths": paths}
+    return identity
 
 
 def resolve(source, handoff):
@@ -74,7 +108,7 @@ def resolve(source, handoff):
     if "input_manifest" in options:
         if "input_bytes" in options:
             raise ValueError("Choose either input_manifest or input_bytes")
-        options["input_bytes"] = _inventory(
+        options["input_bytes"], _ = _inventory(
             source,
             options.pop("input_manifest"),
             options.pop("input_paths", None),

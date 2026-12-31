@@ -592,6 +592,8 @@ def admit(cloud, req, report, *, check_cancel=None):
             cache_image_id=cache_image_identity(cloud, req),
             cache_device="environment-cache",
         )
+    # Placement refresh replaces the report, but must preserve the boot image pin.
+    image_id = report.get("runtime", {}).get("image_id")
     tunnel_label = report.get("tunnel_label")
     for field in ("code_project", "branch", "revision", "repository_id", "save_key"):
         if field in report:
@@ -779,9 +781,9 @@ def admit(cloud, req, report, *, check_cancel=None):
                 or (
                     req.image
                     and "/family/" not in req.image
-                    and disk.get("sourceImage", "").split("/projects/")[-1]
-                    != req.image.split("/projects/")[-1]
+                    and _image_path(disk.get("sourceImage", "")) != _image_path(req.image)
                 )
+                or (image_id is not None and disk.get("sourceImageId") != image_id)
             ):
                 raise RuntimeError("Granted instance differs from request")
             accelerators = [

@@ -573,6 +573,7 @@ _MODULES = (
     "recovery",
     "regional",
     "restore",
+    "runtime",
     "seed",
     "source_cache",
     "ssh_config",

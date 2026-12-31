@@ -108,6 +108,22 @@ def show_selection(selection, *, indent=7, limit=None):
         print(f"{prefix}… and {len(changes) - limit} more")
 
 
+def show_runtime(runtime):
+    """Keep full cache keys and quote fields in the machine-readable receipt."""
+    region = runtime["region"] or "no eligible region"
+    print(f"\nRuntime layers · {region}")
+    if not runtime["layers"]:
+        print(f"  {runtime['action']} · {runtime['reason']}")
+    for name, layer in runtime["layers"].items():
+        print(f"  {name:<18} {layer['action']:<12} {layer['reason']}")
+        size = layer["expected_bytes"]
+        charge = layer["cost_usd"]
+        if size or charge is None:
+            quote = layer["quote_reason"] if charge is None else f"${charge:.4f}"
+            amount = f"{size:,} bytes · " if size is not None else ""
+            print(f"    {amount}{quote}")
+
+
 def saved_work(saved):
     """Show the save ID and any commits made after launch."""
     if saved["head"] != saved["base"]:
@@ -192,6 +208,8 @@ def emit(kind, lease, direct, *, as_json=False):
         field("Cache disk", f"{lease['cache_disk_gib']} GiB · {lease['cache_disk_id']}")
     field("Lease ID", lease["lease"])
 
+    if lease.get("runtime"):
+        show_runtime(lease["runtime"])
     if lease.get("setup"):
         print("\nSetup")
         for message in lease["setup"]:
