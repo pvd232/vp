@@ -28,6 +28,7 @@ class Forecast(unittest.TestCase):
         row = {
             "source": "zonal capacity advisor",
             "obtainability": 0.9,
+            "estimated_spot_seconds": 3600,
             "checked_at": 990,
             "compute_usd_per_hour": 0.3,
         }
@@ -137,6 +138,8 @@ class Forecast(unittest.TestCase):
         for changes in (
             {"ranked": []},
             {"pricing_error": "offline"},
+            {"ranked": [dict(self.report["ranked"][0], estimated_spot_seconds=None)]},
+            {"ranked": [dict(self.report["ranked"][0], obtainability=True)]},
             {"excluded": {"region": "denied"}},
             {"ranked": [dict(self.report["ranked"][0], checked_at=float("nan"))]},
         ):

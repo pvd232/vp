@@ -27,7 +27,9 @@ Check the project, branch and commit. VP reads the selected commit directly for 
 
 A normal plan forecasts placement and cost using committed files. It skips the working tree scan and dependency lock. It leaves regional runtime and publisher access unchecked. Add `--refresh` for live verification, including current prices, image, permissions and regional manifests. Upload, restore and submitted-job previews also run additional checks. Every actual launch independently verifies its inputs and access.
 
-VP can reuse a complete matching forecast for up to two minutes. The CLI shows the age and JSON includes `preview_age_seconds`. Broad searches can reuse region and machine inventory for an hour. JSON includes `inventory_checked_at` in Unix seconds for those searches. VP still asks for capacity on a forecast miss. A slow capacity response can leave a zone unscored. Use `--refresh` to bypass both caches and retry with the full timeout.
+VP can reuse a complete matching forecast for up to two minutes. The CLI shows its age and JSON includes `preview_age_seconds`. Broad searches can reuse machine and region inventory for an hour. JSON includes `inventory_checked_at` in Unix seconds.
+
+Changing a Spot lease duration recalculates costs and ranking. Broad plans can reuse individual capacity scores for up to two minutes from the original observation when the cloud identity, project, zone and hardware match. JSON marks those rows with `advice_cached` and preserves `checked_at`. VP requests missing scores with the full provider timeout. A provider failure can still leave a zone unscored. Use `--refresh` to bypass forecast caches. Launches always get independent capacity advice.
 
 Project launches default to private SSH even if you saved a tunnel or gateway for bare workers. When you see **Ranked zones**, remove `--plan` to start billable compute.
 

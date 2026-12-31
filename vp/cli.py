@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import replace
@@ -166,6 +167,9 @@ def show_plan(report, *, github=None):
     if "preview_age_seconds" in report:
         age = report["preview_age_seconds"]
         rows.append(("Forecast", f"Cached {age}s ago · --refresh to recheck · launch verifies again"))
+    elif reused := [row for row in report["ranked"] if row.get("advice_cached")]:
+        oldest = int(time.time() - min(row["checked_at"] for row in reused))
+        rows.append(("Forecast", f"{len(reused)} cached zone scores · oldest {oldest}s · --refresh to recheck"))
     if report.get("accelerator"):
         rows.append(("Accelerator", f"{report['accelerator_count']} × {report['accelerator']}"))
     if "boot_disk_gib" in report:
@@ -1325,13 +1329,17 @@ def _forecast(args):
 
 def _worker_command(args, settings, options, tunnels, directory):
     source = key = None
+
+    def client():
+        return Cloud(settings, forecast=True) if _forecast(args) else Cloud(settings)
+
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
             auth = None
             if args.plan:
                 if args.project:
                     if not preview_cache.candidate(args, settings, options):
-                        auth = pool.submit(Cloud, settings)
+                        auth = pool.submit(client)
                     source = worker.preview(
                         args.project, args.branch, directory, forecast=_forecast(args)
                     )
@@ -1339,7 +1347,7 @@ def _worker_command(args, settings, options, tunnels, directory):
                 key, report = preview_cache.lookup(args, settings, options, source)
                 if report is not None:
                     return _show_preview(args, report)
-            cloud = auth.result() if auth else Cloud(settings)
+            cloud = auth.result() if auth else client()
     except subprocess.TimeoutExpired as error:
         return onboarding.configuration_error(error, args.json)
     if args.kind == "gpu":
@@ -1376,8 +1384,6 @@ def project_network(req, source):
 def launch(args, cloud, directory, *, preview=None, key=None):
     """Share one pipeline from source selection through SSH for every worker."""
     forecast = _forecast(args)
-    if forecast:
-        cloud.enable_forecast()
     handoff = None
     if getattr(args, "handoff", None):
         handoff = regional.load(cloud, args.handoff, verify_image=not forecast)

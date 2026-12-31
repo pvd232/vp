@@ -1,13 +1,10 @@
 """Short-lived, local forecasts for --plan only. Never authorize a launch."""
 
-import json
-import os
-import stat
-import tempfile
+import math
 import time
 from pathlib import Path
 
-from . import regional, runtime_inputs
+from . import forecast_storage, regional, runtime_inputs
 from .capacity_advisor import ADVICE_TTL
 from .pricing import FRESH_SECONDS, valid_rate
 
@@ -97,17 +94,16 @@ def _age(report):
             "zonal capacity advisor",
         }:
             return None
-        if report["model"] != "STANDARD" and row.get("obtainability") is None:
-            return None
+        if report["model"] != "STANDARD":
+            score = row.get("obtainability")
+            if type(score) not in (float, int) or not 0 <= score <= 1:
+                return None
+        if report["model"] == "SPOT":
+            uptime = row.get("estimated_spot_seconds")
+            if type(uptime) not in (float, int) or not math.isfinite(uptime) or uptime < 0:
+                return None
         ages.append(age)
     return int(max(ages)) if ages else None
-
-
-def _private(path, kind):
-    info = path.lstat()
-    return (
-        kind(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
-    )
 
 
 def lookup(args, settings, options, source):
@@ -121,35 +117,27 @@ def lookup(args, settings, options, source):
     ):
         return None, None
     try:
-        ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not _private(ROOT, stat.S_ISDIR):
-            return None, None
         if args.refresh:
-            (ROOT / _slot(args, settings, options)).unlink(missing_ok=True)
+            forecast_storage.discard(ROOT / _slot(args, settings, options))
             return None, None
         key = _key(args, settings, options, source)
+        slot, digest, handoff = key
     except (OSError, ValueError, TypeError):
         return None, None
-    slot, digest, handoff = key
-    # Bound disk use to 256 slots. A collision fails the full digest check.
-    path = ROOT / slot
+    report = forecast_storage.read(ROOT / slot, digest, "report")
     try:
-        if _private(path, stat.S_ISREG):
-            entry = json.loads(path.read_bytes())
-            report = entry["report"]
-            if entry["digest"] == runtime_inputs.fingerprint([digest, report]):
-                age = _age(report)
-                if age is not None:
-                    report["preview_age_seconds"] = age
-                    if handoff:
-                        report["handoff"] = handoff
-                    report.pop("dirty", None)
-                    if source and source.dirty:
-                        report["dirty"] = True
-                    return key, report
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        pass
-    return key, None
+        age = _age(report) if report else None
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        age = None
+    if age is None:
+        return key, None
+    report["preview_age_seconds"] = age
+    if handoff:
+        report["handoff"] = handoff
+    report.pop("dirty", None)
+    if source and source.dirty:
+        report["dirty"] = True
+    return key, report
 
 
 def save(key, report):
@@ -161,17 +149,7 @@ def save(key, report):
         report = report.copy()
         if report.pop("handoff", None) != handoff:
             return
-        if _age(report) is None or not _private(ROOT, stat.S_ISDIR):
-            return
-        entry = {
-            "report": report,
-            "digest": runtime_inputs.fingerprint([digest, report]),
-        }
-        data = json.dumps(entry, allow_nan=False)
-        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
-            path = Path(directory) / "report"
-            path.write_text(data)
-            path.chmod(0o600)
-            path.replace(ROOT / slot)
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        if _age(report) is not None:
+            forecast_storage.write(ROOT / slot, digest, "report", report)
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
         pass

@@ -136,6 +136,15 @@ class TransportTest(unittest.TestCase):
         self.connect.assert_called_once()
         self.assertNotIn("compute.googleapis.com", Connections.hosts)
 
+    def test_compute_preconnect_sends_nothing_and_preserves_the_full_read_timeout(self):
+        self.pool.enable_compute()
+        self.pool.prime_compute()
+        self.connection.connect.assert_called_once()
+        self.connection.request.assert_not_called()
+        self.read("https://compute.googleapis.com/compute/beta/projects/p/regions/r/advice/capacity", "POST")
+        self.connect.assert_called_once()
+        self.assertEqual(self.connection.timeout, 30)
+
     def test_preconnect_sends_nothing_and_only_serves_its_own_pool(self):
         self.pool.prime_storage()
         self.connection.connect.assert_called_once()

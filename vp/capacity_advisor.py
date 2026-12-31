@@ -6,14 +6,17 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import urlencode
 
-from . import costs, progress
-from .cloud import ApiError
+from . import costs, forecast_storage, progress
+from .cloud import ApiError, Cloud
 from .network import egress
+from .runtime_inputs import fingerprint
 
 GPU_MACHINE = "g2-standard-4"
 ADVICE_TTL = 120
+ADVICE_ROOT = Path.home() / ".cache/vp/spot-advice-v1"
 MIN_SPOT_SECONDS = 3600
 
 
@@ -338,6 +341,41 @@ def _zones(cloud, req, region, offered):
     return zones
 
 
+def _valid_advice(values, now):
+    if not isinstance(values, list) or len(values) != 3:
+        return False
+    checked, probability, uptime = values
+    return (
+        all(type(x) in (int, float) and 0 <= x < math.inf for x in values)
+        and 0 <= now - checked < ADVICE_TTL
+        and 0 <= probability <= 1
+        and uptime >= 0
+    )
+
+
+def _read_advice(key):
+    """Keep only exact, fresh observations. No prices, routing or authorization."""
+    scores = forecast_storage.read(ADVICE_ROOT / key[:2], key, "scores")
+    now = time.time()
+    return {zone: values for zone, values in scores.items() if _valid_advice(values, now)}
+
+
+def _save_advice(key, choices):
+    now = time.time()
+    scores = _read_advice(key)
+    changed = False
+    for row in choices:
+        if row.get("advice_cached"):
+            continue
+        zone = row["zone"]
+        values = [row["checked_at"], row["obtainability"], row["estimated_spot_seconds"]]
+        if _valid_advice(values, now) and (zone not in scores or scores[zone][0] < values[0]):
+            scores[zone] = values
+            changed = True
+    if changed:
+        forecast_storage.write(ADVICE_ROOT / key[:2], key, "scores", scores)
+
+
 def _network(cloud, req, region):
     if req.nat == "auto":
         return egress(cloud, region, req.nat, cached=not req.refresh)
@@ -353,8 +391,9 @@ def _advice(cloud, req, region, zones, **options):
     return checked, rows, source
 
 
-def regional(cloud, req, region, offered=None, routes=None, advisor=None):
+def regional(cloud, req, region, offered=None, routes=None, advisor=None, cached=None):
     """Discover provider locations and rank without making admission decisions."""
+    hits = {}
     if req.zone:
         # A pinned plan has only one region. Start its independent checks
         # together, but never accept advice in place of location or access.
@@ -373,7 +412,11 @@ def regional(cloud, req, region, offered=None, routes=None, advisor=None):
             checked, rows, source = _advice(cloud, req, region, zones)
         else:
             route = routes.submit(_network, cloud, req, region)
-            checked, rows, source = _advice(cloud, req, region, zones, advisor=advisor)
+            if cached:
+                hits = {zone: cached[zone] for zone in zones if zone in cached}
+            pending = [zone for zone in zones if zone not in hits]
+            checked, rows, source = _advice(cloud, req, region, pending, advisor=advisor)
+            rows.extend((zone, prob, uptime) for zone, (_, prob, uptime) in hits.items())
             network = route.result()
     # A forecast is advisory. Unscored zones remain eligible for admission.
     scored = {z for z, _, _ in rows}
@@ -384,8 +427,9 @@ def regional(cloud, req, region, offered=None, routes=None, advisor=None):
             "region": region,
             "obtainability": p,
             "estimated_spot_seconds": s,
-            "source": source,
-            "checked_at": checked,
+            "source": "zonal capacity advisor" if z in hits else source,
+            "checked_at": hits[z][0] if z in hits else checked,
+            **({"advice_cached": True} if z in hits else {}),
             "network": network,
         }
         for z, p, s in rows
@@ -405,6 +449,22 @@ def plan(cloud, req, *, regions=None, offered=None):
     excluded = {}
     broad = req.forecast and len(regions) > 1 and req.region in (None, "us")
     options = {}
+    key = None
+    if (
+        (broad or req.refresh) and req.model == "SPOT"
+        and isinstance(cloud, Cloud) and isinstance(cloud.account, str)
+        and cloud.account and cloud.account != cloud.service_account
+    ):
+        # SPOT queries omit the requested duration. Ranking still uses it.
+        key = fingerprint([
+            cloud.project, cloud.account, cloud.service_account, req.kind,
+            req.machine, req.model, req.accelerator, req.accelerator_count,
+        ])
+        if req.refresh:
+            forecast_storage.discard(ADVICE_ROOT / key[:2])
+            key = None
+        else:
+            options["cached"] = _read_advice(key)
     aggregate = broad or (req.kind == "gpu" and len(regions) > 3)
     if aggregate and offered is None:
         offered = offered_zones(cloud, req)
@@ -438,6 +498,8 @@ def plan(cloud, req, *, regions=None, offered=None):
             if len(tasks) > 1:
                 done = sum(item.done() for item in tasks.values())
                 progress.detail(f"{done}/{len(tasks)} regions checked")
+    if key:
+        _save_advice(key, choices)
     choices.sort(
         key=lambda x: (
             not x["network"].get("private_google_access"),

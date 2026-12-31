@@ -567,6 +567,7 @@ _MODULES = (
     "cache_build",
     "cache_fill",
     "cache_launch",
+    "forecast_storage",
     "preview_cache",
     "cache_objects",
     "cache_recipe",

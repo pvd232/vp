@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 import weakref
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -75,7 +76,7 @@ def instances(cloud, label, value, fields):
 class Cloud:
     """Use resolved credentials for Compute, Workflows and billing requests."""
 
-    def __init__(self, settings=None):
+    def __init__(self, settings=None, *, forecast=False):
         self.settings = config.resolve() if settings is None else settings
         self.project = self.settings.project
         self.account = self.settings.account
@@ -97,11 +98,16 @@ class Cloud:
         )
         self.connections = Connections(self.context)
         weakref.finalize(self, self.connections.close)
-        self.refresh()
-
-    def enable_forecast(self):
-        """Limit optional capacity reads without weakening mandatory network checks."""
-        self.connections.enable_compute()
+        if forecast:
+            # Warm the first wave of zonal reads during SDK authentication.
+            # No HTTP requests or credentials are sent until refresh succeeds.
+            self.connections.enable_compute()
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for _ in range(8):
+                    pool.submit(self.connections.prime_compute)
+                self.refresh()
+        else:
+            self.refresh()
 
     def refresh(self):
         self.token = subprocess.check_output(
@@ -146,8 +152,7 @@ class Cloud:
                 request.add_header("X-Goog-User-Project", self.project)
             try:
                 if request.host in self.connections.hosts:
-                    timeout = 2 if url.endswith("/advice/capacity") else 30
-                    transport = self.connections.open(request, timeout=timeout)
+                    transport = self.connections.open(request)
                 else:
                     transport = urllib.request.urlopen(request, context=self.context, timeout=30)
                 with transport as response:

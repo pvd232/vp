@@ -340,7 +340,12 @@ class ExampleInvocations(unittest.TestCase):
                     else None,
                 )
             return
-        self.client.assert_called_once_with(self.settings)
+        if command in ("cpu", "gpu") and "--plan" in words and not {
+            "--refresh", "--run", "--restore", "--scp"
+        }.intersection(words):
+            self.client.assert_called_once_with(self.settings, forecast=True)
+        else:
+            self.client.assert_called_once_with(self.settings)
         if command == "target":
             self.effects["lifecycle.inventory"].assert_called_once_with(self.cloud)
             return

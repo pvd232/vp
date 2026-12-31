@@ -153,10 +153,15 @@ class Connections:
         connection.close()
 
     def prime_storage(self):
+        self._prime("storage.googleapis.com")
+
+    def prime_compute(self):
+        self._prime("compute.googleapis.com")
+
+    def _prime(self, host):
         """Prepare a TLS connection without sending credentials or HTTP requests."""
         if self.proxy:
             return
-        host = "storage.googleapis.com"
         connection = self._new(host)
         try:
             connection.timeout = 1.5

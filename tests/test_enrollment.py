@@ -39,7 +39,7 @@ class Launcher(unittest.TestCase):
         self.err = self.enterContext(redirect_stderr(io.StringIO()))
         self.run = self.enterContext(patch("subprocess.run"))
 
-        def cloud(settings):
+        def cloud(settings, *, forecast=False):
             return Mock(
                 project=settings.project,
                 account=settings.account,
