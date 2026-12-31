@@ -75,8 +75,8 @@ The launcher needs creation access only for lazy provisioning.
 ## Evidence and limits
 
 VP checks bucket policy and metadata before and after the effective-access
-probes. It compares all 24 combinations of principal, prefix and operation
-against the table. The probes use one representative object per prefix.
+probes. It compares all 36 combinations of principal, prefix and operation
+against the table. All three service accounts must also lack access to the launcher’s mutable `control/` records. The probes use one representative object per prefix.
 Administrator review of the complete policies is essential because a probe
 cannot establish access to every object name. Any hidden ancestor, unknown
 decision or changed policy requires review. A live success still requires a

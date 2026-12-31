@@ -34,6 +34,7 @@ source-include = [
     "tools/check_cli_nomenclature.py",
     "tools/check_release.py",
     "tools/check_storage.py",
+    "tools/check_fill.py",
     "tools/check_worker.py",
     "tools/check_runtime.py",
     "tools/check_live_cli.py",

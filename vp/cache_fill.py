@@ -1,0 +1,370 @@
+"""Fill one runtime layer. Only a generation-checked directory entry makes it visible."""
+
+import base64
+import json
+import re
+import time
+import uuid
+from dataclasses import replace
+
+from . import cache_storage, git_access, runtime, seed
+from .cache_build import Builds
+from .cache_objects import Conflict, Objects
+from .cache_recipe import recipe
+from .cloud import ApiError
+
+LEASE_SECONDS = 180
+LAYERS = {"source", "python", "lean/project-lake", "lean/viper-lake"}
+
+
+def publish(current, live, verified, pinned, digest):
+    """An absent pin permits the first digest. An existing one never changes."""
+    return current and live and verified and (pinned is None or pinned == digest)
+
+
+def _remote(source):
+    slug = git_access._github_slug(source.origin)
+    if not slug or not re.fullmatch("[0-9a-f]{40}", source.revision):
+        raise ValueError("Expected a pinned GitHub project")
+    # An advertised tip is sufficient even without a GitHub API login.
+    ref = "refs/heads/" + source.branch
+    tip, _ = git_access._probe(
+        None, "git", "ls-remote", "--", source.origin, "HEAD", ref
+    )
+    if any(
+        f"{source.revision}\t{name}" in (tip or "").splitlines()
+        for name in ("HEAD", ref)
+    ):
+        return
+    # Replays may pin a reachable commit older than the advertised tip.
+    sha, _ = git_access._probe(
+        None,
+        "gh",
+        "api",
+        "--hostname",
+        "github.com",
+        f"repos/{slug}/git/commits/{source.revision}",
+        "--jq",
+        ".sha",
+    )
+    if sha != source.revision:
+        raise ValueError(
+            "Cannot verify the project commit on GitHub. Push it or check access."
+        )
+
+
+def _check_object(info, receipt):
+    if (
+        not info
+        or not info.get("crc32c")
+        or info["generation"] != receipt["generation"]
+        or str(info["size"]) != str(receipt["size"])
+        or type(receipt["size"]) is not int
+        or receipt["size"] <= 0
+        or not re.fullmatch("[0-9a-f]{64}", receipt["sha256"])
+    ):
+        raise ValueError("Runtime object differs from its verified receipt")
+
+
+def _output(build):
+    # Only the final trusted upload step can attest to the tested bytes.
+    outputs = build["results"]["buildStepOutputs"]
+    if len(outputs) != 4 or not outputs[-1]:
+        raise ValueError("Missing trusted upload receipt")
+    raw = outputs[-1]
+    receipt = json.loads(base64.b64decode(raw, validate=True))
+    if set(receipt) != {"sha256", "size", "generation"}:
+        raise ValueError("Unexpected runtime build output")
+    return receipt
+
+
+class Cache:
+    """Use one administrator-selected directory region for every launch in a scope."""
+
+    def __init__(
+        self, launcher, publisher, policy, directory_zone, image, *, github_secret=None
+    ):
+        if (
+            publisher.project != launcher.project
+            or publisher.account != policy.publisher
+        ):
+            raise ValueError("Expected the approved regional cache publisher")
+        self.launcher = launcher
+        self.policy = policy
+        self.directory_zone = directory_zone
+        self.image = image
+        self.github_secret = github_secret
+        self.directory = Objects(launcher)
+        self.objects = Objects(publisher)
+
+    def fill(
+        self, source, request, selection, zone, layer, *, pinned=None, timeout=3600
+    ):
+        operation = self._prepare(source, request, selection, zone, layer, pinned)
+        return operation.run(timeout)
+
+    def lookup(self, source, request, selection, zone, layer, *, pinned=None):
+        """Read only. A verified regional miss is distinct from denied access."""
+        operation = self._prepare(source, request, selection, zone, layer, pinned)
+        return operation.lookup()
+
+    def _prepare(self, source, request, selection, zone, layer, pinned):
+        """Recompute the key using RC-01. Never accept a caller-provided digest as the key."""
+        if layer not in LAYERS:
+            raise ValueError("Only source, Python and Lean are regional runtime layers")
+        plan = runtime.plan(self.launcher, request, source, selection)
+        item = plan["layers"].get(layer)
+        if not item or item["action"] in {"unsupported", "incomplete"}:
+            raise ValueError("Cannot fill an incomplete or unsupported runtime")
+        if pinned is not None and not re.fullmatch("[0-9a-f]{64}", pinned):
+            raise ValueError("Expected a pinned SHA-256 digest")
+        _remote(source)
+        # Tool image and recipe revisions are part of the storage format. Keep
+        # the logical key in the receipt for comparison with the launch plan.
+        identity = {
+            "schema": 1,
+            "scope": plan["scope"],
+            "layer": layer,
+            "key": item["key"],
+            "image": self.image,
+        }
+        return _Fill(self, identity, source, zone, pinned)
+
+
+class _Fill:
+    def __init__(self, cache, identity, source, zone, pinned):
+        self.cache = cache
+        self.identity = identity
+        self.key = seed.fingerprint(identity)
+        self.path = f"control/{self.key}.json"
+        self.source = source
+        self.zone = zone
+        self.pinned = pinned
+        self.owner = uuid.uuid4().hex
+        self.home = cache.policy.bucket(cache.directory_zone)
+        self.target = cache.policy.bucket(zone)
+
+    def _bucket(self, zone, *, create=False):
+        name = cache_storage.ensure(
+            self.cache.launcher,
+            self.cache.policy,
+            zone,
+            self.identity["scope"],
+            create=create,
+        )
+        if not name:
+            raise ValueError("A registered runtime bucket is missing")
+        return name
+
+    def lookup(self):
+        if not cache_storage.ensure(
+            self.cache.launcher,
+            self.cache.policy,
+            self.cache.directory_zone,
+            self.identity["scope"],
+        ):
+            return None
+        row, _ = self._read()
+        if self.target in row["replicas"]:
+            return self._replica(row, self.target)
+        return None
+
+    def _read(self):
+        row, version = self.cache.directory.read(self.home, self.path)
+        if row is None:
+            row = {"identity": self.identity, "replicas": {}, "sha256": None}
+        if row["identity"] != self.identity or bool(row["replicas"]) != bool(
+            row["sha256"]
+        ):
+            raise ValueError("Invalid runtime directory entry")
+        if self.pinned is not None and row["sha256"] not in (None, self.pinned):
+            raise ValueError("Pinned runtime digest differs from the directory")
+        if row.get("pin") is not None:
+            if self.pinned is not None and self.pinned != row["pin"]:
+                raise ValueError("Conflicting runtime pin")
+            self.pinned = row["pin"]
+        return row, version
+
+    def _replica(self, row, bucket):
+        ref = row["replicas"][bucket]
+        if self._bucket(ref["zone"]) != bucket:
+            raise ValueError("Runtime replica outside approved scope")
+        if not re.fullmatch(
+            rf"committed/{self.key}/[0-9a-f]{{32}}[.]json", ref["manifest"]
+        ):
+            raise ValueError("Unexpected runtime manifest path")
+        manifest, generation = self.cache.objects.read(bucket, ref["manifest"])
+        if (
+            not manifest
+            or generation != ref["generation"]
+            or manifest["object"] != ref["manifest"].removesuffix(".json") + ".tar.zst"
+            or seed.fingerprint(manifest) != ref["fingerprint"]
+            or manifest["identity"] != self.identity
+            or manifest["bucket"] != bucket
+            or manifest["sha256"] != row["sha256"]
+        ):
+            raise ValueError("Stale or corrupt runtime manifest")
+        info = self.cache.objects.stat(bucket, manifest["object"])
+        _check_object(info, manifest)
+        if info["crc32c"] != manifest["crc32c"]:
+            raise ValueError("Runtime checksum changed")
+        return manifest
+
+    def _save(self, row, version):
+        if row["owner"] != self.owner or time.time() >= row["expires"]:
+            raise Conflict("Lost runtime lease")
+        row["expires"] = time.time() + LEASE_SECONDS
+        return self.cache.directory.write(self.home, self.path, row, version)
+
+    def run(self, timeout):
+        deadline = time.monotonic() + timeout
+        self._bucket(self.cache.directory_zone, create=True)
+        while time.monotonic() < deadline:
+            try:
+                row, version = self._read()
+            except Conflict:
+                continue
+            if self.target in row["replicas"]:
+                return self._replica(row, self.target)
+            if row.get("expires", 0) > time.time() and row.get("owner") != self.owner:
+                time.sleep(2)
+                continue
+            row.update(
+                owner=self.owner, expires=time.time() + LEASE_SECONDS, pin=self.pinned
+            )
+            try:
+                version = self._save(row, version)
+                if row["replicas"]:
+                    origin = self._replica(row, next(iter(row["replicas"])))
+                    self._commit(row, version, self.zone, origin)
+                else:
+                    self._build(row, version, deadline)
+            except Conflict:
+                # A winning generation, never local state, determines what is visible.
+                continue
+        raise TimeoutError("Runtime fill pending. Retry to resume the same build.")
+
+    def _build(self, row, version, deadline):
+        job = row.get("job")
+        if job is None:
+            job = {
+                "zone": self.zone,
+                "token": uuid.uuid4().hex,
+                "revision": self.source.revision,
+            }
+        zone = job["zone"]
+        bucket = self._bucket(zone, create="job" not in row)
+        name = f"candidate/{job['token']}.tar.zst"
+        policy = self.cache.policy
+        builds = Builds(
+            self.cache.launcher, zone.rsplit("-", 1)[0], builder=policy.builder
+        )
+        body = recipe(
+            replace(self.source, revision=job["revision"]),
+            self.identity["layer"],
+            bucket,
+            name,
+            image=self.cache.image,
+            github_secret=self.cache.github_secret,
+            service_account=f"projects/{policy.project}/serviceAccounts/{policy.builder}",
+        )
+        version = self._submit(row, version, builds, job, body)
+        while time.monotonic() < deadline:
+            result = builds.get(job["id"], job["token"], expected=body)
+            status = result["status"]
+            if status == "SUCCESS":
+                receipt = _output(result)
+                _check_object(self.cache.objects.stat(bucket, name), receipt)
+                origin = dict(receipt, bucket=bucket, object=name, build=job["id"])
+                self._commit(row, version, zone, origin)
+                return
+            if status in {
+                "FAILURE",
+                "INTERNAL_ERROR",
+                "TIMEOUT",
+                "CANCELLED",
+                "EXPIRED",
+            }:
+                self._failed(row, version)
+                raise RuntimeError(f"Runtime build {job['id']} ended with {status}")
+            if status not in {"QUEUED", "PENDING", "WORKING"}:
+                raise RuntimeError("Unknown runtime build status")
+            if row["expires"] - time.time() < LEASE_SECONDS / 2:
+                version = self._save(row, version)
+            time.sleep(3)
+
+    def _submit(self, row, version, builds, job, body):
+        if "job" not in row:
+            # Write intent BEFORE the only POST. A lost response is not a failed build.
+            job["recipe"] = seed.fingerprint(body)
+            row["job"] = job
+            version = self._save(row, version)
+            try:
+                job["id"] = builds.submit(job["token"], body)
+            except ApiError as exc:
+                if exc.status in {400, 401, 403, 404}:
+                    self._failed(row, version)
+                raise
+        elif job["recipe"] != seed.fingerprint(body):
+            raise ValueError("Resume the pending build with its original recipe")
+        elif not job.get("id"):
+            job["id"] = builds.find(job["token"])
+            if not job["id"]:
+                raise RuntimeError(
+                    f"Unresolved submission {job['token']}. Reconcile before retrying."
+                )
+        return self._save(row, version)
+
+    def _failed(self, row, version):
+        if time.time() >= row["expires"]:
+            raise Conflict("Lost runtime lease")
+        for key in ("job", "expires", "owner"):
+            row.pop(key, None)
+        self.cache.directory.write(self.home, self.path, row, version)
+
+    def _commit(self, row, version, zone, origin):
+        if self.pinned is not None and origin["sha256"] != self.pinned:
+            raise ValueError("Rebuilt runtime differs from the pinned digest")
+        bucket = self._bucket(zone, create=bool(row["replicas"]))
+        version = self._save(row, version)
+        prefix = f"committed/{self.key}/{uuid.uuid4().hex}"
+        name = prefix + ".tar.zst"
+        objects = self.cache.objects
+        info = objects.copy(
+            origin["bucket"], origin["object"], origin["generation"], bucket, name
+        )
+        manifest = {
+            "identity": self.identity,
+            "bucket": bucket,
+            "object": name,
+            "generation": info["generation"],
+            "crc32c": info["crc32c"],
+            "size": origin["size"],
+            "sha256": origin["sha256"],
+            "build": origin["build"],
+        }
+        _check_object(info, manifest)
+        path = prefix + ".json"
+        generation = objects.write(bucket, path, manifest, "0")
+        # Publish the immutable manifest reference last. Expired owners may leave
+        # orphan objects, but cannot change the directory after a takeover.
+        current, latest = self._read()
+        if not publish(
+            latest == version and current.get("owner") == self.owner,
+            time.time() < current.get("expires", 0),
+            bool(generation),
+            current["sha256"] or self.pinned,
+            manifest["sha256"],
+        ):
+            raise Conflict("Lease or digest changed before publication")
+        current["replicas"][bucket] = {
+            "zone": zone,
+            "manifest": path,
+            "generation": generation,
+            "fingerprint": seed.fingerprint(manifest),
+        }
+        current["sha256"] = manifest["sha256"]
+        current.pop("pin", None)
+        for key in ("job", "expires", "owner"):
+            current.pop(key, None)
+        self.cache.directory.write(self.home, self.path, current, version)

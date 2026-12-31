@@ -19,7 +19,7 @@ def observations():
         yield from map(set, itertools.combinations(REQUIRED, n))
     for grant in itertools.product(
         ("worker", "builder", "publisher"),
-        ("candidate", "committed"),
+        ("candidate", "committed", "control"),
         ("get", "create", "delete", "update"),
     ):
         if grant not in REQUIRED:

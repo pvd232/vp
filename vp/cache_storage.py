@@ -11,7 +11,7 @@ from .cloud import TROUBLESHOOT, ApiError
 from .environment import CACHE_PREFIX
 
 ROLES = ("worker", "builder", "publisher")
-AREAS = ("candidate", "committed")
+AREAS = ("candidate", "committed", "control")
 OPERATIONS = ("get", "create", "delete", "update")
 REQUIRED = {
     ("worker", "committed", "get"),
