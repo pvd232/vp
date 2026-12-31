@@ -7,6 +7,51 @@ from contextlib import redirect_stdout
 from unittest.mock import Mock
 
 from vp import gpus
+from vp.capacity_advisor import hardware
+
+
+class Selection(unittest.TestCase):
+    def setUp(self):
+        self.cloud = Mock()
+        self.cloud.settings.regions = ("us-east1",)
+        self.gpu = "nvidia-next"
+        def shape(zone, cores, count):
+            return {
+                "zone": zone, "name": f"g9-standard-{cores}", "guestCpus": cores,
+                "accelerators": [{"guestAcceleratorType": self.gpu, "guestAcceleratorCount": count}],
+            }
+        self.cloud.call.return_value = {"items": {
+            "zones/us-east1-a": {"machineTypes": [
+                shape("us-east1-a", 32, 2), shape("us-east1-a", 16, 1),
+                shape("us-east1-a", 8, 1),
+            ]},
+            "zones/us-west1-b": {"machineTypes": [shape("us-west1-b", 4, 1)]},
+        }}
+
+    def test_location_size_count_and_explicit_machine(self):
+        for machine, count, zone, expected in (
+            (None, None, None, "g9-standard-8"),
+            (None, 2, None, "g9-standard-32"),
+            ("g9-standard-16", None, None, "g9-standard-16"),
+            (None, 1, "us-west1-b", "g9-standard-4"),
+        ):
+            result = hardware(self.cloud, {}, machine, self.gpu, count, None, zone)
+            self.assertEqual(result, (expected, None, 1))
+
+    def test_no_silent_fallback(self):
+        for machine, gpu, count in (
+            ("e2-standard-4", self.gpu, 1), (None, self.gpu, 3),
+            (None, "unknown", 1), (None, self.gpu, 0),
+            ("g2-standard-4", "nvidia-tesla-t4", 1),
+        ):
+            with self.assertRaises(ValueError):
+                hardware(self.cloud, {}, machine, gpu, count, None)
+
+    def test_attached_gpu_overrides_project_defaults(self):
+        gpu = "nvidia-tesla-t4"
+        result = hardware(self.cloud, {"machine": "g2-standard-4"}, None, gpu, 2, None)
+        self.assertEqual(result, ("n1-standard-4", gpu, 2))
+        self.cloud.call.assert_not_called()
 
 
 class Catalog(unittest.TestCase):

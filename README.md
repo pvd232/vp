@@ -55,7 +55,13 @@ vp cpu --standard --duration 30m
 
 Run `exit` to disconnect, then `vp release cpu` on the launching computer to retire the worker. To preserve changes, [configure recovery before launch](#pick-up-where-you-left-off).
 
-CPU and GPU leases default to four hours. Override with `--duration` or in your project configuration. The default GPU machine is g2-standard-4 (L4). For example, use `vp gpu --machine a3-highgpu-1g --plan` for an H100 machine. Replace legacy `accelerator = "L4"` settings with `machine = "g2-standard-4"`. Use any Google Cloud machine type with --machine, including GPU machines with built-in accelerators. For attached accelerators, supply --gpu with the Google Cloud accelerator type and --count with the number of GPUs. Use --region for a region or --zone for an exact zone. Google Cloud determines availability, quota and compatibility.
+CPU and GPU leases default to four hours. Override with `--duration` or in your project configuration. The default GPU machine is `g2-standard-4` (L4).
+
+Run `vp gpu --spot --gpu nvidia-rtx-pro-6000 --plan` to preview a compatible machine and its hourly rate. Use the exact identifier from `vp gpu list asia-east1 --json`. Both `vp gpu` and `vp spot gpu` use the same selection rules.
+
+- For built-in GPUs, VP reads Compute machine types in the requested locations. It excludes fractional G4 machines and picks the fewest whole GPUs, then the fewest vCPUs, then the first machine name alphabetically. **Some GPUs are only available in multi-GPU machines.** Use `--count 1` to require exactly one. Discovery requires `compute.machineTypes.list`.
+- For attachable GPUs such as T4, VP uses `n1-standard-4` by default. Use `--machine n1-highmem-8 --gpu nvidia-tesla-t4 --count 2` to specify a host and count.
+- Explicit hardware flags override project hardware defaults. Use `--machine` alone for a specific bundled machine. Use `--region` or `--zone` to constrain placement. Google Cloud determines quota and live capacity.
 
 ```sh
 vp gpu --spot --duration 4h
