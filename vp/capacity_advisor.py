@@ -22,7 +22,7 @@ def search_regions(cloud, kind, region=None):
         return (region,)
     if not region and cloud.settings.regions:
         return cloud.settings.regions
-    params = {"maxResults": 500}
+    params = {"maxResults": 500, "fields": "nextPageToken,items/name"}
     regions, tokens = set(), set()
     while True:
         page = cloud.call("/regions?" + urlencode(params))
@@ -64,6 +64,7 @@ class Request:
     zone: str | None = None
     refresh: bool = False
     workload: costs.Workload | None = None
+    forecast: bool = False
 
     def __post_init__(self):
         if self.kind not in ("cpu", "gpu"):
@@ -123,7 +124,7 @@ def recommendations(response, req, zones):
         yield zone, prob, seconds
 
 
-def forecast(cloud, req, region, zones):
+def forecast(cloud, req, region, zones, *, advisor=None):
     """Query eligible capacity for a region in the active project."""
     fallback = [(zone, None, None) for zone in zones]
     if req.model == "STANDARD":
@@ -147,9 +148,7 @@ def forecast(cloud, req, region, zones):
     if req.model == "SPOT":
         # A regional request can return only one zone. Ask about each supported
         # zone once and only accept a score for the exact placement queried.
-        rows = []
-        unavailable = []
-        for zone in zones:
+        def ask(zone):
             query = {
                 **body,
                 "distributionPolicy": {
@@ -157,8 +156,15 @@ def forecast(cloud, req, region, zones):
                     "zones": [{"zone": "zones/" + zone}],
                 },
             }
+            return cloud.call(url, "POST", query)
+
+        # Consume in provider order so diagnostics never depend on timing.
+        pending = {zone: advisor.submit(ask, zone) for zone in zones} if advisor else {}
+        rows = []
+        unavailable = []
+        for zone in zones:
             try:
-                reply = cloud.call(url, "POST", query)
+                reply = pending[zone].result() if advisor else ask(zone)
             except (ApiError, OSError) as error:
                 if isinstance(error, ApiError) and error.status in (401, 403):
                     raise
@@ -218,7 +224,7 @@ def machine_inventory(cloud, filter_expression):
         params["pageToken"] = token
 
 
-def offered_gpu_zones(cloud, req):
+def offered_zones(cloud, req):
     """Fall back to zone GETs if the aggregate inventory is unavailable."""
     zones = set()
     try:
@@ -291,10 +297,15 @@ def hardware(cloud, options, machine, gpu, count, region, zone=None):
     return min(candidates)[2], None, 1
 
 
-def regional(cloud, req, region, offered=None):
-    """Discover provider locations and rank without making admission decisions."""
-    info = cloud.call(f"/regions/{region}")
-    zones = [url.rsplit("/", 1)[-1] for url in sorted(info["zones"])]
+def _zones(cloud, req, region, offered):
+    """Require provider confirmation even when the user specifies a zone."""
+    # A complete aggregate catalog already names every supporting zone.
+    # Launches and explicit locations still consult the region directly.
+    if req.forecast and offered is not None and not req.zone and req.region in (None, "us"):
+        zones = sorted(zone for zone in offered if zone.rsplit("-", 1)[0] == region)
+    else:
+        info = cloud.call(f"/regions/{region}")
+        zones = [url.rsplit("/", 1)[-1] for url in sorted(info["zones"])]
     if req.zone:
         if req.zone not in zones:
             cloud.call(f"/zones/{req.zone}")
@@ -323,15 +334,46 @@ def regional(cloud, req, region, offered=None):
             zones = matches
     if not zones:
         raise ValueError(f"{req.machine} absent from Compute machine inventory")
+    return zones
+
+
+def _network(cloud, req, region):
     if req.nat == "auto":
-        network = egress(cloud, region, req.nat, cached=not req.refresh)
-    else:
-        network = egress(cloud, region, req.nat)
+        return egress(cloud, region, req.nat, cached=not req.refresh)
+    return egress(cloud, region, req.nat)
+
+
+def _advice(cloud, req, region, zones, **options):
     checked = time.time()
     try:
-        rows, source = forecast(cloud, req, region, zones)
+        rows, source = forecast(cloud, req, region, zones, **options)
     except (ApiError, OSError, ValueError) as error:
         rows, source = [], str(error)
+    return checked, rows, source
+
+
+def regional(cloud, req, region, offered=None, routes=None, advisor=None):
+    """Discover provider locations and rank without making admission decisions."""
+    if req.zone:
+        # A pinned plan has only one region. Start its independent checks
+        # together, but never accept advice in place of location or access.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            location = pool.submit(_zones, cloud, req, region, offered)
+            route = pool.submit(_network, cloud, req, region)
+            checked, rows, source = _advice(cloud, req, region, [req.zone])
+            zones = location.result()
+            network = route.result()
+    else:
+        # Automatic searches already run regions in parallel. Check inventory
+        # first to avoid network and forecast requests for unsupported shapes.
+        zones = _zones(cloud, req, region, offered)
+        if routes is None:
+            network = _network(cloud, req, region)
+            checked, rows, source = _advice(cloud, req, region, zones)
+        else:
+            route = routes.submit(_network, cloud, req, region)
+            checked, rows, source = _advice(cloud, req, region, zones, advisor=advisor)
+            network = route.result()
     # A forecast is advisory. Unscored zones remain eligible for admission.
     scored = {z for z, _, _ in rows}
     rows.extend((zone, None, None) for zone in zones if zone not in scored)
@@ -349,7 +391,7 @@ def regional(cloud, req, region, offered=None):
     ]
 
 
-def plan(cloud, req, *, regions=None):
+def plan(cloud, req, *, regions=None, offered=None):
     """Rank placements using an explicit region or the configured region order."""
     progress.stage(f"Checking {req.kind.upper()} placement")
     if req.zone:
@@ -360,15 +402,25 @@ def plan(cloud, req, *, regions=None):
         raise ValueError("Choose a region with --region or configure regions.")
     choices = []
     excluded = {}
-    # One filtered list replaces dozens of per-zone requests on worldwide GPU launches.
-    offered = offered_gpu_zones(cloud, req) if req.kind == "gpu" and len(regions) > 3 else None
-    if offered == set():
-        offered = None
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        tasks = {
-            r: pool.submit(regional, cloud, req, r, **({"offered": offered} if offered is not None else {}))
-            for r in regions
-        }
+    broad = req.forecast and len(regions) > 1 and req.region in (None, "us")
+    options = {}
+    aggregate = broad or (req.kind == "gpu" and len(regions) > 3)
+    if aggregate and offered is None:
+        offered = offered_zones(cloud, req)
+    if offered:
+        options["offered"] = offered
+    # Region tasks wait on independent pools. The limits apply to the whole
+    # search, even when several regions have many eligible zones.
+    with (
+        ThreadPoolExecutor(max_workers=4) as routes,
+        ThreadPoolExecutor(max_workers=20) as advisor,
+        ThreadPoolExecutor(max_workers=10) as pool,
+    ):
+        if broad and req.model != "STANDARD":
+            options["routes"] = routes
+        if broad and req.model == "SPOT":
+            options["advisor"] = advisor
+        tasks = {r: pool.submit(regional, cloud, req, r, **options) for r in regions}
         for region, task in tasks.items():
             try:
                 choices.extend(task.result())

@@ -22,6 +22,7 @@ from .capacity_advisor import (
     MIN_SPOT_SECONDS,
     Request,
     hardware,
+    offered_zones,
     plan,
     search_regions,
 )
@@ -547,9 +548,16 @@ def compare(
 def placement(cloud, req, *, regions=None, refresh=False):
     """Share eligible placements and ranking between previews, launches and Spot."""
     refresh = refresh or req.refresh
+    inventory = {}
     if regions is None:
         region = req.zone.rsplit("-", 1)[0] if req.zone else req.region
-        regions = search_regions(cloud, req.kind, region)
+        if req.forecast and region in (None, "us") and not cloud.settings.regions:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                offered = pool.submit(offered_zones, cloud, req)
+                regions = search_regions(cloud, req.kind, region)
+                inventory["offered"] = offered.result() or set()
+        else:
+            regions = search_regions(cloud, req.kind, region)
 
     key = shape_key(req.machine, req.accelerator, req.accelerator_count)
     models = {"standard", "spot", rate_model(req.model)}
@@ -571,7 +579,7 @@ def placement(cloud, req, *, regions=None, refresh=False):
             kind=None if publisher else req.kind,
             **({"allow_partial": True} if req.workload is not None else {}),
         )
-        report = plan(cloud, req, regions=regions)
+        report = plan(cloud, req, regions=regions, **inventory)
         try:
             progress.stage("Looking up compute prices")
             data = prices.result()

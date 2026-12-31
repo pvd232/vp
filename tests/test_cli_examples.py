@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import re
 import runpy
 import shlex
@@ -177,7 +178,9 @@ class ExampleInvocations(unittest.TestCase):
                 ".python-version": b"3.13",
             },
         )
-        stub("worker.prepare", self.source)
+        prepare = stub("worker.prepare", self.source)
+        self.enterContext(patch("vp.worker.preview", prepare))
+        self.enterContext(patch("vp.preview_cache.ROOT", None))
         # The demo checkout has no committed VIPER configuration.
         stub("environment._manifest", {})
         self.restored = replace(self.source, recovery=REPO / "recovery.tar.gz")
@@ -752,6 +755,45 @@ class ExampleInvocations(unittest.TestCase):
         )
         self.effects["lifecycle.connect"].assert_not_called()
 
+    def test_repeated_forecast_skips_cloud_but_launch_always_rechecks(self):
+        """Resolve the source each time and reserve full checkout for launch."""
+        placement = self.effects["pricing.placement"]
+        report = placement.side_effect(self.cloud, None)
+        report["ranked"][0].update(
+            source="standard", checked_at=1000, compute_usd_per_hour=0.05
+        )
+        placement.side_effect = None
+        placement.return_value = report
+        command = ("cpu", ".", "--standard")
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch("vp.preview_cache.ROOT", Path(root) / "cache"),
+            patch("vp.preview_cache.time") as clock,
+            patch("vp.worker.preview", return_value=self.source) as preview,
+        ):
+            clock.time.return_value = 1001
+            live = self.launch_json(*command, "--plan")
+            self.assertNotIn("preview_age_seconds", live)
+            self.client.assert_called_once()
+            self.client.reset_mock()
+            clock.time.return_value = 1003
+            os.utime(next((Path(root) / "cache").iterdir()), (1001, 1001))
+            hit = self.launch_json(*command, "--plan")
+            self.assertEqual(hit.pop("preview_age_seconds"), 3)
+            self.assertEqual(hit, live)
+            self.client.assert_not_called()
+            placement.assert_called_once()
+            self.effects["worker.prepare"].assert_not_called()
+            self.effects["leases.admit"].assert_not_called()
+
+            with patch("vp.preview_cache.lookup", side_effect=AssertionError):
+                self.launch_json(*command)
+            self.assertEqual(preview.call_count, 2)
+            self.client.assert_called_once()
+            self.assertEqual(placement.call_count, 2)
+            self.effects["worker.prepare"].assert_called_once()
+            self.effects["leases.admit"].assert_called_once()
+
     def test_cost_inputs_reach_plan_and_admission(self):
         self.source.manifests["pyproject.toml"] += (
             b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'
@@ -927,6 +969,8 @@ class ExampleInvocations(unittest.TestCase):
                 ):
                     plan = self.launch_json("gpu", project, "--plan")
                     self.assertEqual(plan["handoff"], options)
+                    self.assertEqual(plan["runtime"]["action"], "unchecked")
+                    self.launch_json("gpu", project, "--plan", "--refresh")
                     check.assert_called_with(self.cloud, options)
                     self.launch_json("gpu", project)
                     report = self.effects["leases.admit"].call_args.args[2]

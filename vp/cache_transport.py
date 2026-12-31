@@ -105,6 +105,7 @@ class Connections:
     hosts = frozenset(
         {
             "storage.googleapis.com",
+            "compute.googleapis.com",
             "iam.googleapis.com",
             "iamcredentials.googleapis.com",
             "cloudresourcemanager.googleapis.com",

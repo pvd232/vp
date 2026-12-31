@@ -39,6 +39,7 @@ from vp import (
     nomenclature,
     onboarding,
     peers,
+    preview_cache,
     pricing,
     progress,
     project,
@@ -162,6 +163,9 @@ def show_plan(report, *, github=None):
         ("Machine", report["machine"]),
         ("Runtime", pricing.compact_time(report["seconds"])),
     ]
+    if "preview_age_seconds" in report:
+        age = report["preview_age_seconds"]
+        rows.append(("Forecast", f"Cached {age}s ago · --refresh to recheck · launch verifies again"))
     if report.get("accelerator"):
         rows.append(("Accelerator", f"{report['accelerator_count']} × {report['accelerator']}"))
     if "boot_disk_gib" in report:
@@ -608,7 +612,7 @@ def _parse_command(argv):
         p.add_argument(
             "--refresh",
             action="store_true",
-            help="Refresh cached subnet settings and compute prices",
+            help="Refresh prices and subnet settings. With --plan, verify regional runtime and handoff access",
         )
         location = p.add_mutually_exclusive_group()
         location.add_argument(
@@ -1207,19 +1211,12 @@ def _run_configured(cli, args, settings, repo, launching):
             args.machine = getattr(args, "machine", None) or options.get("machine")
         elif args.count is not None and not (args.gpu or options.get("accelerator")):
             cli.error("--count requires --gpu")
+        with tempfile.TemporaryDirectory() as directory:
+            return _worker_command(args, settings, options, tunnels, Path(directory))
     try:
         cloud = Cloud(settings)
     except subprocess.TimeoutExpired as error:
         return onboarding.configuration_error(error, getattr(args, "json", False))
-    if launching:
-        if args.kind == "gpu":
-            args.machine, args.gpu, args.count = hardware(
-                cloud, options, args.machine, args.gpu, args.count, args.region, args.zone
-            )
-        if len(tunnels) > 1:
-            args.tunnel = worker.available_tunnel(cloud, tunnels)
-        with tempfile.TemporaryDirectory() as directory:
-            return launch(args, cloud, Path(directory))
     if args.kind == "cache":
         from vp import cache_retention
 
@@ -1308,6 +1305,55 @@ def _run_configured(cli, args, settings, repo, launching):
         )
 
 
+def _preview_handoff(args, settings, source):
+    trusted = getattr(args, "handoff_identity", None)
+    if trusted and (path := regional.default_file(trusted, source.origin)):
+        if (trusted.project, trusted.account, trusted.service_account) != (
+            settings.project, settings.account, settings.service_account
+        ):
+            raise ValueError("Checkout changes the selected handoff identity")
+        args.handoff = path
+
+
+def _worker_command(args, settings, options, tunnels, directory):
+    source = key = None
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            auth = None
+            if args.plan:
+                if args.project:
+                    if not preview_cache.candidate(args, settings, options):
+                        auth = pool.submit(Cloud, settings)
+                    source = worker.preview(args.project, args.branch, directory)
+                    _preview_handoff(args, settings, source)
+                key, report = preview_cache.lookup(args, settings, options, source)
+                if report is not None:
+                    return _show_preview(args, report)
+            cloud = auth.result() if auth else Cloud(settings)
+    except subprocess.TimeoutExpired as error:
+        return onboarding.configuration_error(error, args.json)
+    if args.kind == "gpu":
+        args.machine, args.gpu, args.count = hardware(
+            cloud, options, args.machine, args.gpu, args.count, args.region, args.zone
+        )
+    if len(tunnels) > 1:
+        args.tunnel = worker.available_tunnel(cloud, tunnels)
+    return launch(args, cloud, directory, preview=source, key=key)
+
+
+def _show_preview(args, report, upload=None):
+    report = locations.annotate(report, worker=bool(lifecycle.local_name()))
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        slug = git_access._github_slug(args.project) if args.project else None
+        show_plan(report, github=slug)
+        if upload:
+            print(f"Upload {upload} → ~/projects/{report['code_project']}/ · skip VIPER hydration and project inputs")
+    if not report["ranked"]:
+        raise SystemExit(1)
+
+
 def project_network(req, source):
     """Require private worker access for every regional project."""
     if not source:
@@ -1317,11 +1363,14 @@ def project_network(req, source):
     return replace(req, nat="private")
 
 
-def launch(args, cloud, directory):
+def launch(args, cloud, directory, *, preview=None, key=None):
     """Share one pipeline from source selection through SSH for every worker."""
-    handoff = (
-        regional.load(cloud, args.handoff) if getattr(args, "handoff", None) else None
+    forecast = args.plan and not getattr(args, "refresh", False) and not any(
+        getattr(args, name, None) is not None for name in ("restore", "run", "scp")
     )
+    handoff = None
+    if getattr(args, "handoff", None):
+        handoff = regional.load(cloud, args.handoff, verify_image=not forecast)
     upload = getattr(args, "scp", None)
     upload_source = None
     if upload:
@@ -1345,44 +1394,40 @@ def launch(args, cloud, directory):
         zone=getattr(args, "zone", None),
         data_region=upload_source["zone"].rsplit("-", 1)[0] if upload_source else None,
         prefer_ready_network=True,
+        forecast=forecast,
         refresh=getattr(args, "refresh", False),
     )
 
-    def inputs():
-        source = (
-            worker.prepare(args.project, args.branch, directory)
-            if args.project
-            else None
-        )
-        saved = None
-        if source and args.restore is not None:
-            source, saved = restore.prepare(cloud, source, args.restore)
-        image, selection = worker.select_image(cloud, args.kind, args.image, source)
-        return source, image, selection, saved
-
     progress.stage("Checking project and image" if args.project else "Checking the VM image")
-    source, image, selection, saved = inputs()
-    req = project_network(replace(req, image=image), source)
+    source = preview
+    if args.project and not args.plan:
+        source = worker.prepare(args.project, args.branch, directory)
+    saved = None
+    if source and args.restore is not None:
+        source, saved = restore.prepare(cloud, source, args.restore)
+    req = project_network(req, source)
+    if not forecast:
+        image, selection = worker.select_image(cloud, args.kind, args.image, source)
+        req = replace(req, image=image)
     if source and cloud.account == cloud.service_account:
         raise ValueError("Regional cache preparation requires the approved launcher")
-    cache = cache_launch.configured(cloud, source) if source else None
+    cache = cache_launch.configured(cloud, source) if source and not forecast else None
     delivery = None
     trusted = getattr(args, "handoff_identity", None)
-    if source and trusted and (path := regional.default_file(trusted, source.origin)):
+    if source and trusted and not args.plan and (path := regional.default_file(trusted, source.origin)):
         if (trusted.project, trusted.account, trusted.service_account) != (
             cloud.project, cloud.account, cloud.service_account
         ):
             raise ValueError("Checkout changes the selected handoff identity")
         handoff = regional.load(cloud, path)
-        if not args.plan:
-            print(
-                f"Release publishes registered VIPER snapshots to public Hugging Face "
-                f"dataset {handoff['repository']}. Use --no-handoff to skip.",
-                file=sys.stderr,
-            )
+        print(
+            f"Release publishes registered VIPER snapshots to public Hugging Face "
+            f"dataset {handoff['repository']}. Use --no-handoff to skip.",
+            file=sys.stderr,
+        )
     if handoff:
         regional.check_project(source)
-        if args.plan:
+        if args.plan and not forecast:
             regional.check_isolation(cloud, handoff)
     if source:
         name = (
@@ -1393,7 +1438,7 @@ def launch(args, cloud, directory):
         source = replace(source, bucket=name)
 
     submitted = getattr(args, "run", None) is not None
-    if source and cache is None:
+    if source and not forecast and cache is None:
         raise ValueError("Missing regional runtime profile")
     if submitted and not cache:
         raise ValueError("--run requires a configured regional runtime")
@@ -1406,7 +1451,13 @@ def launch(args, cloud, directory):
             )
         req = replace(req, workload=estimate)
     req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
-    if cache:
+    if forecast:
+        # Image selection has no bearing on the price or availability of a shape.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            selected = pool.submit(worker.select_image, cloud, args.kind, args.image, source)
+            report = placement(cloud, req)
+            image, selection = selected.result()
+    elif cache:
         with ThreadPoolExecutor(max_workers=1) as pool:
             revision = pool.submit(cache.verify_revision, source)
             report = placement(cloud, req)
@@ -1460,7 +1511,15 @@ def launch(args, cloud, directory):
                 else "No project selected.",
             }
     details["image_selection"] = selection
-    if source:
+    if source and forecast:
+        details["runtime"] = {
+            "scope": runtime.audience(cloud, source),
+            "region": report["ranked"][0].get("region") if report["ranked"] else None,
+            "layers": {},
+            "action": "unchecked",
+            "reason": "Use --refresh to verify runtime and publication access before launch.",
+        }
+    elif source:
         identity = runtime.plan(cloud, req, source, selection)
         region = report["ranked"][0].get("region") if report["ranked"] else None
         if identity.get("image"):
@@ -1486,19 +1545,9 @@ def launch(args, cloud, directory):
             file=sys.stderr,
         )
     if args.plan:
-        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
-        if args.json:
-            print(json.dumps(report, indent=2))
-        else:
-            slug = git_access._github_slug(args.project) if args.project else None
-            show_plan(report, github=slug)
-            if upload:
-                print(
-                    f"Upload {upload} → ~/projects/{source.name}/ · skip VIPER hydration and project inputs"
-                )
-        if not report["ranked"]:
-            raise SystemExit(1)
-        return
+        if forecast:
+            preview_cache.save(key, report)
+        return _show_preview(args, report, upload)
     for diagnostic in dict.fromkeys(
         x["source"] for x in report["ranked"]
         if x.get("obtainability") is None and x["source"] not in ("standard", "provider admission", "zonal capacity advisor", "capacity advisor")

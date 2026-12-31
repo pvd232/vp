@@ -140,11 +140,7 @@ def _reference(name, remote):
     return path if partial.returncode == 1 else None
 
 
-def prepare(value, branch, directory):
-    """Freeze one branch without copying local edits, credentials or Git config.
-
-    Previews and image inspection read pinned manifests without a transfer bundle.
-    """
+def _project(value, branch):
     path = checkout(value)
     local = isinstance(path, Path)
     name = (
@@ -161,13 +157,107 @@ def prepare(value, branch, directory):
         ).returncode
     ):
         raise ValueError("Invalid project branch")
-    repo = directory / "source"
-    clone = ["git"]
-    if not local and path.startswith("https://github.com/") and shutil.which("gh"):
-        # Use the active gh login for private clones without persisting credentials.
-        clone.extend(
-            ["-c", "credential.https://github.com.helper=!gh auth git-credential"]
+    return path, name
+
+
+def _github_helper(path):
+    if (
+        isinstance(path, str)
+        and path.startswith("https://github.com/")
+        and shutil.which("gh")
+    ):
+        return ("credential.https://github.com.helper", "!gh auth git-credential")
+
+
+def _git_command(path):
+    if helper := _github_helper(path):
+        return ["git", "-c", "=".join(helper)]
+    return ["git"]
+
+
+def _remote_tip(path, branch, directory):
+    """Resolve only an advertised branch, never a tag or a local tracking ref."""
+    from .git_access import _probe
+
+    ref = "refs/heads/" + branch if branch else "HEAD"
+    output, error = _probe(
+        directory, *_git_command(path), "ls-remote", "--symref", "--", path, ref
+    )
+    if output is None:
+        raise ValueError(f"Cannot verify the GitHub branch. {error}")
+    revision = None
+    for line in output.splitlines():
+        value, _, key = line.partition("\t")
+        if key != ref:
+            continue
+        if not branch and value.startswith("ref: refs/heads/"):
+            branch = value.removeprefix("ref: refs/heads/")
+        elif re.fullmatch("[0-9a-f]{40}", value):
+            revision = value
+    if not branch or not revision:
+        raise ValueError("Select a branch instead of a tag or detached commit")
+    return branch, revision
+
+
+def preview(value, branch, directory):
+    """Read a selected commit without cloning the project or moving local refs."""
+    path, name = _project(value, branch)
+    if isinstance(path, Path):
+        return _branch(path, name, path, branch)
+
+    from .git_access import _github_slug
+
+    if not _github_slug(path):
+        raise ValueError("Expected a pinned GitHub project")
+    branch, revision = _remote_tip(path, branch, directory)
+    repo = _reference(name, path)
+    if (
+        repo is None
+        or subprocess.run(
+            [
+                "git",
+                "--no-replace-objects",
+                "-C",
+                repo,
+                "cat-file",
+                "-e",
+                revision + "^{commit}",
+            ],
+            capture_output=True,
+            check=False,
+        ).returncode
+    ):
+        # Keep large blobs out of the preview. A named remote lets Git read
+        # oversized manifests on demand inside this temporary bare repo.
+        repo = directory / "source"
+        subprocess.run(["git", "init", "--bare", "-q", repo], check=True)
+        git = ["git", "-C", repo]
+        subprocess.run([*git, "remote", "add", "origin", path], check=True)
+        if helper := _github_helper(path):
+            subprocess.run([*git, "config", "--local", *helper], check=True)
+        progress.run_git(
+            [
+                *git,
+                "fetch",
+                "--depth=1",
+                "--filter=blob:limit=64k",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                "origin",
+                revision,
+            ],
+            repo,
         )
+    return _source(path, name, repo, branch, revision, preview=True)
+
+
+def prepare(value, branch, directory):
+    """Freeze full launch history without copying local edits or credentials."""
+    path, name = _project(value, branch)
+    local = isinstance(path, Path)
+    repo = directory / "source"
+    clone = _git_command(path)
     clone.extend(["clone", "--progress", "--bare", "--single-branch", "--no-tags"])
     if not local and (reference := _reference(name, path)):
         # Git selects the live remote ref, downloads only missing objects and
@@ -179,21 +269,52 @@ def prepare(value, branch, directory):
     progress.run_git([*clone, "--", path, repo], repo)
     progress.stage("Checking project and image")
 
-    def git(*args, **kwargs):
-        return subprocess.check_output(["git", "-C", repo, *args], **kwargs)
+    return _branch(path, name, repo, branch)
 
-    ref = subprocess.run(
-        ["git", "-C", repo, "symbolic-ref", "-q", "HEAD"],
+
+def _branch(path, name, repo, branch):
+    if branch and path == repo:
+        ref = "refs/heads/" + branch
+    else:
+        ref = subprocess.run(
+            ["git", "-C", repo, "symbolic-ref", "-q", "HEAD"],
+            text=True,
+            capture_output=True,
+            check=False,
+        ).stdout.strip()
+    if not ref.startswith("refs/heads/") or branch and ref != "refs/heads/" + branch:
+        raise ValueError("Select a branch instead of a tag or detached commit")
+    git = ["git", "--no-replace-objects", "-C", repo]
+    revision = subprocess.run(
+        [*git, "show-ref", "--hash", "--verify", ref],
         text=True,
         capture_output=True,
         check=False,
     ).stdout.strip()
-    if not ref.startswith("refs/heads/") or branch and ref != "refs/heads/" + branch:
+    if not revision:
         raise ValueError("Select a branch instead of a tag or detached commit")
-    branch = ref.removeprefix("refs/heads/")
-    revision = git("rev-parse", ref, text=True).strip()
-    if git("rev-parse", "--is-shallow-repository").strip() != b"false":
+    if (
+        subprocess.check_output([*git, "rev-parse", "--is-shallow-repository"]).strip()
+        != b"false"
+    ):
         raise ValueError("Use a full checkout to preserve project history")
+    return _source(
+        path,
+        name,
+        repo,
+        ref.removeprefix("refs/heads/"),
+        revision,
+        preview=path == repo,
+    )
+
+
+def _source(path, name, repo, branch, revision, *, preview=False):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", repo, *args]
+        )
+
+    local = isinstance(path, Path)
     origin = (
         credential_free_remote(_config(path, "remote.origin.url")) if local else path
     )
@@ -202,6 +323,7 @@ def prepare(value, branch, directory):
             [
                 "git",
                 "--no-optional-locks",
+                "--no-replace-objects",
                 "-C",
                 path,
                 "status",
@@ -211,9 +333,11 @@ def prepare(value, branch, directory):
             ]
         )
     )
-    paths = git("ls-tree", "--name-only", ref).decode().splitlines()
+    paths = git("ls-tree", "--name-only", revision).decode().splitlines()
     manifests = {
-        key: git("show", f"{ref}:{key}") for key in project.MANIFESTS if key in paths
+        key: git("show", f"{revision}:{key}")
+        for key in project.MANIFESTS
+        if key in paths
     }
     identity = path if local else repo
     return Source(
@@ -224,12 +348,12 @@ def prepare(value, branch, directory):
         repo,
         manifests,
         bucket=viper_bucket(repo, revision),
-        viper_manifest=git("show", f"{ref}:viper.toml")
+        viper_manifest=git("show", f"{revision}:viper.toml")
         if "viper.toml" in paths
         else None,
         dirty=dirty,
-        user_name=_config(identity, "user.name"),
-        user_email=_config(identity, "user.email"),
+        user_name="" if preview else _config(identity, "user.name"),
+        user_email="" if preview else _config(identity, "user.email"),
     )
 
 
@@ -440,6 +564,7 @@ _MODULES = (
     "cache_build",
     "cache_fill",
     "cache_launch",
+    "preview_cache",
     "cache_objects",
     "cache_recipe",
     "cache_retention",

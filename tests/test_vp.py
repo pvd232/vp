@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 from vp import capacity_advisor as ca
@@ -132,7 +133,7 @@ class VpTests(unittest.TestCase):
             {"items": {"zones/asia-east1-a": {"machineTypes": [machine]}}, "nextPageToken": "next"},
             {"items": {"zones/asia-east1-b": {"machineTypes": [dict(machine, zone="asia-east1-b")]}}},
         ]
-        self.assertEqual(ca.offered_gpu_zones(cloud, GPU), {"asia-east1-a", "asia-east1-b"})
+        self.assertEqual(ca.offered_zones(cloud, GPU), {"asia-east1-a", "asia-east1-b"})
         self.assertIn("pageToken=next", cloud.call.call_args.args[0])
         cloud.call.side_effect = None
         for page in (
@@ -141,9 +142,91 @@ class VpTests(unittest.TestCase):
             {"items": {"zones/asia-east1-b": {"machineTypes": [machine]}}},
         ):
             cloud.call.return_value = page
-            self.assertIsNone(ca.offered_gpu_zones(cloud, GPU))
+            self.assertIsNone(ca.offered_zones(cloud, GPU))
         cloud.call.side_effect = ApiError(403, "list permission unavailable")
-        self.assertIsNone(ca.offered_gpu_zones(cloud, GPU))
+        self.assertIsNone(ca.offered_zones(cloud, GPU))
+
+    def test_broad_previews_share_machine_inventory_and_overlap_advice(self):
+        for kind in ("cpu", "gpu"):
+            with self.subTest(kind=kind):
+                self.check_broad_preview(kind)
+
+    def check_broad_preview(self, kind):
+        regions = ("asia-east1", "asia-east2")
+        zone = "asia-east1-a"
+        req = ca.Request(kind, "SPOT", 3600, forecast=True)
+        checks = Barrier(2, timeout=3)
+        cloud = Mock(project="example-project")
+
+        def request(path, method="GET", body=None):
+            if path.startswith("/aggregated/machineTypes?"):
+                machine = {"name": req.machine, "zone": zone}
+                return {"items": {"zones/" + zone: {"machineTypes": [machine]}}}
+            self.assertEqual(method, "POST")
+            self.assertEqual(body["distributionPolicy"]["zones"], [{"zone": "zones/" + zone}])
+            checks.wait()
+            result = shard(zone)
+            result["shards"][0]["machineType"] = req.machine
+            return {"recommendations": [result]}
+
+        def network(client, region, policy):
+            checks.wait()
+            return GATEWAY
+
+        cloud.call.side_effect = request
+        with patch.object(ca, "egress", side_effect=network) as route:
+            report = ca.plan(cloud, req, regions=regions)
+        route.assert_called_once_with(cloud, "asia-east1", req.nat)
+        self.assertEqual(cloud.call.call_count, 2)
+        row, = report["ranked"]
+        self.assertEqual((row["zone"], row["obtainability"]), (zone, 0.9))
+        self.assertIn("asia-east2", report["excluded"])
+
+    def test_incomplete_preview_catalog_falls_back_to_zonal_checks(self):
+        regions = ("asia-east1", "asia-east2")
+        req = ca.Request("cpu", "STANDARD", 3600, forecast=True)
+        cloud = Mock(project="example-project")
+
+        def request(path, **kwargs):
+            if path.startswith("/aggregated/machineTypes?"):
+                return {"items": {}, "unreachables": ["zones/asia-east1-a"]}
+            if path.startswith("/regions/"):
+                return {"zones": [path.split("/")[-1] + "-a"]}
+            self.assertTrue(path.endswith("/machineTypes/" + req.machine))
+            return {"name": req.machine}
+
+        cloud.call.side_effect = request
+        with patch.object(ca, "egress", return_value=GATEWAY):
+            report = ca.plan(cloud, req, regions=regions)
+        self.assertEqual([row["region"] for row in report["ranked"]], list(regions))
+        self.assertEqual(cloud.call.call_count, 5)
+        cloud.call.reset_mock()
+        with patch.object(ca, "egress", return_value=GATEWAY):
+            ca.plan(cloud, req, regions=regions, offered=set())
+        self.assertEqual(cloud.call.call_count, 4)
+
+    def test_parallel_spot_forecast_keeps_per_zone_scores_and_diagnostics(self):
+        req = ca.Request("gpu", "SPOT", 3600, forecast=True)
+        cloud = Mock(project="example-project")
+        zones = ["asia-east1-a", "asia-east1-b", "asia-east1-c"]
+        checks = Barrier(3, timeout=3)
+
+        def request(path, method, body):
+            self.assertEqual(method, "POST")
+            zone = body["distributionPolicy"]["zones"][0]["zone"].removeprefix("zones/")
+            checks.wait()
+            if zone == zones[0]:
+                return {"recommendations": [shard(zones[1]), shard(zone, score=0.6)]}
+            raise ApiError(400, "unavailable")
+
+        cloud.call.side_effect = request
+        with patch.object(ca, "egress", return_value=GATEWAY):
+            report = ca.plan(cloud, req, regions=("asia-east1", "asia-east2"), offered=set(zones))
+        self.assertEqual(cloud.call.call_count, 3)
+        rows = report["ranked"]
+        self.assertEqual([row["zone"] for row in rows], zones)
+        self.assertEqual([row["obtainability"] for row in rows], [0.6, None, None])
+        self.assertEqual(rows[0]["source"], "asia-east1-b: unavailable\nasia-east1-c: unavailable")
 
     def test_batched_offer_uses_provider_inventory_and_advice(self):
         cloud = Mock()
@@ -162,6 +245,44 @@ class VpTests(unittest.TestCase):
         self.assertEqual([row["zone"] for row in result], ["asia-east1-a"])
         cloud.call.assert_called_once_with("/regions/asia-east1")
         forecast.assert_called_once_with(cloud, GPU, "asia-east1", ["asia-east1-a"])
+
+    def test_pinned_zone_checks_overlap_and_preserve_the_exact_forecast(self):
+        zone = "asia-east1-a"
+        req = ca.Request("gpu", "SPOT", 3600, zone=zone, nat="private")
+        checks = Barrier(3, timeout=3)
+        cloud = Mock(project="example-project")
+
+        def request(path, method="GET", body=None):
+            checks.wait()
+            if path == "/regions/asia-east1":
+                return {"zones": ["zones/" + zone]}
+            self.assertEqual(method, "POST")
+            self.assertEqual(body["distributionPolicy"]["zones"], [{"zone": "zones/" + zone}])
+            return {"recommendations": [shard(zone), shard("asia-east1-b", score=1)]}
+
+        def route(client, region, policy):
+            checks.wait()
+            self.assertEqual((client, region, policy), (cloud, "asia-east1", "private"))
+            return GATEWAY
+
+        cloud.call.side_effect = request
+        with patch.object(ca, "egress", side_effect=route):
+            row, = ca.plan(cloud, req)["ranked"]
+        self.assertEqual(cloud.call.call_count, 2)
+        self.assertEqual((row["zone"], row["obtainability"]), (zone, 0.9))
+        self.assertEqual(row["network"], GATEWAY)
+
+    def test_pinned_zone_cannot_bypass_region_or_network_denials(self):
+        req = ca.Request("cpu", "STANDARD", 3600, zone="asia-east1-a")
+        cloud = Mock(project="example-project")
+        with patch.object(ca, "egress", side_effect=ApiError(403, "network denied")):
+            cloud.call.side_effect = ApiError(403, "region denied")
+            with self.assertRaisesRegex(ApiError, "region denied"):
+                ca.plan(cloud, req)
+            cloud.call.side_effect = None
+            cloud.call.return_value = {"zones": ["zones/asia-east1-a"]}
+            with self.assertRaisesRegex(ApiError, "network denied"):
+                ca.plan(cloud, req)
 
     def test_spot_short_forecasts_are_advisory(self):
         rows = [

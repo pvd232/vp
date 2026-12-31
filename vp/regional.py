@@ -69,12 +69,15 @@ def _private_json(path):
         return json.load(stream, object_pairs_hook=unique)
 
 
-def load(cloud, path):
-    """Recheck the selected private file and image on every launch and plan."""
+def load(cloud, path, *, verify_image=True):
+    """Always validate the private file. Only forecasts may defer image verification."""
     if cloud.account == cloud.service_account:
         raise ValueError("Regional handoff requires a trusted launcher")
     options = _private_json(Path(path).expanduser().absolute())
-    return settings(cloud, options, check_access=False)
+    _validate_settings(cloud, options)
+    if verify_image:
+        _check_image(cloud, options)
+    return options
 
 
 def defaults_root():
