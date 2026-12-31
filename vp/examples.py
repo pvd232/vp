@@ -96,7 +96,7 @@ EXAMPLES = {
         ("gpu --bare --ssh --refresh --plan", "Refresh subnet settings and GPU prices"),
         ("gpu --bare --ssh --nat private --plan", "Only show zones with Private Google Access"),
         ("gpu --zone us-central1-a --plan", "Preview a GPU in one zone"),
-        ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two attached GPUs on your configured machine"),
+        ("gpu --gpu nvidia-tesla-t4 --count 2 --plan", "Preview two T4 GPUs on an automatic N1 host"),
         ("gpu --machine a3-highgpu-1g --region us-central1 --plan", "Preview a Google Cloud GPU machine type"),
         ("gpu --machine n1-highmem-8 --gpu nvidia-tesla-t4 --plan", "Preview an attached accelerator"),
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
@@ -138,7 +138,7 @@ EXAMPLES = {
     "spot": [
         ("spot gpu", "Compare default GPUs across selected regions"),
         ("spot gpu --machine a3-highgpu-1g", "Check H100 capacity"),
-        ("spot gpu --gpu nvidia-tesla-t4 --count 2", "Check attached GPU capacity for your configured machine"),
+        ("spot gpu --gpu nvidia-tesla-t4 --count 2", "Check two T4 GPUs on an automatic N1 host"),
         ("spot gpu --region us", "Compare L4s across US regions"),
         ("spot cpu --region us-east4 --refresh", "Fetch fresh CPU prices for us-east4"),
         ("spot gpu --region asia-east1 --json", "Get zone details and hourly rates"),

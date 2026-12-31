@@ -54,7 +54,7 @@ from vp import (
     worker,
     workload,
 )
-from vp.capacity_advisor import Request
+from vp.capacity_advisor import Request, hardware
 from vp.cloud import Cloud
 from vp.examples import VpParser, help_rows
 from vp.leases import IMAGES, admit, path_for, release
@@ -609,8 +609,8 @@ def _parse_command(argv):
         )
         p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
         if kind == "gpu":
-            p.add_argument("--gpu", type=region_name, help="Google Cloud accelerator type for an attached GPU")
-            p.add_argument("--count", type=int, help="Attached GPU count (default 1)")
+            p.add_argument("--gpu", type=region_name, help="Google Cloud GPU type (selects a compatible machine)")
+            p.add_argument("--count", type=int, help="Exact GPU count (default smallest available)")
             p.add_argument(
                 "--wait", dest="flex_wait",
                 type=flex_wait,
@@ -641,8 +641,8 @@ def _parse_command(argv):
         help="One region or us. Defaults to US for CPU and worldwide for GPU",
     )
     p.add_argument("--machine", type=region_name, help="Google Cloud machine type")
-    p.add_argument("--gpu", type=region_name, help="Google Cloud attached accelerator type")
-    p.add_argument("--count", type=int, help="Attached GPU count (default 1)")
+    p.add_argument("--gpu", type=region_name, help="Google Cloud GPU type (selects a compatible machine)")
+    p.add_argument("--count", type=int, help="Exact GPU count (default smallest available)")
     p.add_argument(
         "--refresh", action="store_true", help="Bypass the one-hour public price cache"
     )
@@ -1145,18 +1145,19 @@ def _run_configured(cli, args, settings, repo, launching):
         if args.tunnel and args.nat == "auto":
             args.nat = "ephemeral"
         args.image = args.image or settings.image
-        args.machine = getattr(args, "machine", None) or options.get("machine")
-        if args.kind == "gpu":
-            args.gpu = getattr(args, "gpu", None) or options.get("accelerator")
-            count = getattr(args, "count", None)
-            args.count = count if count is not None else options.get("count", 1)
-            if count is not None and not args.gpu:
-                cli.error("--count requires --gpu")
+        if args.kind == "cpu":
+            args.machine = getattr(args, "machine", None) or options.get("machine")
+        elif args.count is not None and not (args.gpu or options.get("accelerator")):
+            cli.error("--count requires --gpu")
     try:
         cloud = Cloud(settings)
     except subprocess.TimeoutExpired as error:
         return onboarding.configuration_error(error, getattr(args, "json", False))
     if launching:
+        if args.kind == "gpu":
+            args.machine, args.gpu, args.count = hardware(
+                cloud, options, args.machine, args.gpu, args.count, args.region, args.zone
+            )
         if len(tunnels) > 1:
             args.tunnel = worker.available_tunnel(cloud, tunnels)
         with tempfile.TemporaryDirectory() as directory:

@@ -212,50 +212,115 @@ def forecast(cloud, req, region, zones):
     return rows, "capacity advisor"
 
 
-def offered_gpu_zones(cloud, req):
-    """Read a complete filtered GPU machine inventory or fall back to zone GETs.
-
-    Never interpret a partial or unauthorized aggregate response as stockout.
-    The inventory describes machine support, not current capacity or quota.
-    """
+def machine_inventory(cloud, filter_expression):
+    """Stream zonal machine definitions, rejecting partial catalog results."""
     params = {
-        "filter": f"name = {req.machine}",
+        "filter": filter_expression,
         "maxResults": 500,
         "returnPartialSuccess": "true",
-        "fields": "nextPageToken,unreachables,items/*(warning/code,machineTypes(name,zone,accelerators))",
+        "fields": "nextPageToken,unreachables,items/*(warning/code,machineTypes(name,zone,guestCpus,accelerators))",
     }
-    zones, tokens = set(), set()
+    tokens = set()
     while True:
-        try:
-            page = cloud.call("/aggregated/machineTypes?" + urlencode(params))
-        except (ApiError, OSError):
-            return None
+        page = cloud.call("/aggregated/machineTypes?" + urlencode(params))
         if not isinstance(page, dict) or page.get("unreachables"):
-            return None
+            raise ValueError("Incomplete Compute machine inventory")
         items = page.get("items")
         if not isinstance(items, dict):
-            return None
+            raise ValueError("Incomplete Compute machine inventory")
         for scope, group in items.items():
             if not isinstance(group, dict) or group.get("warning", {}).get("code") not in (
                 None, "NO_RESULTS_ON_PAGE"
             ):
-                return None
+                raise ValueError("Incomplete Compute machine inventory")
             for machine in group.get("machineTypes", []):
                 zone = scope.removeprefix("zones/")
                 if (
                     scope != f"zones/{zone}"
                     or machine.get("zone", "").rsplit("/", 1)[-1] != zone
-                    or machine.get("name") != req.machine
                 ):
-                    return None
-                zones.add(zone)
+                    raise ValueError("Incomplete Compute machine inventory")
+                yield zone, machine
         token = page.get("nextPageToken")
         if not token:
-            return zones
+            return
         if token in tokens:
-            return None
+            raise ValueError("Incomplete Compute machine inventory")
         tokens.add(token)
         params["pageToken"] = token
+
+
+def offered_gpu_zones(cloud, req):
+    """Fall back to zone GETs if the aggregate inventory is unavailable."""
+    zones = set()
+    try:
+        for zone, machine in machine_inventory(cloud, f"name = {req.machine}"):
+            if machine.get("name") != req.machine:
+                return None
+            zones.add(zone)
+    except (ApiError, OSError, ValueError):
+        return None
+    return zones
+
+
+# Compute lists these GPUs separately from their N1 hosts.
+N1_COUNTS = {
+    "nvidia-tesla-t4": (1, 2, 4),
+    "nvidia-tesla-p4": (1, 2, 4),
+    "nvidia-tesla-p100": (1, 2, 4),
+    "nvidia-tesla-v100": (1, 2, 4, 8),
+    "nvidia-tesla-k80": (1, 2, 4, 8),
+}
+
+
+def hardware(cloud, options, machine, gpu, count, region, zone=None):
+    """Resolve CLI hardware before pricing, forecasting and instance creation."""
+    if not machine and not gpu:
+        machine = options.get("machine")
+        gpu = options.get("accelerator")
+        if count is None:
+            count = options.get("count")
+    if not gpu:
+        if count is not None:
+            raise ValueError("--count requires --gpu")
+        return machine, None, 1
+    if count is not None and count < 1:
+        raise ValueError("--count must be positive")
+
+    counts = N1_COUNTS.get(gpu.removesuffix("-vws"))
+    if counts:
+        machine = machine or "n1-standard-4"
+        if not machine.startswith(("n1-", "custom-")) or (count or 1) not in counts:
+            raise ValueError(f"{gpu} requires an N1 host and a GPU count in {counts}")
+        return machine, gpu, count or 1
+
+    # Preserve explicit provider-specific attachments outside the built-in families.
+    if machine and not gpu.startswith(("nvidia-", "amd-")):
+        return machine, gpu, count or 1
+
+    progress.stage("Selecting GPU machine")
+    regions = search_regions(cloud, "gpu", region) if not zone else (zone.rsplit("-", 1)[0],)
+    candidates = []
+    # Compute supports filtering on machine names, but not nested accelerators.
+    for location, shape in machine_inventory(cloud, "name eq [ag][0-9].*"):
+        if (zone and location != zone) or location.rsplit("-", 1)[0] not in regions:
+            continue
+        if machine and shape["name"] != machine:
+            continue
+        # Compute reports a single device even for 1/8, 1/4 and 1/2 RTX slices.
+        if shape["name"] in {"g4-standard-6", "g4-standard-12", "g4-standard-24"}:
+            continue
+        for device in shape.get("accelerators", []):
+            if device["guestAcceleratorType"].rsplit("/", 1)[-1] != gpu:
+                continue
+            quantity = device["guestAcceleratorCount"]
+            if count is None or quantity == count:
+                candidates.append((quantity, shape["guestCpus"], shape["name"]))
+    if not candidates:
+        target = f"{count} × {gpu}" if count else gpu
+        raise ValueError(f"No compatible {machine or 'machine'} for {target} in the requested locations")
+    # Built-in GPUs are included in the machine price and never attached again.
+    return min(candidates)[2], None, 1
 
 
 def regional(cloud, req, region, offered=None):

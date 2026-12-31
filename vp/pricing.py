@@ -21,6 +21,7 @@ from . import costs, latency, locations, progress
 from .capacity_advisor import (
     MIN_SPOT_SECONDS,
     Request,
+    hardware,
     plan,
     search_regions,
 )
@@ -522,10 +523,12 @@ def compare(
     if kind not in ("cpu", "gpu"):
         raise ValueError("Choose cpu or gpu.")
     options = getattr(cloud.settings, kind)
-    if machine_type is None:
+    if kind == "gpu":
+        machine_type, accelerator, accelerator_count = hardware(
+            cloud, options, machine_type, accelerator, accelerator_count, region
+        )
+    elif machine_type is None:
         machine_type = options.get("machine")
-    if accelerator is None:
-        accelerator = options.get("accelerator")
     req = Request(
         kind,
         "SPOT",

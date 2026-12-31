@@ -1606,6 +1606,28 @@ class ExampleInvocations(unittest.TestCase):
                 self.effects["leases.admit"].assert_not_called()
                 self.effects["worker.package"].assert_not_called()
 
+    def test_rtx_plan_and_admission_use_one_bundled_machine(self):
+        self.settings.gpu.update(machine="g2-standard-4")
+        gpu = "nvidia-rtx-pro-6000"
+        shape = {
+            "name": "g4-standard-48", "guestCpus": 48, "zone": "us-east1-d",
+            "accelerators": [{"guestAcceleratorType": gpu, "guestAcceleratorCount": 1}],
+        }
+        self.cloud.call.return_value = {
+            "items": {"zones/us-east1-d": {"machineTypes": [
+                dict(shape, name="g4-standard-6", guestCpus=6), shape,
+            ]}}
+        }
+        flags = ("gpu", ".", "--spot", "--gpu", gpu, "--region", "us-east1")
+        self.launch_json(*flags, "--plan")
+        preview = self.effects["pricing.placement"].call_args.args[1]
+        self.assertEqual(preview.machine, "g4-standard-48")
+        self.assertIsNone(preview.accelerator)
+        self.launch_json(*flags)
+        admitted = self.effects["leases.admit"].call_args.args[1]
+        self.assertEqual(admitted.machine, preview.machine)
+        self.assertIsNone(admitted.accelerator)
+
     def test_gpu_uses_configured_defaults_before_cli_overrides(self):
         """The same launch accepts inferred settings and explicit replacements."""
         self.settings.gpu.update(duration="2h", spot=False)
