@@ -178,7 +178,9 @@ def provision(revision, bucket):
         .get("tool", {})
         .get("vp", {})
     )
-    install_lean(root, config)
+    # Regional verification already checked every target with Lake --no-build.
+    if os.environ.get("VP_RUNTIME") != "regional":
+        install_lean(root, config)
     if os.environ.get("VP_SCP") == "1":
         print("VIPER · skipping automatic data downloads for --scp", flush=True)
         shell_settings(root, config)

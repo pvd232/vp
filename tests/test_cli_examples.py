@@ -591,6 +591,72 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
+    def regional_launch(self, *, stale=False):
+        from tests.test_cache_install import descriptor
+
+        item = dict(descriptor("source", b"bundle"), build="build-id")
+        self.effects["project.selection"].return_value.update(
+            match="exact", link="test", image_id="1", cache_capable=True
+        )
+        self.source.manifests[seed.MARKER] = b""
+        identity = item["identity"]
+        plan = {
+            "image": "test",
+            "image_id": "1",
+            "scope": identity["scope"],
+            "layers": {"source": {"key": identity["key"]}},
+        }
+        self.enterContext(patch("vp.runtime.plan", return_value=plan))
+        cache = self.enterContext(patch("vp.cache_launch.configured")).return_value
+        cache.build_seconds = 0.0
+        cache.image = identity["image"]
+        cache.policy.bucket.return_value = item["bucket"]
+        cache.fill.return_value = item
+        admission = self.effects["leases.admit"]
+        lease = admission.return_value
+        lease["network"]["private_google_access"] = True
+
+        def allocate(cloud, req, report, *, prepare, check_cancel):
+            self.assertEqual(req.nat, "private")
+            prepare(lease["zone"])
+            return lease
+
+        def readback(*args, **kwargs):
+            manifest = self.effects["worker.install"].call_args.args[2].runtime
+            return json.dumps(
+                {
+                    "kind": "cpu",
+                    "revision": REVISION,
+                    "region": "us-east4",
+                    "verified": True,
+                    "layers": {"source": identity["key"]},
+                    "fingerprint": "stale" if stale else seed.fingerprint(manifest),
+                }
+            )
+
+        admission.side_effect = allocate
+        self.effects["lifecycle.connection"].return_value = ("host", ["ssh"], [])
+        self.effects["leases.release"].side_effect = None
+        with (
+            patch("vp.source_cache.stage", side_effect=AssertionError),
+            patch("vp.cache_refresh.schedule", side_effect=AssertionError),
+            patch("vp.cache_launch.subprocess.check_output", side_effect=readback),
+        ):
+            return self.launch_json("cpu", ".", "--ssh")
+
+    def test_regional_worker_receipt(self):
+        result = self.regional_launch()
+        self.assertEqual(result["runtime"]["layers"]["source"]["generation"], "14")
+        self.effects["leases.release"].assert_not_called()
+
+    def test_stale_regional_receipt_rolls_back(self):
+        with self.assertRaises(SystemExit):
+            self.regional_launch(stale=True)
+        self.effects["leases.release"].assert_called_once_with(
+            self.cloud, VALUES["VM_NAME"]
+        )
+        self.effects["lifecycle.connect"].assert_not_called()
+
     def test_cost_inputs_reach_plan_and_admission(self):
         self.source.manifests["pyproject.toml"] += (
             b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'

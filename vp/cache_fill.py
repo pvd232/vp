@@ -94,6 +94,7 @@ class Cache:
         self.directory_zone = directory_zone
         self.image = image
         self.github_secret = github_secret
+        self.build_seconds = 0.0
         self.directory = Objects(launcher)
         self.objects = Objects(publisher)
 
@@ -268,11 +269,13 @@ class _Fill:
             github_secret=self.cache.github_secret,
             service_account=f"projects/{policy.project}/serviceAccounts/{policy.builder}",
         )
+        started = time.monotonic()
         version = self._submit(row, version, builds, job, body)
         while time.monotonic() < deadline:
             result = builds.get(job["id"], job["token"], expected=body)
             status = result["status"]
             if status == "SUCCESS":
+                self.cache.build_seconds += time.monotonic() - started
                 receipt = _output(result)
                 _check_object(self.cache.objects.stat(bucket, name), receipt)
                 origin = dict(receipt, bucket=bucket, object=name, build=job["id"])

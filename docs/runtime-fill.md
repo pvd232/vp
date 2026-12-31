@@ -2,7 +2,7 @@
 
 [RC-03](../contracts/regional-runtime.md#rc-03--fill-once-and-publish-verified-bytes)
 supplies a library interface for [worker admission](../contracts/regional-runtime.md#rc-04--admit-and-start-a-worker-offline).
-Normal launches continue to use the existing image path until RC-04.
+See [worker admission](runtime-admission.md) to enable regional launches.
 
 ## Entry point
 

@@ -49,6 +49,7 @@ class Source:
     viper_manifest: bytes | None = None
     fetch_url: str | None = None
     cached_source: dict | None = None
+    runtime: dict | None = None
 
 
 def credential_free_remote(value):
@@ -534,8 +535,10 @@ _MODULES = (
     "accounts",
     "autosave",
     "buckets",
+    "cache_access",
     "cache_build",
     "cache_fill",
+    "cache_launch",
     "cache_objects",
     "cache_recipe",
     "cache_refresh",
@@ -601,6 +604,7 @@ def tools():
         "project_seed.sh",
         "cache_builder.Dockerfile",
         "cache_builder.py",
+        "cache_install.py",
         "claim_cache.sh",
         "regional.sh",
         "continuation.sh",
@@ -725,7 +729,19 @@ def package(directory, source=None):
                 raise ValueError(f"Missing or unsafe worker resource: {name}")
             archive.add(path, arcname=name, recursive=False)
         if source:
-            if source.cached_source:
+            if source.runtime is not None:
+                if (
+                    source.cached_source is not None
+                    or source.fetch_url is not None
+                    or source.recovery is not None
+                    or source.runtime.get("revision") != source.revision
+                    or type(source.runtime.get("exact")) is not bool
+                ):
+                    raise ValueError("Unexpected source transport or runtime revision")
+                marker = directory / "runtime.json"
+                marker.write_text(json.dumps(source.runtime, allow_nan=False))
+                archive.add(marker, arcname=marker.name, recursive=False)
+            elif source.cached_source:
                 marker = directory / "source.json"
                 marker.write_text(json.dumps(source.cached_source))
                 archive.add(marker, arcname=marker.name, recursive=False)
@@ -736,7 +752,7 @@ def package(directory, source=None):
             else:
                 _add_bundle(archive, ensure_source_bundle(source))
             sibling = adjacent_viper(source)
-            if sibling:
+            if sibling and source.runtime is None:
                 _add_bundle(archive, bundle_viper(directory, *sibling))
             if source.recovery is not None:
                 if source.recovery.is_symlink() or not source.recovery.is_file():
@@ -780,6 +796,19 @@ def install(
     exact_seed = bool(
         source and match == "exact" and PROJECT_SEED_MARKER in source.manifests
     )
+    runtime_env = ""
+    if source and source.runtime is not None:
+        if (
+            tunnel
+            or not vm.get("network", {}).get("private_google_access")
+            or vm["zone"].rsplit("-", 1)[0] != source.runtime["region"]
+            or not vm["name"].startswith(f"vp-{source.runtime['kind']}-")
+            or (source.runtime["exact"] and not exact_seed)
+        ):
+            raise ValueError("Regional runtime differs from the private worker lease")
+        runtime_env = (
+            "VP_RUNTIME=exact " if source.runtime["exact"] else "VP_RUNTIME=regional "
+        )
     stage_env = ""
     if stage := vm.get("handoff"):
         cpu = stage["service_account"]
@@ -798,7 +827,8 @@ def install(
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/vp"; '
         'cd "$HOME/tools/vp"; tar -xf -; '
         f"VP_SCP={int(minimal)} VP_VERBOSE={int(verbose)} "
-        + ("VP_REQUIRE_OFFLINE=1 " if exact_seed else "")
+        + runtime_env
+        + ("VP_REQUIRE_OFFLINE=1 " if exact_seed or runtime_env else "")
         + ("VP_CACHE_DISK=1 " if vm.get("cache_image") else "")
         + stage_env
         + (

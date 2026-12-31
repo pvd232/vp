@@ -129,7 +129,8 @@ class Cloud:
             billing = url.startswith("https://cloudbilling.googleapis.com/")
             project = f"https://cloudresourcemanager.googleapis.com/v1/projects/{self.project}"
             project_read = (method == "GET" and url == project) or (
-                method == "POST" and url == project + ":testIamPermissions"
+                method == "POST"
+                and url in (project + ":testIamPermissions", project + ":getIamPolicy")
             )
             if (billing or project_read or url == TROUBLESHOOT) and (
                 self.account != self.service_account

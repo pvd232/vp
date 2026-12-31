@@ -547,7 +547,7 @@ def regional_insert(cloud, req, region, candidates, record, attempt, body):
     return zone
 
 
-def admit(cloud, req, report, *, check_cancel=None):
+def admit(cloud, req, report, *, check_cancel=None, prepare=None):
     """Attempt ranked placements, retrying only verified capacity rejections."""
     lease = uuid.uuid4().hex
     if report.get("project") != cloud.project:
@@ -621,6 +621,12 @@ def admit(cloud, req, report, *, check_cancel=None):
         zone = candidate["zone"]
         scope = "/zones/" + zone
         region = candidate["region"]
+        if prepare:
+            if req.nat != "private" or region != zone.rsplit("-", 1)[0]:
+                raise ValueError("Regional runtime requires a private placement")
+            prepare(zone)
+            if check_cancel:
+                check_cancel()
         gateway = network.ensure(cloud, region, req.nat)
         if any(resources(cloud, scope, name)):
             raise RuntimeError("Unexpected existing VM or boot disk")

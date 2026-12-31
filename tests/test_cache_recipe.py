@@ -55,6 +55,8 @@ class CacheRecipeTests(unittest.TestCase):
             self.assertEqual(request["serviceAccount"], ACCOUNT)
             self.assertEqual(request["options"], {"logging": "NONE"})
             fetch, build, verify, publish = request["steps"]
+            for runner in (build, verify):
+                self.assertEqual(runner["env"], ["DOCKER_API_VERSION=1.41"])
             self.assertEqual(fetch["secretEnv"], ["VP_TOKEN"])
             self.assertEqual(
                 json.loads(fetch["args"][-1])["source"],

@@ -122,7 +122,16 @@ class Discovery(WorkerCase):
             self.assertEqual(
                 send.call_args.args[0].get_header("X-goog-user-project"), client.project
             )
-            for url in (request.full_url + ":setIamPolicy", probe + "-other"):
+            policy = request.full_url + ":getIamPolicy"
+            client.call(policy, "POST", {"options": {"requestedPolicyVersion": 3}})
+            self.assertEqual(
+                send.call_args.args[0].get_header("X-goog-user-project"), client.project
+            )
+            for url in (
+                request.full_url + ":setIamPolicy",
+                probe + "-other",
+                policy + "-other",
+            ):
                 client.call(url, "POST", {})
                 self.assertIsNone(
                     send.call_args.args[0].get_header("X-goog-user-project")
@@ -137,7 +146,11 @@ class Discovery(WorkerCase):
                     send.call_args.args[0].get_header("X-goog-user-project")
                 )
             client.account = client.service_account
-            for url, method in ((request.full_url, "GET"), (probe, "POST")):
+            for url, method in (
+                (request.full_url, "GET"),
+                (probe, "POST"),
+                (policy, "POST"),
+            ):
                 client.call(url, method)
                 self.assertIsNone(
                     send.call_args.args[0].get_header("X-goog-user-project")
@@ -250,7 +263,9 @@ class Discovery(WorkerCase):
                 (self.repo / name).write_text("changed\n")
                 self.save()
                 with self.downloads():
-                    source, _ = restore.prepare(self.cloud, self.source, directory, "latest")
+                    source, _ = restore.prepare(
+                        self.cloud, self.source, directory, "latest"
+                    )
                 self.assertNotIn(seed.MARKER, source.manifests)
                 git(self.repo, "restore", name)
 

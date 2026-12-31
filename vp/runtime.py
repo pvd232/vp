@@ -304,11 +304,15 @@ def _boot(cloud, req, selection):
     }
 
 
-def plan(cloud, req, source, selection):
-    """Report current image evidence separately from future regional lookups."""
+def audience(cloud, source):
     owner = ownership.owner_id(cloud)
     repo = restore.repository_id(source.origin, source.name, "")
-    scope = seed.fingerprint([cloud.project, owner, repo])
+    return seed.fingerprint([cloud.project, owner, repo])
+
+
+def plan(cloud, req, source, selection):
+    """Describe image evidence before resolving the actual placement."""
+    scope = audience(cloud, source)
     result = {"schema": 1, "scope": scope, "layers": {}}
     building = selection["match"] == "build"
     exact = selection["match"] == "exact" and seed.MARKER in source.manifests

@@ -24,6 +24,7 @@ from vp import (
     __version__,
     accounts,
     buckets,
+    cache_launch,
     cache_refresh,
     catalog,
     config,
@@ -1146,6 +1147,7 @@ def _run_configured(cli, args, settings, repo, launching):
         if args.nat is None:
             args.nat = "existing" if settings.nat == "existing" else "auto"
         if args.tunnel and args.nat == "auto":
+            args.automatic_tunnel_nat = True
             args.nat = "ephemeral"
         args.image = args.image or settings.image
         args.machine = getattr(args, "machine", None) or options.get("machine")
@@ -1250,10 +1252,25 @@ def environment_cache_request(req, selection):
     return req
 
 
-def project_network(req, source, selection):
-    """Only an exact, source-bound seed can provision a project without internet."""
+def project_network(req, source, selection, *, regional=False):
+    """Regional workers still need a verified image for the offline system tools."""
     if not source or req.nat not in ("auto", "private"):
         return req
+    if regional:
+        # GPU workers boot native CUDA and get the tools from a separate disk.
+        tools, identity = (
+            ("cache_image", "cache_image_id") if req.kind == "gpu" else ("link", "image_id")
+        )
+        if (
+            not selection
+            or selection.get("match") not in ("exact", "compatible")
+            or selection.get("cache_capable") is not True
+            or not selection.get(tools)
+            or not isinstance(selection.get(identity), str)
+            or not re.fullmatch("[0-9]+", selection[identity])
+        ):
+            raise ValueError("Regional runtimes require a verified image with offline tools")
+        return replace(req, nat="private")
     if (selection and selection["match"] == "exact"
             and seed.MARKER in source.manifests
             and (selection.get("cache_image") if req.kind == "gpu" else selection.get("link"))):
@@ -1313,6 +1330,15 @@ def launch(args, cloud, directory):
         "Checking project and image" if args.project else "Checking the VM image"
     )
     source, image, revision, selection, saved = inputs()
+    cache = None
+    delivery = None
+    if (source and not saved and not upload and args.image == "auto"
+            and (req.nat in ("auto","private") or getattr(args, "automatic_tunnel_nat", False))):
+        cache = cache_launch.configured(cloud, source)
+        if cache and args.tunnel:
+            raise ValueError("Regional workers use IAP. Use --ssh and the MCP gateway.")
+        if cache and cloud.account == cloud.service_account:
+            raise ValueError("Regional cache preparation requires the approved launcher")
     trusted = getattr(args, "handoff_identity", None)
     if source and trusted and (path := regional.default_file(trusted, source.origin)):
         if (trusted.project, trusted.account, trusted.service_account) != (
@@ -1358,7 +1384,7 @@ def launch(args, cloud, directory):
             estimate = replace(estimate, publisher_nat=True)
         req = replace(req, workload=estimate)
     requested = req
-    req = project_network(requested, source, selection)
+    req = project_network(requested, source, selection, regional=cache is not None)
     if (not args.plan and source and seed.MARKER in source.manifests
             and selection and selection["match"] == "build" and requested.nat == "auto"):
         # Validate frozen inputs before paying for the builder.
@@ -1474,6 +1500,10 @@ def launch(args, cloud, directory):
                 req = replace(req, image=identity["image"])
                 report["image"] = req.image
             details["runtime"] = runtime.for_region(identity, region, source, req.workload)
+            if cache:
+                delivery = cache_launch.Launch(cache, source, req, selection, identity)
+                if args.plan and report["ranked"]:
+                    delivery.preview(report["ranked"][0]["zone"], details["runtime"])
         if args.model == "SPOT":
             from vp.leases import NOTICE_SECONDS
 
@@ -1519,7 +1549,9 @@ def launch(args, cloud, directory):
             report["tunnel_label"] = label
         private = bool(source and report["ranked"] and
                        report["ranked"][0].get("network", {}).get("private_google_access"))
-        if packaged is None or private:
+        if delivery:
+            selected = source
+        elif packaged is None or private:
             selected, archive = package(source, private)
         else:
             selected, archive = packaged.result()
@@ -1537,11 +1569,15 @@ def launch(args, cloud, directory):
         else ""
     )
     with project.multiplex() as control_path:
-        with setup_lease(cloud, req, report) as lease:
+        admission = {"prepare": delivery.prepare} if delivery else {}
+        with setup_lease(cloud, req, report, **admission) as lease:
             name, zone = lease["name"], lease["zone"]
             # A stockout or a live subnet recheck can change the transport.
             actual = bool(source and lease.get("network", {}).get("private_google_access"))
-            if actual != private:
+            if delivery:
+                selected = replace(source, runtime=delivery.admitted(lease))
+                archive = worker.package(directory, selected)
+            elif actual != private:
                 selected, archive = package(source, actual)
             source = selected
             direct = accounts.sdk_prefix() + (
@@ -1600,6 +1636,8 @@ def launch(args, cloud, directory):
                 details["runtime"] = runtime.for_region(
                     identity, zone.rsplit("-", 1)[0], source, req.workload
                 )
+                if delivery:
+                    delivery.finish(host, details["runtime"])
             receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
         if not args.tunnel:
             enrollment.try_enroll(cloud, host, args)
@@ -1621,6 +1659,7 @@ def launch(args, cloud, directory):
         and not upload
         and args.restore is None
         and args.image == "auto"
+        and not delivery
         and selection.get("match") == "compatible"
         and selection.get("cache_capable")
         and seed.MARKER in source.manifests
@@ -1641,7 +1680,7 @@ def launch(args, cloud, directory):
 
 
 @contextmanager
-def setup_lease(cloud, req, report):
+def setup_lease(cloud, req, report, *, prepare=None):
     """Own rollback from admission through the launch receipt."""
     lease = None
     previous = {}
@@ -1664,7 +1703,8 @@ def setup_lease(cloud, req, report):
         for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             previous[sig] = signal.signal(sig, cancel)
         try:
-            lease = admit(cloud, req, report, check_cancel=check_cancel)
+            options = {"prepare": prepare} if prepare else {}
+            lease = admit(cloud, req, report, check_cancel=check_cancel, **options)
             check_cancel()
             yield lease
         finally:

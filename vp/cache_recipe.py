@@ -93,6 +93,10 @@ def recipe(
                 ],
             }
         )
+        # The default Cloud Build Docker daemon advertises API 1.41.
+        # Recent Ubuntu clients otherwise request a newer wire version.
+        if name in ("build", "verify"):
+            steps[-1]["env"] = ["DOCKER_API_VERSION=1.41"]
     body = {
         "steps": steps,
         "serviceAccount": service_account,

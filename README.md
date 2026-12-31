@@ -12,7 +12,9 @@ Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access 
 
 Private Google Access supports Google APIs such as Cloud Storage. For public package installs use `--nat ephemeral` or require a gateway with `--nat existing`. SSH project launches can use private access when a verified CPU image or GPU environment cache exactly matches the project recipe. Build it first with `vp image build .`. Use `--nat private` to reject a missing match. Tunnels still require a gateway.
 
-VP stages pinned Git bundles in the private recovery bucket and verifies their contents before checkout. Anyone who can read this cache can read the bundled Git history. On a private worker, saves go to GCS. Run `vp save pending` on the launch computer to find pending saves and `vp save pending SAVE_ID` to publish with the selected GitHub CLI profile. A failed push leaves the recovery copy available.
+For private launches with an approved [regional runtime profile](docs/runtime-admission.md), VP prepares pinned source and missing dependencies in the cloud before allocating the worker. Use SSH or gateway MCP over IAP.
+
+Without a regional profile, VP stages pinned Git bundles in the private recovery bucket and verifies their contents before checkout. Anyone who can read this cache can read the bundled Git history. On a private worker, saves go to GCS. Run `vp save pending` on the launch computer to find pending saves and `vp save pending SAVE_ID` to publish with the selected GitHub CLI profile. A failed push leaves the recovery copy available.
  Use `--region` or `--zone` to restrict placement.
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.

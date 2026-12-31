@@ -2,9 +2,8 @@
 
 [RC-02](../contracts/regional-runtime.md#rc-02--isolate-regional-storage) gives the
 [cache fill](../contracts/regional-runtime.md#rc-03--fill-once-and-publish-verified-bytes)
-one admission point in [cache_storage.py](../vp/cache_storage.py). Normal launches
-do not yet use this path. This change neither grants permissions nor provisions
-buckets by itself.
+one admission point in [cache_storage.py](../vp/cache_storage.py). Configured
+launchers check the policy before using regional layers. No launch changes IAM.
 
 ## Caller
 
@@ -37,13 +36,19 @@ this check to an authorized launcher.
 No principal in this table may overwrite, update or delete objects. Keep the
 artifact publisher and HF credentials separate. Verify that the principals
 cannot modify policies, impersonate each other or use broad project roles.
-Exclude managed folders and other grants below the bucket. Keep access uniform
-throughout each prefix. Review every inherited allow policy, including
+Keep access uniform throughout each prefix. Never load the trusted policy from
+a checkout or automatically approve observed access. The launcher needs read
+and write access to its own `control/` directory. The three runtime service
+accounts must have no access to it.
+
+## Default mode with visible ancestors
+
+Exclude managed folders and other grants below the bucket. Review every
+inherited allow policy, including
 administrators, group membership, role definitions and conditions. Pin the
 full resource names and etags of the project and every ancestor to
 `Policy.inherited`. Reassess changes to membership and custom roles separately,
-since they need not change a policy etag. Never populate the trusted policy
-from a repository or by automatically approving observed access.
+since they need not change a policy etag.
 
 Choose one setup.
 
@@ -72,17 +77,66 @@ must also arrange launcher access to read project identity, bucket metadata and
 bucket IAM, and to troubleshoot effective access with all ancestors visible.
 The launcher needs creation access only for lazy provisioning.
 
+This mode uses Policy Troubleshooter on a representative object per prefix.
+Any hidden ancestor, unknown decision or changed policy requires review.
+It never switches to managed folders automatically.
+
+## Explicit managed-folder mode
+
+An operator with limited visibility into the organization can choose a
+project-level trust boundary for a particular audience. This leaves inherited
+organization access **unverified**. Before enabling the mode, decide whether
+that risk is acceptable for the source and dependencies. Review administrators,
+groups, service account delegation and object-specific conditions. A folder
+probe cannot rule out a separate grant on a particular object. Use different
+service accounts when audiences require separate readers or writers.
+
+1. Pre-create a bucket in each allowed region using the same name, labels and
+   privacy settings as the default mode. Make sure the launcher has independent
+   access to inspect and administer that bucket before removing convenience
+   grants. An owner relying on those grants can lose access. Leave the bucket
+   IAM policy empty. No launch creates missing buckets or folders in this mode.
+2. Create exactly the three managed folders below. Apply unconditional bindings
+   only. Each role name in the table begins with `roles/storage.`.
+3. Allow the launcher to read project IAM and role definitions, inspect bucket
+   metadata and IAM, list managed folders and read their policies. It needs
+   `iam.serviceAccounts.getAccessToken` individually on the three service
+   accounts. Treat this as sensitive delegation. The launcher requests
+   ten-minute Cloud Storage credentials, but a principal granted this
+   permission can request tokens for other services too.
+4. Review the version 3 project policy after setup. Set `managed_folders` to
+   `true` and `allow_project_defaults` to `false` in the audience's trusted
+   policy. Set `inherited` to a single entry mapping
+   `//cloudresourcemanager.googleapis.com/projects/PROJECT_NUMBER` to the
+   reviewed project policy etag. A change requires a new review.
+
+| Managed folder | Role | Members |
+|---|---|---|
+| `candidate/` | `objectCreator` | Builder |
+| `candidate/` | `objectViewer` | Cache publisher |
+| `committed/` | `objectCreator` | Cache publisher |
+| `committed/` | `objectViewer` | Worker and cache publisher |
+| `control/` | `objectUser` | Launcher user |
+
+[The managed-folder check](../vp/cache_access.py) reads policy and folder
+versions before and after probing. It checks the launcher on `control/` and
+uses each service account's own token for
+[managed-folder permission checks](https://cloud.google.com/storage/docs/json_api/v1/managedFolder/testIamPermissions).
+It rejects unexpected folders, broad direct project roles and service account
+permissions to change bucket or folder IAM. Public access prevention blocks
+public principals. It cannot exclude authorized organization groups.
+
 ## Evidence and limits
 
-VP checks bucket policy and metadata before and after the effective-access
-probes. It compares all 36 combinations of principal, prefix and operation
-against the table. All three service accounts must also lack access to the launcher’s mutable `control/` records. The probes use one representative object per prefix.
-Administrator review of the complete policies is essential because a probe
-cannot establish access to every object name. Any hidden ancestor, unknown
-decision or changed policy requires review. A live success still requires a
-project with complete policy visibility and independent real-principal tests.
+Both modes check bucket policy and metadata for concurrent changes. The
+decision covers get, create, update and delete across three service accounts
+and three prefixes. These 36 checks do not establish the access of every
+principal or cover every permission in a predefined role. For example,
+`objectViewer` also permits listing, and `objectCreator` permits creating
+nested managed folders. A subsequent check rejects unexpected folders.
 
-Run `python3 -B -m unittest discover -s tests -p test_cache_storage.py` for the
+Run `python3 -B -m unittest discover -s tests -p test_cache_storage.py` and
+`python3 -B -m unittest discover -s tests -p test_cache_access.py` for the
 offline provider tests. They do not create storage or modify access.
 
 Run `python3 -B tools/check_storage.py` from the repository root to compare the
@@ -94,4 +148,5 @@ and object paths. The source includes axiom checks for both theorems.
 At the RC-02 review, a read-only probe of an existing project bucket returned
 `UNKNOWN_INFO` for an inaccessible ancestor and omitted the bucket policy etag.
 The adapter compares the bucket policy directly before and after probing.
-It still refuses the hidden ancestor. A live success is outstanding.
+The default mode still refuses the hidden ancestor. Managed-folder evidence
+cannot turn an unknown Policy Troubleshooter result into a denial.
