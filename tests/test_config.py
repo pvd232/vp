@@ -7,6 +7,7 @@ import tomllib
 import unittest
 from dataclasses import FrozenInstanceError
 from pathlib import Path
+from threading import Event
 from unittest.mock import patch
 
 from vp import cloud, config
@@ -31,6 +32,24 @@ class ConfigTests(unittest.TestCase):
         self.http = self.enterContext(patch("urllib.request.urlopen"))
         self.response = self.http.return_value.__enter__.return_value
         self.response.read.return_value = b'{"status":"DONE"}'
+
+    def test_forecast_does_not_wait_for_speculative_connections(self):
+        started, release, stalled = Event(), Event(), Event()
+
+        def wait_for_release():
+            started.set()
+            if not release.wait(3):
+                stalled.set()
+
+        settings = config.Settings(project="example-project", account="test@example.org")
+        with patch.object(cloud.Connections, "prime_compute", side_effect=wait_for_release):
+            try:
+                client = cloud.Cloud(settings, forecast=True)
+                self.assertTrue(started.wait(1))
+                self.assertFalse(stalled.is_set())
+                self.assertEqual(client.token, self.command.return_value)
+            finally:
+                release.set()
 
     def test_ssh_forwarding_is_a_local_user_choice(self):
         self.assertFalse(config.resolve().ssh_forward_agent)

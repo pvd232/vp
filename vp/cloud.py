@@ -8,8 +8,8 @@ import time
 import urllib.error
 import urllib.request
 import weakref
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Thread
 from urllib.parse import urlencode
 
 from . import config, progress
@@ -102,12 +102,14 @@ class Cloud:
             # Warm the first wave of zonal reads during SDK authentication.
             # No HTTP requests or credentials are sent until refresh succeeds.
             self.connections.enable_compute()
-            with ThreadPoolExecutor(max_workers=8) as pool:
-                for _ in range(8):
-                    pool.submit(self.connections.prime_compute)
-                self.refresh()
-        else:
-            self.refresh()
+            # Keep the client alive for its warmups. A slow speculative DNS
+            # lookup must never hold up the first real request or CLI exit.
+            def prime():
+                self.connections.prime_compute()
+
+            for _ in range(8):
+                Thread(target=prime, daemon=True).start()
+        self.refresh()
 
     def refresh(self):
         self.token = subprocess.check_output(
@@ -120,7 +122,11 @@ class Cloud:
             ],
             text=True,
             stdin=subprocess.DEVNULL,
-            env={**os.environ, "CLOUDSDK_CORE_DISABLE_PROMPTS": "1"},
+            env={
+                **os.environ,
+                "CLOUDSDK_CORE_DISABLE_PROMPTS": "1",
+                "CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK": "true",
+            },
             timeout=60,
         ).strip()
 
