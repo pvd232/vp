@@ -5,7 +5,7 @@ import math
 import re
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 
 from . import cache_storage, project, runtime_inputs
@@ -25,6 +25,24 @@ def collect(complete, owned, same_generation, protected, retired_at, now):
         and retired_at is not None
         and now >= retired_at + GRACE
     )
+
+
+def _inspect_target(cache, zone, scope, authorized):
+    """Allow pinned metadata reads during the final policy comparison only."""
+    options = {}
+    if cache.policy.managed_folders:
+        options["authorized"] = authorized.set_result
+    try:
+        result = cache_storage.ensure(
+            cache.launcher, cache.policy, zone, scope, **options
+        )
+    except BaseException as exc:
+        if not authorized.done():
+            authorized.set_exception(exc)
+        raise
+    if not authorized.done():
+        authorized.set_result(result)
+    return result
 
 
 class _Reader:
@@ -47,8 +65,8 @@ class _Reader:
             raise ValueError("Reader belongs to another runtime cache")
         target, self.target = self.target, None
         if target and target[0] == cache.policy.bucket(zone):
-            return target[1]
-        return None
+            return target[1], target[2]
+        return None, None
 
     def close(self):
         self.directory = None
@@ -114,14 +132,11 @@ class Registry:
             target = None
             if zone and self.cache.policy.bucket(zone) != self.home:
                 # Only inspect the predicted region. Allocation may use another.
-                check = pool.submit(
-                    cache_storage.ensure,
-                    self.cache.launcher,
-                    self.cache.policy,
-                    zone,
-                    self.scope,
+                authorized = Future()
+                confirmed = pool.submit(
+                    _inspect_target, self.cache, zone, self.scope, authorized
                 )
-                target = (self.cache.policy.bucket(zone), check)
+                target = (self.cache.policy.bucket(zone), authorized, confirmed)
             directory = self.ensure(self.cache.directory_zone, create=True)
             token = uuid.uuid4().hex
             self.update(lambda state: state["readers"].append(token))

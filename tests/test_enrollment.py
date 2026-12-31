@@ -42,7 +42,7 @@ class Launcher(unittest.TestCase):
         self.enterContext(patch("vp.cli.admit", return_value=self.lease))
         self.release = self.enterContext(patch("vp.cli.release"))
         self.enterContext(
-            patch("vp.cli.placement", return_value={"ranked": [{"source": "standard"}]})
+            patch("vp.cli.placement", return_value={"ranked": [{"source": "standard", "zone": self.lease["zone"]}]})
         )
         self.enterContext(
             patch("vp.worker.select_image", return_value=(None, None))

@@ -193,10 +193,8 @@ def machine_inventory(cloud, filter_expression):
     tokens = set()
     while True:
         page = cloud.call("/aggregated/machineTypes?" + urlencode(params))
-        if not isinstance(page, dict) or page.get("unreachables"):
-            raise ValueError("Incomplete Compute machine inventory")
-        items = page.get("items")
-        if not isinstance(items, dict):
+        items = page.get("items") if isinstance(page, dict) else None
+        if not isinstance(items, dict) or page.get("unreachables"):
             raise ValueError("Incomplete Compute machine inventory")
         for scope, group in items.items():
             if not isinstance(group, dict) or group.get("warning", {}).get("code") not in (

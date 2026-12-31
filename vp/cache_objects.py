@@ -67,14 +67,37 @@ def _check(info, bucket, name):
     return info
 
 
+def _md5(data):
+    digest = hashlib.md5(data, usedforsecurity=False).digest()
+    return base64.b64encode(digest).decode()
+
+
 def _check_record(info, data):
     # Simple media uploads carry a provider checksum independent of user metadata.
-    digest = hashlib.md5(data, usedforsecurity=False).digest()
-    if (
-        len(data) != int(info["size"])
-        or info.get("md5Hash") != base64.b64encode(digest).decode()
-    ):
+    if len(data) != int(info["size"]) or info.get("md5Hash") != _md5(data):
         raise ValueError("Cache record size or checksum mismatch")
+
+
+def _crc32c(data):
+    # Castagnoli polynomial, reflected for least-significant-bit first.
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return base64.b64encode((crc ^ 0xFFFFFFFF).to_bytes(4, "big")).decode()
+
+
+def _decode_record(data, generation):
+    value = json.loads(data)
+    # All records use the same JSON writer. Reject duplicate fields and
+    # non-finite lease timestamps, even in an otherwise intact object.
+    if (
+        not isinstance(value, dict)
+        or json.dumps(value, allow_nan=False).encode() != data
+    ):
+        raise ValueError("Invalid cache record encoding")
+    return value, generation
 
 
 class Objects:
@@ -165,7 +188,42 @@ class Objects:
         limit = _limit(name)
         if int(info["size"]) > limit:
             raise ValueError("Oversized cache record")
-        generation = info["generation"]
+        with self._media(bucket, name, info["generation"]) as response:
+            data = response.read(limit + 1)
+        _check_record(info, data)
+        return _decode_record(data, info["generation"])
+
+    def read_pinned(self, bucket, name, generation):
+        """Read committed JSON with the directory's generation as a precondition."""
+        if not re.fullmatch(_COMMITTED + r"[.]json", name) or not _positive(generation):
+            raise ValueError("Expected a generation-pinned committed manifest")
+        try:
+            with self._media(bucket, name, generation) as response:
+                headers = response.headers
+                if (
+                    response.status != 200
+                    or headers.get_all("x-goog-generation") != [generation]
+                    or headers.get_all("Content-Encoding", ["identity"]) != ["identity"]
+                ):
+                    raise ValueError("Unexpected manifest generation or encoding")
+                data = response.read(_limit(name) + 1)
+                if len(data) > _limit(name) or headers.get_all("Content-Length") != [
+                    str(len(data))
+                ]:
+                    raise ValueError("Invalid manifest size")
+                hashes = [
+                    item.strip()
+                    for line in headers.get_all("x-goog-hash", [])
+                    for item in line.split(",")
+                ]
+                if sorted(hashes) != ["crc32c=" + _crc32c(data), "md5=" + _md5(data)]:
+                    raise ValueError("Invalid manifest checksum")
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ApiError(exc.code, exc.reason) from exc
+        return _decode_record(data, generation)
+
+    def _media(self, bucket, name, generation):
         url = _url(bucket, name) + f"?alt=media&ifGenerationMatch={generation}"
         request = urllib.request.Request(
             url, headers={"Authorization": "Bearer " + self.cloud.token}
@@ -175,18 +233,7 @@ class Objects:
             transport = connections.open(request, direct=True)
         else:
             transport = _opener(self.cloud.context).open(request, timeout=30)
-        with transport as response:
-            data = response.read(limit + 1)
-        _check_record(info, data)
-        value = json.loads(data)
-        # All records use the same JSON writer. Reject duplicate fields and
-        # non-finite lease timestamps, even in an otherwise intact object.
-        if (
-            not isinstance(value, dict)
-            or json.dumps(value, allow_nan=False).encode() != data
-        ):
-            raise ValueError("Invalid cache record encoding")
-        return value, generation
+        return transport
 
     def write(self, bucket, name, value, generation):
         """Create a manifest or receipt once, or compare and swap mutable state."""

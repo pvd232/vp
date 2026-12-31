@@ -5,6 +5,7 @@ import hashlib
 import io
 import unittest
 import urllib.error
+from email.message import Message
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -48,6 +49,55 @@ class CacheObjectsTest(unittest.TestCase):
         self.open = self.enterContext(
             patch("vp.cache_objects._opener")
         ).return_value.open
+
+    def test_pinned_manifest_needs_one_read_and_both_checksums(self):
+        response = self.open.return_value.__enter__.return_value
+        response.status = 200
+        response.read.return_value = b"{}"
+        headers = response.headers = Message()
+        headers["Content-Length"] = "2"
+        headers["x-goog-generation"] = "17"
+        md5 = "md5=mZFLkyvTelC5g8XnyQrpOw=="
+        crc = "crc32c=KXvQqg=="
+        headers["x-goog-hash"] = crc + ", " + md5
+        self.assertEqual(self.objects.read_pinned(BUCKET, MANIFEST, "17"), ({}, "17"))
+        self.cloud.call.assert_not_called()
+        self.open.assert_called_once()
+        self.assertTrue(
+            self.open.call_args.args[0].full_url.endswith(
+                "?alt=media&ifGenerationMatch=17"
+            )
+        )
+        response.read.assert_called_once_with(65537)
+
+        for key, bad in (
+            ("Content-Length", "3"),
+            ("Content-Encoding", "gzip"),
+            ("x-goog-generation", "18"),
+            ("x-goog-hash", md5),
+            ("x-goog-hash", crc),
+            ("x-goog-hash", crc + ",md5=AAAAAAAAAAAAAAAAAAAAAA=="),
+            ("x-goog-hash", md5 + ",crc32c=AAAAAA=="),
+        ):
+            with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                response.headers = Message()
+                for field, value in headers.items():
+                    if field != key:
+                        response.headers[field] = value
+                response.headers[key] = bad
+                self.objects.read_pinned(BUCKET, MANIFEST, "17")
+
+    def test_pinned_read_rejects_mutable_names_and_changed_generations(self):
+        for name, generation in ((CONTROL, "17"), (MANIFEST, "0"), (PAYLOAD, "17")):
+            with self.assertRaises(ValueError):
+                self.objects.read_pinned(BUCKET, name, generation)
+        self.open.assert_not_called()
+        for code in (404, 412):
+            self.open.side_effect = urllib.error.HTTPError(
+                "url", code, "changed", None, None
+            )
+            with self.assertRaises(ApiError):
+                self.objects.read_pinned(BUCKET, MANIFEST, "17")
 
     def test_only_a_missing_object_is_a_miss(self):
         self.cloud.call.side_effect = [

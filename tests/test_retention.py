@@ -85,14 +85,14 @@ class RetentionCase(unittest.TestCase):
 
         with patch("vp.cache_storage.ensure", check), self.registry.reading(zone) as reader:
             self.assertEqual(reader.take(self.cache), (POLICY.scope, self.bucket))
-            self.assertEqual(reader.take_target(self.cache, zone).result(), POLICY.bucket(zone))
-            self.assertIsNone(reader.take_target(self.cache, zone))
+            self.assertEqual(reader.take_target(self.cache, zone)[0].result(), POLICY.bucket(zone))
+            self.assertEqual(reader.take_target(self.cache, zone), (None, None))
 
     def test_predicted_region_cannot_authorize_another_placement(self):
         zone = "us-central1-a"
         with self.registry.reading(zone) as reader:
-            self.assertIsNone(reader.take_target(self.cache, "us-west1-b"))
-            self.assertIsNone(reader.take_target(self.cache, zone))
+            self.assertEqual(reader.take_target(self.cache, "us-west1-b"), (None, None))
+            self.assertEqual(reader.take_target(self.cache, zone), (None, None))
 
     def call(self, path, *, missing=False):
         if "/instances/" in path:

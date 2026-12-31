@@ -229,7 +229,7 @@ def _probe(client, bucket, area):
     return {p.removeprefix("storage.objects.") for p in permissions}
 
 
-def ensure(cloud, policy, spec, *, create):
+def ensure(cloud, policy, spec, *, create, authorized=None):
     """Batch independent requests within each phase. Never reuse old evidence."""
     bucket = spec["name"]
     # One launcher probe and all combinations of principals and resources.
@@ -264,6 +264,8 @@ def ensure(cloud, policy, spec, *, create):
             raise ValueError(
                 f"Ask an administrator to check runtime access on gs://{bucket}"
             )
+        if authorized is not None:
+            authorized(bucket)
         if before != _snapshot(cloud, policy, spec, pool):
             raise ValueError("Managed folders changed during verification")
         return bucket

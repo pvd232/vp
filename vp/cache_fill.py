@@ -140,9 +140,10 @@ class Cache:
         directory = reader.take(self) if not preview and reader is not None else None
         target = self.policy.bucket(zone)
         home = self.policy.bucket(self.directory_zone)
+        confirmation = None
         if directory == (scope, home):
             if home != target:
-                target = reader.take_target(self, zone)
+                target, confirmation = reader.take_target(self, zone)
         else:
             home = cache_storage.ensure(
                 self.launcher, self.policy, self.directory_zone, scope
@@ -166,7 +167,9 @@ class Cache:
                 remote.result()
             # A miss in every directory row would otherwise hide audit errors.
             if isinstance(target, Future):
-                target.result()
+                bucket = target.result()
+                if confirmation and confirmation.result() != bucket:
+                    raise ValueError("Runtime bucket changed during verification")
             found = {}
             for name, read in reads.items():
                 try:
@@ -435,20 +438,26 @@ def verified_replica(cache, row, bucket):
     ref = row["replicas"][bucket]
     if not re.fullmatch(rf"committed/{key}/[0-9a-f]{{32}}[.]json", ref["manifest"]):
         raise ValueError("Unexpected runtime manifest path")
-    manifest, generation = cache.objects.read(bucket, ref["manifest"])
+    # Derive the only allowed archive path before reading untrusted metadata.
+    archive = ref["manifest"].removesuffix(".json") + runtime_inputs.archive_suffix(
+        row["identity"]["layer"]
+    )
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        metadata = pool.submit(cache.objects.stat, bucket, archive)
+        manifest, generation = cache.objects.read_pinned(
+            bucket, ref["manifest"], ref["generation"]
+        )
     if (
         not manifest
         or generation != ref["generation"]
-        or manifest["object"]
-        != ref["manifest"].removesuffix(".json")
-        + runtime_inputs.archive_suffix(row["identity"]["layer"])
+        or manifest["object"] != archive
         or runtime_inputs.fingerprint(manifest) != ref["fingerprint"]
         or manifest["identity"] != row["identity"]
         or manifest["bucket"] != bucket
         or manifest["sha256"] != row["sha256"]
     ):
         raise ValueError("Stale or corrupt runtime manifest")
-    info = cache.objects.stat(bucket, manifest["object"])
+    info = metadata.result()
     _check_object(info, manifest)
     if info["crc32c"] != manifest["crc32c"]:
         raise ValueError("Runtime checksum changed")

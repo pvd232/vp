@@ -296,6 +296,33 @@ class ManagedAccess(unittest.TestCase):
             ):
                 self.ensure()
 
+    def test_prefetch_follows_all_probes_and_cannot_skip_drift_check(self):
+        seen = []
+
+        def prefetch(bucket):
+            self.assertEqual(len(self.cloud.calls), 13)
+            seen.append(bucket)
+            self.cloud.version = "changed"
+
+        with self.assertRaisesRegex(ValueError, "changed"):
+            cache_storage.ensure(self.cloud, POLICY, ZONE, SCOPE, authorized=prefetch)
+        self.assertEqual(seen, [NAME])
+
+    def test_denied_or_missing_bucket_never_starts_prefetch(self):
+        seen = []
+        self.cloud.grants[(POLICY.worker, "committed")] = []
+        with self.assertRaisesRegex(ValueError, "administrator"):
+            cache_storage.ensure(
+                self.cloud, POLICY, ZONE, SCOPE, authorized=seen.append
+            )
+        self.cloud.info = None
+        self.assertIsNone(
+            cache_storage.ensure(
+                self.cloud, POLICY, ZONE, SCOPE, authorized=seen.append
+            )
+        )
+        self.assertEqual(seen, [])
+
     def test_folder_policy_drift(self):
         def drift(*args, **kwargs):
             self.cloud.version = "changed"

@@ -114,6 +114,16 @@ class RegionalStorage(unittest.TestCase):
         self.assertNotEqual(POLICY.bucket("asia-east2-a"), NAME)
         self.assertNotEqual(replace(POLICY, scope="b" * 64).bucket(ZONE), NAME)
 
+    def test_unmanaged_bucket_never_starts_prefetch(self):
+        seen = []
+        self.assertEqual(
+            cache_storage.ensure(
+                self.cloud, POLICY, ZONE, SCOPE, create=True, authorized=seen.append
+            ),
+            NAME,
+        )
+        self.assertEqual(seen, [])
+
     def test_reviewed_inheritance_can_supply_all_grants(self):
         self.ensure()
         self.cloud.bindings.clear()

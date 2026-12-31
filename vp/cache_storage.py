@@ -225,8 +225,12 @@ def verify_bucket(info, number, spec):
     return scope_matches, private
 
 
-def ensure(cloud, policy, zone, scope, *, create=False):
-    """Return a verified bucket or None for an absent bucket in a read-only plan."""
+def ensure(cloud, policy, zone, scope, *, create=False, authorized=None):
+    """Return a verified bucket or None for an absent bucket in a read-only plan.
+
+    Managed-folder callers may start pinned metadata reads via authorized.
+    Discard speculative results unless this function returns the expected bucket.
+    """
     validate(cloud, policy, scope)
     name = policy.bucket(zone)
     region = zone.rsplit("-", 1)[0]
@@ -245,7 +249,9 @@ def ensure(cloud, policy, zone, scope, *, create=False):
         if policy.managed_folders:
             from . import cache_access
 
-            return cache_access.ensure(cloud, policy, spec, create=create)
+            return cache_access.ensure(
+                cloud, policy, spec, create=create, authorized=authorized
+            )
         number = project.project_number(cloud)
         parent = reviewed_parent(cloud, policy, number)
         info = _lookup(cloud, policy, url, spec, create, parent)
