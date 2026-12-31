@@ -352,6 +352,28 @@ class PricingTests(unittest.TestCase):
                 pricing.provider_table(Mock(), pricing.SPOT)
                 parse.assert_called_with("page")
 
+    def test_only_previews_reuse_day_old_tables_until_expiry(self):
+        rates = {CPU: {VEGAS: {"spot": 0.1}}}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(pricing.time, "time", return_value=100000) as clock,
+            patch.object(pricing, "provider_table", return_value=rates) as fetch,
+        ):
+            args = {"needed": {(CPU, VEGAS, "spot")}, "disk": False}
+            first = pricing.price_list(Mock(), False, **args)
+            clock.return_value += 86400 - 1
+            self.assertEqual(pricing.price_list(Mock(), False, forecast=True, **args), first)
+            fetch.assert_called_once()
+            clock.return_value += 1
+            pricing.price_list(Mock(), False, forecast=True, **args)
+            self.assertEqual(fetch.call_count, 2)
+            pricing.price_list(Mock(), True, forecast=True, **args)
+            self.assertEqual(fetch.call_count, 3)
+            clock.return_value += 3600
+            pricing.price_list(Mock(), False, **args)
+            self.assertEqual(fetch.call_count, 4)
+
     def test_source_cache_refresh_and_provider_error(self):
         rates = {CPU: {VEGAS: {"spot": 0.1}}, GPU: {VEGAS: {"spot": 0.4}}}
         with (

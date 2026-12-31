@@ -164,6 +164,8 @@ def show_plan(report, *, github=None):
         ("Machine", report["machine"]),
         ("Runtime", pricing.compact_time(report["seconds"])),
     ]
+    if stamp := report.get("catalog_fetched_utc"):
+        rows.append(("Prices as of", stamp.replace("T", " ").replace("+00:00", " UTC")))
     if "preview_age_seconds" in report:
         age = report["preview_age_seconds"]
         rows.append(("Forecast", f"Cached {age}s ago · --refresh to recheck · launch verifies again"))

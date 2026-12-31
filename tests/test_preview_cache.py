@@ -48,6 +48,14 @@ class Forecast(unittest.TestCase):
         self.assertIsNone(hit)
         preview_cache.save(key, self.report)
 
+    def test_report_cannot_extend_price_lifetime(self):
+        # At time 1000 the price is one second short of a day old.
+        self.report["catalog_fetched_utc"] = "1969-12-31T00:16:41+00:00"
+        self.publish()
+        self.assertIsNotNone(self.lookup()[1])
+        self.clock.time.return_value += 1
+        self.assertIsNone(self.lookup()[1])
+
     def test_oldest_timestamp_and_refresh(self):
         self.publish()
         self.source = replace(self.source, dirty=True)

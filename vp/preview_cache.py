@@ -2,11 +2,12 @@
 
 import math
 import time
+from datetime import datetime
 from pathlib import Path
 
 from . import forecast_storage, regional, runtime_inputs
 from .capacity_advisor import ADVICE_TTL
-from .pricing import FRESH_SECONDS, valid_rate
+from .pricing import FALLBACK_SECONDS, FRESH_SECONDS, valid_rate
 
 ROOT = Path.home() / ".cache/vp/previews-v1"
 _OPTIONS = (
@@ -83,6 +84,10 @@ def _age(report):
     now = time.time()
     if not 0 <= now - report.get("inventory_checked_at", now) < FRESH_SECONDS:
         return None
+    if stamp := report.get("catalog_fetched_utc"):
+        fetched = datetime.fromisoformat(stamp)
+        if fetched.tzinfo is None or not 0 <= now - fetched.timestamp() < FALLBACK_SECONDS:
+            return None
     ages = []
     for row in report["ranked"]:
         age = now - row["checked_at"]

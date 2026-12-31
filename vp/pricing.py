@@ -349,8 +349,12 @@ def shape_key(machine, accelerator=None, count=1):
     return (machine, accelerator, count) if accelerator else machine
 
 
-def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=False):
+def price_list(
+    cloud, refresh, *, needed, disk=True, kind=None, allow_partial=False, forecast=False
+):
     """Resolve requested shapes against live provider tables and billing SKUs."""
+    # Only previews can reuse quotes up to the existing 24-hour fallback limit.
+    max_age = FALLBACK_SECONDS if forecast else FRESH_SECONDS
     cache = read_cache(CACHE)
     now = time.time()
     fetched = []
@@ -366,7 +370,7 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
         ):
             entry = {}
         age = now - entry.get("fetched", 0)
-        if refresh or not 0 <= age < FRESH_SECONDS or "prices" not in entry:
+        if refresh or not 0 <= age < max_age or "prices" not in entry:
             try:
                 entry = {"fetched": time.time(), "prices": fetch()}
                 cache[key] = entry
@@ -630,6 +634,7 @@ def placement(cloud, req, *, regions=None, refresh=False):
             cloud,
             refresh,
             needed=needed,
+            forecast=req.forecast,
             disk=req.workload is not None,
             kind=None if publisher else req.kind,
             **({"allow_partial": True} if req.workload is not None else {}),
