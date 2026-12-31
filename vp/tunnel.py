@@ -130,7 +130,7 @@ WantedBy=multi-user.target
 
 
 def setup(resource):
-    """Claim verified image tools or install them, then wait for the service."""
+    """Install the terminal tools and wait for the service."""
     user = pwd.getpwuid(os.getuid()).pw_name
     service = unit(user, resource)
     if ROOT != Path(f"/home/{user}/tools/vp"):
@@ -150,23 +150,7 @@ def setup(resource):
 def install_service(path, service):
     """Reuse verified tools on a retry after a partial installation."""
     if not TOOLS.exists():
-        if (
-            subprocess.run(
-                ["sudo", "-n", "test", "-d", tools.SEED], check=False
-            ).returncode
-            == 0
-        ):
-            source = Path(tools.SEED).resolve()
-            if source.is_relative_to(Path("/mnt/vp-cache")):
-                # Keep the verified private GPU cache on its attached disk;
-                # moving it across devices copies the entire Node tree.
-                from vp.seed import move_seed
-
-                move_seed(source, TOOLS, privileged=True, bind=True)
-            else:
-                tools.claim(TOOLS)
-        else:
-            tools.install(TOOLS)
+        tools.install(TOOLS)
     tools.check(TOOLS)
     # On a shared-core VM the first Node startup can exhaust the probe
     # timeout while the installation is still competing for disk and CPU.

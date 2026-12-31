@@ -126,7 +126,7 @@ def show_runtime(runtime):
 
 def saved_work(saved):
     """Show the save ID and any commits made after launch."""
-    if saved["head"] != saved["base"]:
+    if saved.get("head") and saved["head"] != saved["base"]:
         return f"{saved['id']} · HEAD {saved['head'][:12]}"
     return saved["id"]
 
@@ -197,15 +197,10 @@ def emit(kind, lease, direct, *, as_json=False):
         field("Tunnel", "Desktop Commander · ready")
     if lease.get("preemption_notice_seconds"):
         field("Spot notice", f"{lease['preemption_notice_seconds']}s")
-    if lease.get("build_source"):
-        field("Build source", lease["build_source"])
     field(nomenclature.GCP_INSTANCE_ID_LABEL, lease["id"])
     if "boot_disk_gib" in lease:
         field("Boot disk", f"{lease['boot_disk_gib']} GiB")
     field("Boot disk ID", lease["disk_id"])
-    if lease.get("cache_image"):
-        field("Cache image", lease["cache_image"])
-        field("Cache disk", f"{lease['cache_disk_gib']} GiB · {lease['cache_disk_id']}")
     field("Lease ID", lease["lease"])
 
     if lease.get("runtime"):

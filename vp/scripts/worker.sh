@@ -10,12 +10,11 @@ cleanup() {
         kill "$tunnel_pid" 2>/dev/null || true
         wait "$tunnel_pid" 2>/dev/null || true
     fi
-    rm -f -- "$infra/source.bundle" "$infra/viper.bundle" "$infra/recovery.tar.gz"
-    rm -f -- "$infra/source.bundle.zst" "$infra/viper.bundle.zst" "$infra/source.url"
+    rm -f -- "$infra/source.bundle" "$infra/viper.bundle"
 }
 trap cleanup EXIT
-settings=$1 model=$2 seed=$3
-shift 3
+settings=$1 model=$2
+shift 2
 project=${1:-}
 if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
     echo "VP_STAGE Checking GPU permissions"
@@ -41,7 +40,7 @@ PATHS
 # SSH commands can skip .bashrc and the user's login PATH.
 if ! command -v vp >/dev/null && [[ ! -e /usr/local/bin/vp && ! -L /usr/local/bin/vp ]]; then
     # shellcheck disable=SC2016 # Expand HOME and arguments when the wrapper runs.
-    printf '%s\n' '#!/bin/sh' 'exec "$HOME/.local/bin/vp" "$@"' > vp-wrapper
+    printf '%s\n' '#!/bin/sh' 'export PATH="$HOME/.local/bin:$PATH:/snap/bin"; exec "$HOME/.local/bin/vp" "$@"' > vp-wrapper
     sudo -n install -m 755 vp-wrapper /usr/local/bin/vp
     rm vp-wrapper
 fi
@@ -83,32 +82,12 @@ UNIT
     sudo -n systemctl daemon-reload
     sudo -n systemctl enable --now --quiet vp-preemption.service
 fi
-if [[ -n ${VP_RUNTIME:-} ]]; then
-    [[ $VP_RUNTIME == exact || $VP_RUNTIME == regional ]]
-    [[ -f runtime.json && -n $project && ${VP_REQUIRE_OFFLINE:-0} == 1 ]]
-    [[ -z ${VP_TUNNEL_RESOURCE:-} && ! -e source.json && ! -e source.url ]]
-    [[ ! -e source.bundle && ! -e viper.bundle && ! -e recovery.tar.gz ]]
+if [[ -n $project ]]; then
+    [[ -f runtime.json && -z ${VP_TUNNEL_RESOURCE:-} ]]
+    [[ ! -e source.bundle && ! -e viper.bundle ]]
     touch private-project
-fi
-if [[ ${VP_CACHE_DISK:-0} == 1 ]]; then
-    echo "VP_STAGE Mounting reusable environment cache"
-    bash "$scripts/claim_cache.sh"
-    if [[ ${VP_RUNTIME:-} != regional ]]; then
-        export VP_SEED_DIR=/mnt/vp-cache/opt/vp-seed
-        export UV_CACHE_DIR="$VP_SEED_DIR/cache"
-        export UV_PROJECT_ENVIRONMENT="$VP_SEED_DIR/environment"
-        export UV_LINK_MODE=hardlink
-    fi
-elif [[ $seed == 1 && ${VP_RUNTIME:-} != regional ]]; then
-    test -d /opt/vp-seed
-    bash "$scripts/claim_image.sh"
-fi
-if [[ ${VP_REQUIRE_OFFLINE:-0} == 1 ]]; then
-    hash -r
     export UV_OFFLINE=1 UV_PYTHON_DOWNLOADS=never
-    for tool in git rsync curl zstd uv; do "$tool" --version >/dev/null; done
 fi
-# The cache is mounted before the tunnel tools may claim their private seed.
 # Tunnel health is independent of checkout, Python, Lean and input restoration.
 # Wait for its verified control-plane connection before declaring readiness.
 if [[ -n ${VP_TUNNEL_RESOURCE:-} ]]; then
@@ -128,108 +107,59 @@ if [[ -z $project ]]; then
     fi
 else
 
-branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 match=$7 bucket=$8
-if [[ -n ${VP_RUNTIME:-} ]]; then
-    echo "VP_STAGE Verifying regional runtime"
-    /usr/bin/python3 -IB "$scripts/cache_install.py" stage "$infra/runtime.json"
-    [[ -f source.bundle ]]
-    if [[ -n ${10:-} ]]; then
-        [[ -f viper.bundle ]] || { echo "Missing pinned VIPER bundle" >&2; exit 1; }
-    else
-        [[ ! -e viper.bundle ]] || { echo "Unexpected VIPER bundle" >&2; exit 1; }
-    fi
-fi
-packages=()
-for command in git curl rsync; do
-    command -v "$command" >/dev/null || packages+=("$command")
-done
-if [[ -f source.bundle.zst || -f viper.bundle.zst ]]; then
-    command -v zstd >/dev/null || packages+=(zstd)
-fi
-if [[ -f source.json ]]; then
-    [[ ${VP_REQUIRE_OFFLINE:-0} == 1 && ! -e source.url && ! -e source.bundle ]]
-    echo "VP_STAGE Verifying staged project source"
-    python3 -IB vp/source_cache.py source.json source.bundle
-    touch private-project
-fi
-if (( ${#packages[@]} )); then
-    [[ ${VP_REQUIRE_OFFLINE:-0} != 1 ]] || { echo "Missing offline system tools" >&2; exit 1; }
-    sudo -n apt-get -o DPkg::Lock::Timeout=120 update -qq
-    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y "${packages[@]}"
+branch=$2 revision=$3 origin=$4 user_name=$5 user_email=$6 bucket=$7
+echo "VP_STAGE Verifying regional runtime"
+/usr/bin/python3 -IB "$scripts/cache_install.py" stage "$infra/runtime.json"
+hash -r
+for tool in git rsync curl zstd uv; do "$tool" --version >/dev/null; done
+[[ -f source.bundle ]]
+if [[ -n ${9:-} ]]; then
+    [[ -f viper.bundle ]] || { echo "Missing pinned VIPER bundle" >&2; exit 1; }
+else
+    [[ ! -e viper.bundle ]] || { echo "Unexpected VIPER bundle" >&2; exit 1; }
 fi
 
 workspace="$HOME/projects/$project"
 mkdir -p "$HOME/projects"
 [[ ! -e $workspace && ! -L $workspace ]]
 echo "VP_STAGE Checking out project"
-for bundle in source.bundle.zst viper.bundle.zst; do
-    if [[ -f $bundle ]]; then zstd -dq --long=28 --rm "$bundle"; fi
-done
-if [[ -n ${VP_RUNTIME:-} || -f source.url ]]; then
-    git init -q --initial-branch="$branch" "$workspace"
-    git -C "$workspace" remote add -t "$branch" origin "$origin"
-    if [[ -n ${VP_RUNTIME:-} ]]; then
-        # A cached commit may be shared by several launch branches.
-        git -C "$workspace" fetch -q --no-tags "$infra/source.bundle" "refs/heads/vp-source:refs/remotes/origin/$branch"
-    else
-        echo "VP_STAGE Fetching pinned GitHub commit"
-        python3 -IB "$infra/vp/git_sync.py" "$workspace" "$origin" "$revision" "$branch"
-    fi
-    git -C "$workspace" checkout -q -B "$branch" --track "origin/$branch"
-else
-    git clone --single-branch --branch "$branch" -- "$infra/source.bundle" "$workspace"
-fi
+git init -q --initial-branch="$branch" "$workspace"
+git -C "$workspace" remote add -t "$branch" origin "$origin"
+# A cached commit may be shared by several launch branches.
+git -C "$workspace" fetch -q --no-tags "$infra/source.bundle" "refs/heads/vp-source:refs/remotes/origin/$branch"
+git -C "$workspace" checkout -q -B "$branch" --track "origin/$branch"
 cd "$workspace"
 if [[ $(git rev-parse HEAD) != "$revision" ]]; then
     echo 'Git checkout differs from the selected launch revision.' >&2
     exit 1
 fi
-if [[ -n $origin ]]; then git remote set-url origin "$origin"; else git remote remove origin; fi
 if [[ -n $user_name ]]; then git config --local user.name "$user_name"; fi
 if [[ -n $user_email ]]; then git config --local user.email "$user_email"; fi
-if [[ -f $infra/recovery.tar.gz ]]; then
-    python3 -IB "$infra/vp/recovery.py" "$infra/recovery.tar.gz" "$revision"
-fi
-if [[ -n $bucket ]]; then
-    python3 -IB "$infra/vp/environment.py" --bind "${VP_STAGE_BUCKET:-$bucket}"
-    printf '%s\n' "$bucket" > "$infra/launch-bucket"
-fi
-# The Spot watcher can save the checkout once its original base is recorded.
-printf '%s\n' "$branch" > "$infra/launch-branch"
-printf '%s\n' "$revision" > "$infra/launch-revision"
 if [[ -f $infra/viper.bundle ]]; then
     sibling="$HOME/projects/viper"
     [[ ! -e $sibling && ! -L $sibling ]]
     git clone --quiet --single-branch --branch vp-viper -- "$infra/viper.bundle" "$sibling"
-    [[ $(git -C "$sibling" rev-parse HEAD) == "${10}" ]]
-    git -C "$sibling" remote set-url origin "$9"
+    [[ $(git -C "$sibling" rev-parse HEAD) == "$9" ]]
+    git -C "$sibling" remote set-url origin "$8"
     git -C "$sibling" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
     git -C "$sibling" branch --unset-upstream
-    printf 'VIPER %s installed at %s\n' "${10}" "$sibling"
+    printf 'VIPER %s installed at %s\n' "$9" "$sibling"
 fi
-if [[ ${VP_REQUIRE_OFFLINE:-0} == 1 && ${VP_RUNTIME:-} != regional ]]; then
-    sudo -n test -f "${VP_SEED_DIR:-/opt/vp-seed}/project-seed.json" || { echo "Missing exact project image seed" >&2; exit 1; }
+if [[ -n $bucket ]]; then
+    printf '%s\n' "$bucket" > "$infra/launch-bucket"
 fi
-if [[ ${VP_RUNTIME:-} == regional ]]; then
-    echo "VP_STAGE Verifying offline dependencies"
-    /usr/bin/python3 -IB "$scripts/cache_install.py" verify "$infra/runtime.json"
-elif [[ -f uv.lock && -f pyproject.toml ]]; then
-    if ! command -v uv >/dev/null; then
-        bash "$scripts/install_uv.sh" "$HOME/.local/bin/uv"
-    fi
-    if [[ ${VP_CACHE_DISK:-0} == 1 ]]; then
-        [[ ! -e .venv && ! -L .venv ]]
-        ln -s "$UV_PROJECT_ENVIRONMENT" .venv
-    fi
-    echo "VP_STAGE Installing Python dependencies"
-    bash "$scripts/sync_environment.sh" "$match" uv sync --locked
-else
-    python3 -IB "$infra/vp/environment.py"
+echo "VP_STAGE Verifying offline dependencies"
+/usr/bin/python3 -IB "$scripts/cache_install.py" verify "$infra/runtime.json"
+if [[ -f $infra/recovery.json ]]; then
+    /usr/bin/python3 -IB "$scripts/cache_install.py" restore "$infra/runtime.json"
 fi
+if [[ -n $bucket ]]; then
+    python3 -IB "$infra/vp/environment.py" --bind "${VP_STAGE_BUCKET:-$bucket}"
+fi
+# The Spot watcher can save the checkout once its original base is recorded.
+printf '%s\n' "$branch" > "$infra/launch-branch"
+printf '%s\n' "$revision" > "$infra/launch-revision"
 python3 -IBu "$infra/vp/provision.py" "$revision" "$bucket"
-if [[ ${VP_RUNTIME:-} == exact ]]; then
-    /usr/bin/python3 -IB "$scripts/cache_install.py" ready "$infra/runtime.json"
-fi
 if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
     if [[ ${VP_STAGE_SUBMITTED:-0} == 1 ]]; then
         "$workspace/.venv/bin/python" -IBc 'import huggingface_hub, google.cloud.storage' || {

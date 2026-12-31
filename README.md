@@ -10,16 +10,13 @@ Projectless SSH workers default to `--nat auto` unless the profile requires an e
 
 Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access without creating a gateway. This checks the live default subnet and leaves its settings untouched. It does not isolate workers from an existing gateway. Auto previews cache subnet settings by account, project and region for seven days. Use `--refresh` to refresh subnet settings and prices. VP rechecks the selected subnet before creating the VM.
 
-Private Google Access supports Google APIs such as Cloud Storage. For public package installs use `--nat ephemeral` or require a gateway with `--nat existing`. SSH project launches can use private access when a verified CPU image or GPU environment cache exactly matches the project recipe. Build it first with `vp image build .`. Use `--nat private` to reject a missing match. Tunnels still require a gateway.
+Every project launch requires a pushed GitHub revision, committed `.python-version`, `pyproject.toml` and `uv.lock`, and an approved [regional runtime profile](docs/runtime-admission.md). VP uses Private Google Access for storage and SSH or [gateway MCP](docs/gateway.md) over IAP for access. A missing profile stops the launch before allocation. Choose a region or zone prepared for the profile.
 
-For private launches with an approved [regional runtime profile](docs/runtime-admission.md), VP prepares pinned source and missing dependencies in the cloud before allocating the worker. Use SSH or gateway MCP over IAP. See [regional retention](docs/runtime-retention.md) for promotion, recovery pins and dry-run collection. To run a script through verified publication, see [VIPER submissions](docs/runtime-submission.md).
-
-Without a regional profile, VP stages pinned Git bundles in the private recovery bucket and verifies their contents before checkout. Anyone who can read this cache can read the bundled Git history. On a private worker, saves go to GCS. Run `vp save pending` on the launch computer to find pending saves and `vp save pending SAVE_ID` to publish with the selected GitHub CLI profile. A failed push leaves the recovery copy available.
- Use `--region` or `--zone` to restrict placement.
+Cloud Build prepares missing layers. VP verifies their regional copies before allocating compute. See [runtime retention](docs/runtime-retention.md) for recovery pins and collection, and [VIPER submissions](docs/runtime-submission.md) to run a script through publication. If you just need a VM without a project, choose `--bare`.
 
 **[Start here · Your first worker](docs/first-worker.md)** walks through installation, sign-in, a launch preview and cleanup. Expand a troubleshooting section only when you need it.
 
-Run this in a Git checkout. If you already have an active Google CLI account and project, confirm them. Otherwise, name the account, sign in and choose a project with billing enabled. VP prepares worker access and networking. These project changes persist after release.
+Run this in a configured GitHub checkout. If you already have an active Google CLI account and project, confirm them. Otherwise, name the account, sign in and choose a project with billing enabled. VP prepares worker access and networking. These project changes persist after release.
 
 ```sh
 vp init
@@ -78,18 +75,18 @@ vp scp gpu:results/ ./results
 vp scp ./data cpu: --plan
 ```
 
-Launch with `--scp` to copy only the named data into the project after setup and enter SSH in an interactive terminal. The checkout, dependency installation, Lean build, recovery replay and save services still run. Automatic VIPER hydration and configured input downloads are skipped for this launch. A regular launch restores snapshots with up to four workers and reports verified snapshot sizes, including cache reuse.
+Launch with `--scp` to copy only the named data into the project after setup and enter SSH in an interactive terminal. The checkout, offline runtime checks, recovery replay and save services still run. Automatic VIPER hydration and configured input downloads are skipped for this launch. A regular launch resolves pinned inputs and defers historical data unless CPU hydration is explicitly enabled.
 
 When launched with the same checkout, one CPU and one GPU belonging to the same user and cloud project automatically exchange public keys over verified SSH. Each VM allows its peer to run restricted rsync in that checkout from the peer’s private IP. Run `vp scp ./data gpu:` on the CPU even when your computer is offline. To repair pairing, run `vp ssh gpu` on your launch computer. When several CPUs or GPUs are running, specify both full VM names: `vp ssh gpu GPU_VM_NAME --peer CPU_VM_NAME`.
 
-For interactive shells, run `vp ssh gpu --pair` once on your launch computer with both workers running. This grants mutual shell access as the VM user, including files outside the checkout. Each worker inherits this choice for the same launch account, cloud project and repository, even when launched alone. A CPU can then pair with a GPU it launches, provided the worker has Compute, service account attachment and IAP permissions. From the CPU run `vp ssh gpu`, or run `vp ssh cpu` from the GPU. The shell uses a separate key with forwarding disabled.
+For interactive shells, run `vp ssh gpu --pair` once on your launch computer with both workers running. This grants mutual shell access as the VM user, including files outside the checkout. Each worker inherits this choice for the same launch account, cloud project and repository, even when launched alone. Start both project workers from the approved launcher. From the CPU run `vp ssh gpu`, or run `vp ssh cpu` from the GPU. The shell uses a separate key with forwarding disabled.
 
 For a worker-to-worker copy initiated on your computer, the launch computer verifies both VMs over IAP and opens a temporary SSH agent restricted to the two hosts for 120 seconds of authentication. The source sends files over private SSH to the destination. Both must permit private SSH connectivity. Payloads stay off the launch computer. No credential is installed by the transfer.
  Standalone `scp` uses a running worker only. Paths after the colon start in its launch checkout. Use a full VM name for multiple matches. Specify `--account NAME` to select a saved profile once. Preview with `--plan`.
 
 Transfers use rsync over SSH, show progress, and leave unrelated destination files alone. Rerun a transfer to resume. Existing matching paths can be overwritten. Symlinks, Git internals, and common credential files are skipped. Only transfer data you intend to share. The regular save policy applies to completed files. Use ignored paths for disposable inputs and VIPER for durable artifacts. Untracked binaries outside those paths can make a save partial and block release.
 
-### Automatic worker tunnels
+### Automatic bare worker tunnels
 
 In `~/.config/vp/config.toml`, map each profile, project and machine type to its own Secret Manager secret name. Set the account email to bind the profile to its principal.
 
@@ -102,7 +99,7 @@ tunnel = "bami-cpu-work"
 tunnel = ["bami-gpu-work", "bami-gpu-work-2"]
 ```
 
-Configure only existing secrets, each with a distinct tunnel ID. A single secret name or an ordered list is valid per worker type. When launching from a pool, VP selects the first unreserved secret before placement. An explicitly named secret is always honored; use `--ssh` to skip the tunnel or `--tunnel SECRET_NAME` to choose a particular slot or attach an existing worker. The worker receives the selected project's names for nested launches. A project checkout cannot supply credentials or tunnel defaults.
+Configure only existing secrets, each with a distinct tunnel ID. A single secret name or an ordered list is valid per worker type. When launching from a pool, VP selects the first unreserved secret before placement. An explicitly named secret is always honored; use `--ssh` to skip the tunnel or `--tunnel SECRET_NAME` to choose a particular slot or attach an existing worker. A project checkout cannot supply credentials or tunnel defaults.
 
 ### Git access over SSH
 
@@ -181,16 +178,11 @@ For a GitHub project, VP checks these locations for a full checkout with the sam
 ## What gets copied
 
 - VP selects one committed branch and preserves its history. Use `--branch BRANCH` to choose a different branch. Local edits and untracked files stay on the launching machine. A shallow checkout needs `git fetch --unshallow`.
-- When the selected commit matches the GitHub branch tip and the worker has internet access, the worker fetches the exact commit directly. VP skips creating and uploading the project bundle, including for small repositories and matching local checkouts. Public fetches use anonymous HTTPS. Private fetches wait for GitHub to confirm the worker’s repository deploy key and use SSH. Your personal login stays on the launch computer.
-- VP verifies the fetched Git objects and the checked-out commit. If the branch advances after selection, VP still requests the original commit. A failed fetch or a wrong revision stops setup and triggers lease cleanup.
-- An unpublished commit, a missing or non-GitHub origin, an unconfirmed remote tip or an offline transfer uses a bundle from the frozen checkout. When `zstd` is available, VP tries lossless compression for bundles of 8 MiB or larger and sends the smaller version.
-- Temporary image builders and verifiers fetch a shallow copy of the pinned public GitHub commit. Private or unpublished sources use a local bundle. A pinned editable `../viper` dependency is a separate repository, so the project deploy key never grants access to it.
-- `vp doctor git --push` checks GitHub push permission for the configured account via the GitHub CLI. It sends no commits. GitHub launches use your signed-in GitHub CLI account to manage deploy keys. Local bundles without a GitHub origin work independently.
-- A committed `pyproject.toml` and `uv.lock` enable locked installation. Exact and compatible CPU cache matches try offline installation first. If the cache cannot satisfy the locked environment, the worker synchronizes the missing dependencies online.
-- With a supported project name and a committed `.python-version` alongside those files, `vp cpu` builds and verifies a missing cache. Temporary VMs, disks and image storage incur charges. Preview with `vp cpu --plan`. Use `--image ubuntu` to skip the cache, or set `image = "ubuntu"` under `[environment]`. Restores reuse existing caches and fall back to Ubuntu.
-- When only the Ubuntu 24.04 base changes, automatic selection can reuse a verified image for seven days from its original creation. The Python version, dependency files and build scripts must match. Run `vp image build .` to refresh immediately against the latest Ubuntu base. Add `--with-tunnel` for a tunnel image.
-- Locked Git dependencies and source archives build during image preparation. The builder installs Git and native build tools as needed, including Clang and Lean for VIPER source builds. Use trusted dependencies because their build scripts run on the builder. Private repositories require access from the build environment.
-- During a build, one temporary VM prepares the disk and another tests the image offline. VP deletes each temporary VM and its disks. The verified image stays available for future launches. Use `--verbose` on the launch command for installation logs.
+- Push the selected revision to GitHub before launching. Cloud Build fetches it and any pinned adjacent VIPER dependency with the access configured for the builder. Restrict regional storage readers to principals trusted with the full Git history.
+- Only the cloud builder needs GitHub read access to populate a missing source layer. The worker verifies each archive, checks out the pinned revision, runs locked offline sync and verifies any Lean targets in no-build mode. Source or dependency fetch failures stop setup.
+- The launcher sends worker tools and generation-pinned descriptors through IAP. Workers read runtime archives directly from regional storage. A change to a Python source file normally replaces just the source archive.
+- `vp doctor git --push` checks the local account’s GitHub push permission without sending commits. Use it separately from validating the builder’s access.
+
 - `vp cpu --bare` skips repository inference at launch. If you add a single Git checkout under `~/projects` later, the worker automatically saves it to your default recovery bucket. For multiple checkouts, select a project at launch. To work from elsewhere, specify a checkout path, such as `vp cpu ~/projects/model --plan`.
 
 ## Onboarding and permissions
@@ -302,14 +294,14 @@ vp cpu --tunnel cpu-tunnel
 vp gpu --tunnel gpu-tunnel
 ```
 
-For a new VM, explicitly supply a repository, `--restore`, or `--bare` alongside `--tunnel`.
+For a new VM with a direct tunnel, use `--bare` and provide internet access. Project launches use SSH or the MCP gateway through IAP.
 
 Save a default for each account and project. The CLI checks that the latest version is enabled before saving the name locally. Switching profiles, Google identities or projects selects the matching default. A launch uses the tunnel only when you include `--tunnel`.
 
 ```sh
 vp tunnel set cpu-tunnel --account work
 vp tunnel list --account work
-vp cpu my-repo --tunnel --account work --plan
+vp cpu --bare --tunnel --account work --plan
 vp tunnel clear --account work
 ```
 
@@ -326,32 +318,7 @@ version = "latest"
 
 The worker fetches the secret at service startup and keeps the credentials in memory-backed storage. The receipt reports readiness after a local tool check and a successful poll. Select the tunnel in your private MCP app and verify the VM name with `hostname`.
 
-CPU launches with `--tunnel` use a separate cache with Node.js, Desktop Commander and the tunnel client. Prebuild it with `vp image build . --with-tunnel`. GPU launches reuse verified tunnel tools on their private environment-cache disk when available; other launches install missing tools on the worker. Tunnel startup overlaps project setup after mounting the cache. The launch completes only after both the tunnel and the authenticated SSH shortcut are verified.
-
-### CPU image recipe versions
-
-Builders and fresh verification VMs download the [public image recipe](https://github.com/pvd232/vp/tree/image-recipes) and check its full SHA-256 before writing any scripts. The Mac sends the project manifests and a small verifier over IAP. The default CLI includes the same recipe for offline planning. Identical script contents preserve existing image IDs.
-
-To use another trusted release without reinstalling the CLI, set `VP_IMAGE_RECIPE` to the published 64-character SHA-256 for both planning and building. An override downloads the recipe on the Mac for image selection too. Unset it to return to the bundled pin. A failed download or digest mismatch stops the build.
-
-To publish a recipe, run the following from the repository root with a separate checkout of the `image-recipes` branch. Review the eight public inputs before publishing. Keep earlier archives available for pinned clients.
-
-```bash
-python3 - /path/to/image-recipes <<'PYTHON'
-import hashlib, sys
-from pathlib import Path
-from vp import project as p
-
-data = p.payload({n: (p.SCRIPTS / n).read_bytes() for n in p.RECIPE + p.TUNNEL_RECIPE})
-target = Path(sys.argv[1]) / (hashlib.sha256(data).hexdigest() + ".tar")
-with target.open("xb") as out:
-    out.write(data)
-print(target)
-PYTHON
-```
-
-Commit and push only that archive on `image-recipes`. Verify the published digest before updating `DEFAULT` in `vp/image_recipe.py` for a new CLI release.
-
+The gateway and bare workers install the pinned terminal tools separately from project dependencies. VP checks the local MCP handshake and authenticated tunnel connection before reporting readiness.
 
 ## Pick up where you left off
 
@@ -368,15 +335,7 @@ After an account or project switch, VP reads the checkout’s committed VIPER se
 | `vp bucket delete BUCKET_NAME --plan` | Preview deletion of an empty managed bucket |
 | `vp bucket delete BUCKET_NAME` | Delete that empty bucket |
 
-**GitHub saves.** For a GitHub origin, each complete save commits eligible working files and the VIPER pointers present when the archive is captured on the current branch. This includes staged and unstaged edits. VP verifies a recovery archive first, pushes without force and checks the exact branch commit on GitHub. A failed push, incomplete publication or partial save blocks normal release. The lease deadline still applies. A local project without a GitHub origin uses archive recovery alone.
-
-CPU and GPU launches with a GitHub origin generate an Ed25519 key on the worker. The launch computer registers the public key for write access to that one repository through `gh`. This requires deploy-key administration access. Anyone able to run commands as the worker user can push to that repository. Saves work after you disconnect.
-
-For a nested launch, VP verifies the attached project, original owner, launch repository and GitHub deploy-key identity. It streams that repository’s deploy key through IAP to the child so both workers can save independently of your laptop. Your personal GitHub and Google credentials stay on your computer. Launch a different repository directly from your computer. Cleanup retains the key while a dependent worker exists.
-
-Release revokes the matching key. After a Spot reclamation or lease expiry, the next GitHub launch from the same computer, account and GCP project removes keys for workers whose VM and disk are gone. Run `vp release VM_NAME` to reconcile an expired worker immediately. GitHub deploy keys have no built-in expiry.
-
-While a push is pending, the timer retries it without reuploading unchanged work. Check the archive ID with `vp save status`. Use `vp save --plan` to preview without committing or pushing.
+**Private worker saves.** VP writes a recovery archive to GCS. Check `vp save --plan` for skipped files. Run `vp save pending` on the launcher to find pending saves and `vp save pending SAVE_ID` to publish with the selected GitHub CLI account. A failed push leaves the recovery copy available. A partial save blocks normal release, but the lease deadline still applies.
 
 From the same checkout on your laptop, release today's worker and resume on a fresh one tomorrow. Release saves first. Preview a snapshot with `vp save cpu --plan`. To take an extra snapshot while you work, run `vp save cpu` from the laptop or `vp save` on the worker.
 
@@ -385,7 +344,9 @@ vp release cpu
 vp cpu --restore --spot --duration 8h
 ```
 
-`--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. Private restore requires an exact image match. VP checks the recovered commit, index and working tree against the launch commit for changes to Python manifests, the VIPER pin and any Lean tree used by the image. Use `--nat private` to reject a fallback to a gateway. To bring the changes back to a clean local checkout, run `vp restore`. Preview the result or select a particular save with its ID.
+`--restore` picks the newest save for your cloud account, project, repository, branch and launch commit. It also works on a GPU. The worker first verifies the pinned regional runtime, then checks the recovery archive against that revision. Changes to locked manifests or the Lean tree require a local restore and a new pushed revision.
+
+To bring the changes back to a clean local checkout, run `vp restore`. Preview the result or select a particular save with its ID.
 
 ```sh
 vp restore list --all
@@ -411,7 +372,7 @@ The settings return immediately and persist on that worker. From the launch comp
 
 Recovery keeps unpublished commits on the launch branch, staged and unstaged edits, eligible untracked source files and VIPER pointers. Restoring the original launch revision preserves the saved index and untracked files. Starting at the verified GitHub commit keeps those files committed. A skipped file leaves the rest of the save intact. Check `vp save --plan` on the worker for counts. A partial save prevents automatic deletion by `vp release`. Lease expiry still deletes the VM.
 
-CPU, GPU and local restores automatically fetch published VIPER snapshots into the project cache. VP uses the launch commit's VIPER workspace and the selected recovery bucket. Local restores use the project's `.venv/bin/python`. Missing pointers produce a warning. A failed download or verification stops the restore after Git recovery. Previews and history listings skip downloads of VIPER artifacts.
+Worker restores follow the same input policy as new launches. Local restores use the project’s `.venv/bin/python` for VIPER snapshots. Previews and history listings skip artifact downloads.
 
 If a release stops, the worker can still incur charges. Resolve the reported problem and retry. Use `--discard` only after preserving your work elsewhere. Read the [recovery checklist](docs/recovery.md) for limits, storage permissions and troubleshooting.
 
@@ -440,7 +401,7 @@ The [release checker](docs/release-checker.md) compares attempted deletions with
 
 For a uv project using `viper-provenance = { path = "../viper", editable = true }`,
 set `viper-revision` under `[tool.vp]` in `pyproject.toml` to a full 40-character
-Git commit. The launch host fetches that commit from the same GitHub owner's
+Git commit. Cloud Build fetches that commit from the same GitHub owner's
 `viper` repository. CPU and GPU workers install it at `~/projects/viper` before
 locked sync. Each launch authenticates the selected source and the exact VIPER
 pin independently of the environment cache.
@@ -469,62 +430,13 @@ additional transfers only. Zero means no separate archive download is needed
 for that image layer. A missing quote includes a reason. The workload input
 charge also appears in the ranked total, so count it once.
 
-`reuse` identifies a selected boot image or exact image seed. A compatible
-seed is `stale` until revalidated. A pending CPU image `build` has no boot key
-until the image exists. Unchecked regional objects and unverified cloud source
-access remain `unknown`. This preview does not create or populate regional
-caches. A private launch requires complete committed manifests and a supported
-platform. The worker still verifies the checkout and locked installation.
+For the first ranked region, a layer marked `reuse` has a selected system image or verified regional manifest. A missing layer needs a cloud copy or build. The preview never creates or populates a cache.
 
-A recent verified project image is reusable across changed source revisions and
-locks: CPU launches boot it directly, GPU launches retain the native NVIDIA CUDA
-boot image and attach a private, auto-deleting clone as a cache disk. Python
-sync attempts the locked environment offline first, fetching only cache misses.
-The cache disk keeps the virtual environment on the same filesystem as its wheel
-cache for hardlink installation. Lean toolchain and per-repository build inputs
-have separate fingerprints; Lake checks cached targets and incrementally builds
-changed components. A source revision change alone need not rebuild the image.
-A verified exact image still requires offline sync and Lake verification in no-build mode.
+VP pins the Ubuntu or NVIDIA CUDA boot image by ID. The system image supplies the operating system and GPU driver where applicable. A separate verified tools archive provides Git, curl, rsync, uv and the zstd decoder. The worker verifies it before extracting the Python environment, source and applicable Lean builds. A GPU must also complete a synchronized CUDA check. Explicit system image selection still requires the complete runtime.
 
-Projects such as RICO with a full Git revision for `viper-provenance` matching
-`uv.lock` can reuse the same Python cache on CPU and GPU. Commit
-`.python-version`, `pyproject.toml` and `uv.lock` together. No adjacent VIPER
-checkout or Lean targets are required for this path. To prebuild and inspect
-the cache from the project checkout, run
+### Project setup
 
-```sh
-vp image build . --with-tunnel
-vp image inspect . --cuda --with-tunnel
-vp image verify . --with-tunnel
-```
-
-Verification requires an exact cache and runs a billable temporary GPU.
-A compatible cache can still serve regular launches. Omit `--with-tunnel`
-for a build without tunnel tools.
-
-Use `vp image build bami --with-tunnel` to prepare or explicitly refresh the
-reusable cache. A missing eligible cache is built before launch. A normal
-laptop launch that reuses a compatible but stale project environment cache
-schedules the exact replacement after SSH readiness. One detached build per
-project, account and cache identity runs at a time; the terminal prints its
-local log path. The existing verified cache stays usable while the replacement
-is built and verified. Worker-initiated launches and restored historical runs
-reuse caches without scheduling detached refreshes.
-Inspect `vp image inspect bami --cuda --json` to see the independent native
-CUDA image and environment cache. `vp image verify bami` runs a temporary
-GPU verifier, including an offline sync and CUDA smoke test, then removes its
-VM and disks; `--cpu` validates the same secondary-cache path on a CPU.
-`--image ubuntu` or `--image cuda` bypasses automatic cache selection.
-The image only contains package/toolchain/build and optional tunnel caches;
-private source bundles and credentials stay on temporary builder/verifier disks.
-
-### Turnkey project setup
-
-For BAMI, run `vp cpu bami` with read access to the configured GCS
-workspace. The worker installs the pinned adjacent VIPER checkout and locked
-Python dependencies. It then installs the Lean release from each repository's
-`lean/lean-toolchain` and builds the Lake targets in `[tool.vp]`
-(`lean-targets` and `viper-lean-targets`). The two release pins must agree.
+For a project using an editable VIPER checkout, commit its revision and the required `lean-targets` or `viper-lean-targets` in `[tool.vp]`. Both Lean toolchains must agree. Cloud Build compiles the declared targets and workers verify them offline. A Git dependency pinned through the lock can use the Python layer without an adjacent checkout.
 
 With `hydrate = false` (the default), the worker starts with its configured inputs and resolves published artifacts on demand. Lazy CPU catalog indexing runs outside readiness; it can fetch evidence for verification. Set `hydrate = true` only to prefetch the full historical cache on CPU workers before connecting. GPU workers always use on-demand recovery and skip automatic catalog indexing.
 Each digest in `.viper/pointers/required.sha256` must have a matching version

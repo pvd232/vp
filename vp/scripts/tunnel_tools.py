@@ -1,8 +1,7 @@
-"""Install the same pinned terminal tools on image builders and fresh workers."""
+"""Install pinned terminal tools on the gateway or a bare worker."""
 
 import hashlib
 import json
-import os
 import shutil
 import subprocess
 import sys
@@ -16,7 +15,6 @@ NODE = "node-v22.23.4-linux-x64"
 CLIENT = "v0.0.23"
 LOCK = Path(__file__).with_name("desktop-commander.package-lock.json")
 ENTRY = "node_modules/@wonderwhy-er/desktop-commander/dist/index.js"
-SEED = "/opt/vp-seed/tunnel"
 
 
 def verify(path, expected):
@@ -71,14 +69,6 @@ def install(root):
             check=True,
             timeout=480,
         )
-
-
-def claim(root):
-    """Move a private seed into the worker account."""
-    subprocess.run(["sudo", "-n", "mv", "-T", SEED, root], check=True)
-    subprocess.run(
-        ["sudo", "-n", "chown", "-R", f"{os.getuid()}:{os.getgid()}", root], check=True
-    )
 
 
 def probe(command):
@@ -142,7 +132,7 @@ def check(root):
 if __name__ == "__main__":
     action, destination = sys.argv[1:]
     target = Path(destination).resolve()
-    {"install": install, "claim": claim}[action](target)
+    if action != "install":
+        raise ValueError("Expected install")
+    install(target)
     check(target)
-    if action == "claim":
-        probe(command(target))

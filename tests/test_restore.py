@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
 from tests.test_worker import WorkerCase, git
-from vp import cli, ownership, project, recovery, restore, seed, worker
+from vp import ownership, project, recovery, restore, worker
 from vp.cloud import Cloud
 
 
@@ -200,8 +200,16 @@ class Discovery(WorkerCase):
         self.save()
         data = self.archive.read_bytes()
         self.archive.write_bytes(b"x" + data[1:])
-        with self.downloads(), self.assertRaisesRegex(ValueError, "integrity"):
-            restore.prepare(self.cloud, self.source, self.root, "latest")
+        source, _ = restore.prepare(self.cloud, self.source, "latest")
+        with (
+            patch.object(
+                restore.cache_transport,
+                "download",
+                return_value=self.archive.open("rb"),
+            ),
+            self.assertRaisesRegex(ValueError, "integrity"),
+        ):
+            restore.on_worker(source.recovery, self.revision)
         self.assertEqual(git(self.repo, "status", "--porcelain"), "")
 
     def test_no_unrelated_or_ambiguous_save(self):
@@ -226,59 +234,21 @@ class Discovery(WorkerCase):
         self.assertNotEqual(remote, key("https://elsewhere.org/org/repo"))
         self.assertNotEqual(remote, key(""))
 
-    def seeded_checkout(self):
-        (self.repo / "pyproject.toml").write_text(
-            '[project]\nname="demo"\n[tool.vp]\nlean-targets=["Demo"]\n'
-        )
-        (self.repo / ".python-version").write_text("3.13")
-        (self.repo / "uv.lock").write_text("version = 1")
-        (self.repo / "lean").mkdir()
-        (self.repo / "lean/Demo.lean").write_text("def x := 1\n")
-        git(self.repo, "add", ".")
-        git(self.repo, "commit", "-qm", "seed")
-        self.revision = git(self.repo, "rev-parse", "HEAD")
-        directory = self.root / "seeded"
-        directory.mkdir()
-        self.source = worker.prepare(self.repo, None, directory)
-        self.assertIn(seed.MARKER, self.source.manifests)
-        return directory
-
-    def test_private_restore_reuses_seed_after_experiment_commit(self):
-        directory = self.seeded_checkout()
-        (self.repo / "file").write_text("experiment\n")
-        git(self.repo, "commit", "-qam", "result")
+    def test_launch_pins_metadata_only(self):
         self.save()
-        with self.downloads():
-            source, _ = restore.prepare(self.cloud, self.source, directory, "latest")
+        with patch.object(restore, "_download", side_effect=AssertionError):
+            source, info = restore.prepare(self.cloud, self.source, "latest")
         self.assertEqual(source.manifests, self.source.manifests)
-        for kind in ("gpu", "cpu"):
-            req = SimpleNamespace(kind=kind, nat="private")
-            selection = {"match": "exact", "link": "image", "cache_image": "cache"}
-            self.assertIs(cli.project_network(req, source, selection), req)
-
-    def test_private_restore_rejects_changed_seed_inputs(self):
-        directory = self.seeded_checkout()
-        for name in ("uv.lock", "lean/Demo.lean"):
-            with self.subTest(name=name):
-                (self.repo / name).write_text("changed\n")
-                self.save()
-                with self.downloads():
-                    source, _ = restore.prepare(
-                        self.cloud, self.source, directory, "latest"
-                    )
-                self.assertNotIn(seed.MARKER, source.manifests)
-                git(self.repo, "restore", name)
-
-    def test_restore_uses_saved_manifests(self):
-        lock = self.repo / "uv.lock"
-        lock.write_bytes(b"changed\n")
-        git(self.repo, "add", "uv.lock")
-        self.save()
-        with self.downloads():
-            source, info = restore.prepare(self.cloud, self.source, self.root, "latest")
-        self.assertEqual(source.manifests, {"uv.lock": b"changed\n"})
-        self.assertEqual(source.recovery.read_bytes(), self.archive.read_bytes())
-        self.assertEqual(info["head"], self.revision)
+        self.assertEqual(source.recovery["object"], self.pages[0][0]["name"])
+        self.assertEqual(source.recovery["generation"], "123")
+        self.assertEqual(info["base"], self.revision)
+        for key, invalid in (
+            ("generation", "latest"),
+            ("size", -1),
+            ("sha256", "a" * 64),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                restore.on_worker({**source.recovery, key: invalid}, self.revision)
 
     def test_preview_list_and_local_apply(self):
         path = self.repo / "file"

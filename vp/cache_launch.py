@@ -8,7 +8,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import cache_access, cache_fill, cache_storage, progress, runtime, seed
+from . import cache_access, cache_fill, cache_storage, progress, runtime, runtime_inputs
 from .scripts import cache_install
 
 ROOT = Path.home() / ".config" / "vp" / "runtime"
@@ -16,33 +16,27 @@ ROOT = Path.home() / ".config" / "vp" / "runtime"
 
 def configured(cloud, source):
     """Look only in the launcher's configuration, never in a project checkout."""
-    if not ROOT.exists() and not ROOT.is_symlink():
-        return None
-    return profile(cloud, runtime.audience(cloud, source), optional=True)
+    return profile(cloud, runtime.audience(cloud, source))
 
 
-def profile(cloud, scope, *, optional=False):
+def profile(cloud, scope):
     if not re.fullmatch("[a-f0-9]{64}", scope):
         raise ValueError("Expected a runtime scope")
+    path = ROOT / (scope + ".json")
     try:
         directory = ROOT.lstat()
     except FileNotFoundError:
-        if optional:
-            return None
-        raise ValueError("Missing runtime profile") from None
+        raise ValueError(f"Missing runtime profile. Configure {path}") from None
     if (
         not stat.S_ISDIR(directory.st_mode)
         or directory.st_uid != os.getuid()
         or directory.st_mode & 0o022
     ):
         raise ValueError("Expected an owner-controlled runtime directory")
-    path = ROOT / (scope + ".json")
     try:
         info = path.lstat()
     except FileNotFoundError:
-        if optional:
-            return None
-        raise ValueError("Missing runtime profile") from None
+        raise ValueError(f"Missing runtime profile. Configure {path}") from None
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.getuid()
@@ -65,7 +59,12 @@ def profile(cloud, scope, *, optional=False):
 
 
 def admissible(private, same_region, boot_matches, required, available):
-    return private and same_region and boot_matches and set(required) == set(available)
+    return (
+        private
+        and same_region
+        and boot_matches
+        and cache_fill.REQUIRED <= set(required) == set(available)
+    )
 
 
 class Launch:
@@ -75,15 +74,10 @@ class Launch:
         self.request = request
         self.selection = selection
         self.plan = plan
-        self.exact = selection["match"] == "exact" and seed.MARKER in source.manifests
-        self.layers = (
-            {"source"} if self.exact else cache_fill.LAYERS.intersection(plan["layers"])
-        )
+        self.layers = plan["layers"].keys() - {"system", "inputs"}
         if (
             not plan.get("image_id")
-            or not self.layers
-            or not self.exact
-            and not {"source", "python"} <= self.layers
+            or not cache_fill.REQUIRED <= self.layers <= cache_fill.LAYERS
         ):
             raise ValueError("Incomplete regional runtime plan")
         self.manifest = None
@@ -146,7 +140,6 @@ class Launch:
             "kind": self.request.kind,
             "region": region,
             "revision": self.source.revision,
-            "exact": self.exact,
             "layers": layers,
         }
 
@@ -179,7 +172,7 @@ class Launch:
         }
         if (
             ready.get("verified") is not True
-            or ready.get("fingerprint") != seed.fingerprint(manifest)
+            or ready.get("fingerprint") != runtime_inputs.fingerprint(manifest)
             or ready.get("layers") != keys
             or any(ready.get(k) != manifest[k] for k in ("kind", "revision", "region"))
             or manifest["kind"] == "gpu"

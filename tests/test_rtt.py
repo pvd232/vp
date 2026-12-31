@@ -12,11 +12,17 @@ class CheckoutRTT(unittest.TestCase):
     def setUp(self):
         self.cloud = Mock(project="example-project", account="user@example.org")
         self.lease = {"name": "vp-cpu-1-2", "zone": "us-east4-c", "id": "123"}
-        source = worker.Source("repo", "main", "abc", "", Path("bundle"), {})
+        source = worker.Source("repo", "main", "abc", "", Path("source"), {})
         self.enterContext(patch.object(worker, "prepare", return_value=source))
         self.enterContext(
-            patch.object(worker, "select_image", return_value=(None, None, None))
+            patch.object(worker, "select_image", return_value=(None, None))
         )
+        self.enterContext(patch.object(cli.cache_launch, "configured"))
+        self.enterContext(patch.object(cli.cache_launch, "Launch"))
+        self.enterContext(patch.object(cli.runtime, "plan", return_value={"layers": {}}))
+        self.enterContext(patch("vp.cache_launch.configured"))
+        self.enterContext(patch("vp.runtime.plan", return_value={"layers": {}, "image_id": "42"}))
+        self.enterContext(patch("vp.cache_launch.Launch"))
         self.enterContext(patch.object(worker, "package"))
         self.enterContext(
             patch.object(
@@ -38,7 +44,7 @@ class CheckoutRTT(unittest.TestCase):
 
     def launch(self, kind):
         self.lease["name"] = f"vp-{kind}-1-2"
-        _, args = cli.parse_cli([kind, "--project", ".", "--json"])
+        _, args = cli.parse_cli([kind, "--project", ".", "--nat", "private", "--json"])
         cli.launch(args, self.cloud, Path("."))
 
     def test_both_launches_detach_without_waiting(self):

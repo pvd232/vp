@@ -296,7 +296,8 @@ class RuntimeProfile(unittest.TestCase):
         cloud = Launcher()
         path = root / (SCOPE + ".json")
         source = object()
-        self.assertIsNone(cache_launch.configured(cloud, source))
+        with self.assertRaisesRegex(ValueError, "Missing runtime profile"):
+            cache_launch.configured(cloud, source)
         profile = {
             "policy": asdict(POLICY),
             "directory_zone": ZONE,

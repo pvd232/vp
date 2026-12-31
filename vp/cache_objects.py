@@ -8,10 +8,10 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode
 
+from .cache_transport import _opener
 from .cloud import ApiError
 from .environment import CACHE_PREFIX
 from .project import STORAGE
-from .source_cache import _opener
 
 _RETENTION = "control/retention.json"
 _UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b"
@@ -20,7 +20,7 @@ _TOKEN = "[0-9a-f]{32}"
 _MUTABLE = rf"control/{_KEY}\.json|{re.escape(_RETENTION)}"
 _COMMITTED = f"committed/{_KEY}/{_TOKEN}"
 _RECORD = rf"{_MUTABLE}|(?:control/receipts/{_TOKEN}|{_COMMITTED})\.json"
-_PAYLOAD = rf"(?:candidate/{_TOKEN}|{_COMMITTED})\.tar\.zst"
+_PAYLOAD = rf"(?:candidate/{_TOKEN}|{_COMMITTED})\.tar\.(?:zst|gz)"
 
 
 class Conflict(RuntimeError):
@@ -211,7 +211,8 @@ class Objects:
         if (
             not _positive(generation)
             or not re.fullmatch(_PAYLOAD, source_name)
-            or not re.fullmatch(_COMMITTED + r"\.tar\.zst", name)
+            or source_name.rsplit(".", 1)[-1] != name.rsplit(".", 1)[-1]
+            or not re.fullmatch(_COMMITTED + r"\.tar\.(?:zst|gz)", name)
         ):
             raise ValueError("Invalid cache copy or generation")
         source = _url(source_bucket, source_name)

@@ -27,26 +27,9 @@ vp --version
 
 ## 2. Open your project and sign in
 
-Open a trusted Git project. VP sends the committed branch and can run its build scripts.
+Open a trusted GitHub checkout with a pushed branch and committed `.python-version`, `pyproject.toml` and `uv.lock`. Review the project and its dependencies because their build scripts can run in Cloud Build. Have your administrator set up the [regional runtime profile](runtime-admission.md#operator-setup) for this repository, principal and Google Cloud project.
 
-<details>
-<summary>I want to try a sample project without a GitHub account</summary>
-
-Start outside any Git checkout. If `vp-sample` already exists, choose a fresh directory name. The sample identity stays in this repository.
-
-```sh
-mkdir vp-sample && cd vp-sample &&
-git init -b main &&
-git config user.name "VP Example" &&
-git config user.email "example@example.invalid" &&
-printf '%s\n' 'print("Hello from the worker")' > hello.py &&
-git add hello.py &&
-git commit -m "Add a test program"
-```
-
-Keep this terminal in the project directory. You can remove the sample after step 5.
-
-</details>
+If you only want an SSH test, run `vp cpu --bare --ssh --nat private --plan` outside Git after sign-in. For a project launch, continue in the checkout.
 
 ```sh
 git status
@@ -66,7 +49,7 @@ vp init
 <details>
 <summary>I need a checkout or GitHub access</summary>
 
-A local Git repository with one commit is enough. For a private GitHub repo, install [GitHub CLI](https://cli.github.com/), then replace `OWNER/REPO` and `REPO` below.
+For a private GitHub repository, give the approved cloud builder read access. To obtain a local copy, install [GitHub CLI](https://cli.github.com/), then replace `OWNER/REPO` and `REPO` below.
 
 ```sh
 gh auth login --web --git-protocol https
@@ -88,19 +71,9 @@ If you need a project, follow [Create a project](https://docs.cloud.google.com/r
 </details>
 
 <details>
-<summary>Setup required, missing permissions or an existing Cloud NAT gateway</summary>
+<summary>Setup required or missing permissions</summary>
 
-**On a managed project**, send the failing check and project ID to your administrator. If they provide a gateway, put the following in the repository's `vp.toml`, using its actual region. Update existing sections in place.
-
-```toml
-[gcp]
-regions = ["us-east4"]
-
-[network]
-nat = "existing"
-```
-
-The CLI leaves this gateway in place. If the check says no gateway covers the subnet, confirm the region with your administrator. If you meant to use automatic cleanup, remove the `nat` override.
+On a managed project, send the failing check, project ID and requested region to your administrator. Project launches need a prepared runtime scope, a private subnet with Private Google Access and an IAP route. A missing runtime profile error includes the expected local configuration path.
 
 Interactive `vp init` prepares worker access, enables required services and configures networking. These changes persist. For managed projects, ask the owner to run `vp init` if access is denied. See [worker permissions](../README.md#onboarding-and-permissions) for the exact scope.
 
@@ -113,7 +86,7 @@ vp doctor
 vp cpu --standard --duration 30m --plan
 ```
 
-**Continue when you see `Ranked zones` and the right project, branch and commit.** Commit any edits you want to send and repeat the preview. If the branch is missing, return to your checkout.
+**Continue when you see `Ranked zones` and the right project, branch and commit.** Commit and push any edits you want to send, then repeat the preview. If the branch is missing, return to your checkout.
 
 Review any `!` warning. Stop on `×` or `No eligible zones` and follow the reported fix. For a temporary quota error (429), wait a minute and repeat the check.
 
@@ -134,11 +107,12 @@ If the destination is correct, create it. A new private US bucket can incur stor
 vp init --viper
 ```
 
-Review the generated file, then commit it and check access.
+Review the generated file, commit it and push before launching.
 
 ```sh
 git add viper.toml
 git commit -m "Configure VIPER recovery" -- viper.toml
+git push
 vp doctor viper
 ```
 
@@ -158,7 +132,7 @@ When you see **CPU worker**, keep the **VM name** (the full `vp-cpu-…` value) 
 
 If the shortcut fails, run `vp ssh cpu` locally and retry. **Even if SSH fails, follow step 5.**
 
-On the VM, find your checkout with `ls ~/projects`. Open it with `cd ~/projects/NAME`, replacing `NAME` with the directory shown. Run `python3 hello.py` for the sample. You should see `Hello from the worker`. For a project with a synced uv environment, use `.venv/bin/python` to run your own script.
+On the VM, find your checkout with `ls ~/projects`. Open it with `cd ~/projects/NAME`, replacing `NAME` with the directory shown. Check the interpreter with `.venv/bin/python --version` and the selected commit with `git rev-parse HEAD`.
 
 ## 5. Finish on the launching computer
 

@@ -11,40 +11,6 @@ workspace_uuid() {
     printf '%s-%s-%s-%s-%s\n' "${key:0:8}" "${key:8:4}" "${key:12:4}" "${key:16:4}" "${key:20}"
 }
 
-# Only the two Lean cache binds installed by seed.claim may be removed.
-# Validate the full mount tree first. Never force or lazily detach a busy bind.
-detach_lean_cache() {
-    local tree project cache target dev root extra
-    local seen=" "
-    local -a binds=()
-    tree=$(findmnt -rnR -M "$projects" -o TARGET,MAJ:MIN,FSROOT) || return 1
-    [[ ${tree%% *} == "$projects" ]] || return 1
-    [[ $tree == *$'\n'* ]] || return 0
-    read -r project < "$HOME/tools/vp/launch-project" || return 1
-    [[ $project =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$ ]] || return 1
-    cache=$(lsblk -dnro MAJ:MIN /dev/disk/by-id/google-environment-cache-part1) || return 1
-    [[ $cache =~ ^[0-9]+:[0-9]+$ ]] || return 1
-    [[ $(findmnt -rn -M /mnt/vp-cache -o MAJ:MIN,FSROOT) == "$cache /" ]] || return 1
-    while read -r target dev root extra; do
-        [[ -z $extra && $dev == "$cache" && $(realpath -e "$target") == "$target" ]] || return 1
-        if [[ $target == "$projects/$project/lean/.lake" ]]; then
-            [[ $root == /opt/vp-seed/project-lake ]] || return 1
-        elif [[ $target == "$projects/viper/lean/.lake" ]]; then
-            [[ $root == /opt/vp-seed/viper-lake ]] || return 1
-        else
-            echo "Unexpected workspace mount: $target" >&2
-            return 1
-        fi
-        [[ $seen != *" $target "* ]] || return 1
-        seen+="$target "
-        binds+=("$target")
-    done <<< "${tree#*$'\n'}"
-    for target in "${binds[@]}"; do
-        sudo -n umount -- "$target" || return 1
-    done
-    [[ $(findmnt -rnR -M "$projects" -o TARGET) == "$projects" ]] || return 1
-}
-
 case ${1:-} in
 mount)
     for _ in {1..30}; do [[ -b $device ]] && break; sleep 1; done
@@ -76,8 +42,9 @@ seal)
     shift
     [[ $(realpath "$(findmnt -nro SOURCE -M "$projects")") == "$(realpath "$device")" ]]
     [[ $(sudo -n blkid -s UUID -o value "$device") == "$(workspace_uuid)" ]]
-    detach_lean_cache || {
-        echo "Cannot detach Lean cache safely. Check workspace mounts and stop busy users." >&2
+    # Never detach a foreign mount or hand an incomplete workspace to the publisher.
+    [[ $(findmnt -rnR -M "$projects" -o TARGET) == "$projects" ]] || {
+        echo "Unexpected nested workspace mount. Stop and inspect the workspace." >&2
         exit 1
     }
     # Save through a private writable clone. The public remount rejects busy
@@ -91,7 +58,7 @@ seal)
         shift 4
         exec setpriv --reuid="$uid" --regid="$gid" --init-groups env HOME="$home" USER="$user" "$@"
     ' vp "$HOME" "$(id -u)" "$(id -g)" "$(id -un)" \
-        "PATH=$PATH" "SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-}" VP_HANDOFF=1 \
+        "PATH=$HOME/.local/bin:$PATH:/snap/bin" "SSH_AUTH_SOCK=${SSH_AUTH_SOCK:-}" VP_HANDOFF=1 \
         "VIPER_STAGING_BUCKET=$VIPER_STAGING_BUCKET" "VIPER_HF_REPOSITORY=$VIPER_HF_REPOSITORY" "$@"
     ;;
 unmount)

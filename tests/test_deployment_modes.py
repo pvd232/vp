@@ -26,11 +26,9 @@ class DeploymentModes(unittest.TestCase):
             ),
             patch("vp.environment.artifact_command") as fetch,
             patch("vp.provision.shell_settings") as shell,
-            patch("vp.provision.install_lean") as lean,
             patch("vp.provision.subprocess.run") as run,
         ):
             provision.provision("test", "bucket")
-            lean.assert_called_once()
             shell.assert_called_once()
             fetch.assert_not_called()
             run.assert_not_called()
@@ -59,7 +57,6 @@ class DeploymentModes(unittest.TestCase):
                 patch.object(environment, "artifact_command", return_value=command),
                 patch.object(environment, "fetch_artifacts") as fetch,
                 patch.object(environment, "schedule_catalog") as schedule,
-                patch.object(provision, "install_lean"),
                 patch.object(provision, "shell_settings"),
             ):
                 provision.provision("test", "demo-bucket")
@@ -82,7 +79,6 @@ class DeploymentModes(unittest.TestCase):
                 patch.object(environment, "artifact_command", return_value=command),
                 patch.object(environment, "fetch_artifacts") as fetch,
                 patch.object(environment, "schedule_catalog") as schedule,
-                patch.object(provision, "install_lean"),
                 patch.object(provision, "shell_settings"),
                 patch.object(provision.subprocess, "run") as run,
             ):

@@ -152,9 +152,6 @@ class VpHelpTests(unittest.TestCase):
             ["cpu", "--region", "../us-west4"],
             ["gpu", "--region", "../us-west4"],
             ["spot", "gpu", "--region", "../us-west4", "--json"],
-            ["image", "build", ".", "--region", "../us-west4", "--plan"],
-            ["image", "build", ".", "--region", "../us-west4"],
-            ["image", "build", ".", "--region", "../us"],
         ):
             with self.subTest(args=args):
                 self.assertIn("Expected a location identifier", self.invoke(*args, code=2))
@@ -205,7 +202,7 @@ class VpHelpTests(unittest.TestCase):
             ["cpu"],
             ["gpu", "--duration", "1h"],
             ["nat", "setup"],
-            ["image", "build", "."],
+            ["image", "prune"],
         ):
             help_text = self.invoke(*args, "--help")
             self.assertIn("--plan", help_text)

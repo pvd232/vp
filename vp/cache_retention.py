@@ -7,7 +7,7 @@ import time
 import uuid
 from contextlib import contextmanager
 
-from . import cache_storage, project, seed
+from . import cache_storage, project, runtime_inputs
 from .cache_objects import Conflict
 from .scripts import cache_install
 
@@ -104,13 +104,14 @@ class Registry:
             "boot": boot,
             "revision": manifest["revision"],
             "kind": manifest["kind"],
-            "exact": manifest["exact"],
+            # Keep the stored evidence schema so existing pins retain their IDs.
+            "exact": False,
             "layers": {
-                seed.fingerprint(d["identity"]): seed.fingerprint(d)
+                runtime_inputs.fingerprint(d["identity"]): runtime_inputs.fingerprint(d)
                 for d in manifest["layers"].values()
             },
         }
-        key = seed.fingerprint(evidence)
+        key = runtime_inputs.fingerprint(evidence)
 
         def register(state):
             row = state["runtimes"].setdefault(
@@ -172,7 +173,7 @@ def _layer(registry, bucket, key, digest):
     row, version = registry.store.read(registry.home, path)
     if (
         not row
-        or seed.fingerprint(row["identity"]) != key
+        or runtime_inputs.fingerprint(row["identity"]) != key
         or row["identity"]["scope"] != registry.scope
         or bucket not in row["replicas"]
         or "job" in row
@@ -230,12 +231,13 @@ def validate_rows(rows):
             or evidence["kind"] not in ("cpu", "gpu")
             or type(evidence["exact"]) is not bool
             or not isinstance(evidence["layers"], dict)
-            or len(evidence["layers"]) not in ((1,) if evidence["exact"] else (2, 3, 4))
+            or len(evidence["layers"])
+            not in ((1,) if evidence["exact"] else (2, 3, 4, 5))
             or not all(
                 matches("[a-f0-9]{64}", layer) and matches("[a-f0-9]{64}", digest)
                 for layer, digest in evidence["layers"].items()
             )
-            or seed.fingerprint(evidence) != key
+            or runtime_inputs.fingerprint(evidence) != key
         ):
             raise ValueError("Invalid runtime evidence")
         region = evidence["region"]
@@ -326,7 +328,7 @@ def _detach(registry, bucket, key, item, inventory):
     """Remove the regional locator first, leaving other regions untouched."""
     path = f"control/{key}.json"
     row, version = registry.store.read(registry.home, path)
-    if not row or seed.fingerprint(row["identity"]) != key:
+    if not row or runtime_inputs.fingerprint(row["identity"]) != key:
         raise ValueError("Lost runtime directory record")
     if bucket not in row["replicas"]:
         return
@@ -336,7 +338,12 @@ def _detach(registry, bucket, key, item, inventory):
         not item["files"].keys() <= inventory.keys()
         or version != item["version"]
         or item["files"].get(manifest) != ref["generation"]
-        or set(item["files"]) != {manifest, manifest.removesuffix(".json") + ".tar.zst"}
+        or set(item["files"])
+        != {
+            manifest,
+            manifest.removesuffix(".json")
+            + runtime_inputs.archive_suffix(row["identity"]["layer"]),
+        }
     ):
         raise Conflict("Runtime directory changed before collection")
     del row["replicas"][bucket]
@@ -348,7 +355,9 @@ def _detach(registry, bucket, key, item, inventory):
 def _resume(registry, state, version, bucket):
     """An interrupted delete remains fenced until its immutable receipt is durable."""
     intent = state["pending"]
-    expected = seed.fingerprint({k: v for k, v in intent.items() if k != "id"})[:32]
+    expected = runtime_inputs.fingerprint(
+        {k: v for k, v in intent.items() if k != "id"}
+    )[:32]
     if (
         intent["id"] != expected
         or intent["bucket"] != bucket
@@ -395,7 +404,7 @@ def _resume(registry, state, version, bucket):
     for key, item in intent["targets"].items():
         for name, generation in item["files"].items():
             if not re.fullmatch(
-                rf"committed/{key}/[a-f0-9]{{32}}\.(json|tar\.zst)", name
+                rf"committed/{key}/[a-f0-9]{{32}}\.(json|tar\.(?:zst|gz))", name
             ):
                 raise ValueError("Unexpected deletion target")
             if name in inventory and inventory[name]["generation"] != generation:
@@ -446,7 +455,7 @@ def _sweep(registry, region, apply):
         "targets": report["targets"],
         "soft_delete_seconds": report["soft_delete_seconds"],
     }
-    intent["id"] = seed.fingerprint(intent)[:32]
+    intent["id"] = runtime_inputs.fingerprint(intent)[:32]
     if len(json.dumps(intent).encode()) > 64 * 1024:
         raise ValueError("Collection exceeds the receipt size limit")
     # This CAS competes with every pin, promotion and reader acquisition.

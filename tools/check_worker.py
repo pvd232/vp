@@ -1,4 +1,4 @@
-"""Compare worker setup, discovery, reservations and CPU images with Lean."""
+"""Compare worker setup, discovery, and reservations with Lean."""
 
 import itertools
 import json
@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from tests.test_gcp_setup import PLANNING, Fixture
-from vp import gcp_setup, lifecycle, network, project, worker
+from vp import gcp_setup, lifecycle, network, worker
 from vp.cloud import ApiError
 from vp.ownership import owner_id
 
@@ -161,36 +161,8 @@ def reservations():
             yield [holder(lease) if lease else None, rows], result
 
 
-def images():
-    family = "vp-demo-cpu"
-    flags = list(itertools.product([True, False], repeat=2))
-    for seen in snapshots(flags):
-        items = []
-        outcomes = {None: None}
-        for i, (verified, tools) in enumerate(seen):
-            name = f"{family}-{i:016x}"
-            labels = {"managed-by": "vp", "verified": "yes" if verified else "no"}
-            if tools:
-                labels["tunnel"] = "yes"
-            items.append(
-                {
-                    "name": name,
-                    "selfLink": name,
-                    "family": family,
-                    "labels": labels,
-                    "creationTimestamp": str(9 - i),
-                    "status": "READY",
-                }
-            )
-            outcomes[name] = [verified, tools]
-        for requested in (True, False):
-            cloud = Mock(call=Mock(return_value={"items": items}))
-            link = project.selected(cloud, "demo", with_tunnel=requested)
-            yield [requested, seen], outcomes[link]
-
-
 def check():
-    cases = {fn.__name__: list(fn()) for fn in (setup, inventory, reservations, images)}
+    cases = {fn.__name__: list(fn()) for fn in (setup, inventory, reservations)}
     inputs = {name: [x for x, _ in rows] for name, rows in cases.items()}
     subprocess.run(["lake", "build", "workerCheck"], cwd=ROOT / "lean", check=True)
     response = subprocess.check_output(

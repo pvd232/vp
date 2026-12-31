@@ -1,11 +1,14 @@
 """Produce a source-free Cloud Build request for one immutable cache candidate."""
 
+import base64
 import json
 import re
 import tomllib
+from pathlib import Path
 
-from . import git_access, runtime, worker
+from . import git_access, runtime, runtime_inputs, worker
 from .environment import CACHE_PREFIX
+from .scripts import cache_tools
 
 
 def _repository(origin, revision):
@@ -70,13 +73,35 @@ def recipe(
         r"[a-z0-9][a-z0-9.-]*/[a-z0-9_./-]+@sha256:[a-f0-9]{64}", image
     ):
         raise ValueError("Pin the approved Linux builder image by digest")
+    suffix = runtime_inputs.archive_suffix(layer)
     if not re.fullmatch(CACHE_PREFIX + "[0-9a-f]{40}", bucket) or not re.fullmatch(
-        r"candidate/[0-9a-f]{32}\.tar\.zst", object_name
+        r"candidate/[0-9a-f]{32}" + re.escape(suffix), object_name
     ):
         raise ValueError("Expected a candidate object")
-    inputs = dict(_inputs(source, layer), image=image)
+    # Bootstrap tools come exclusively from the trusted runner. Encode the
+    # script so Cloud Build never interprets its shell variables.
+    tools = layer == "tools"
+    if tools:
+        script = base64.b64encode(Path(cache_tools.__file__).read_bytes()).decode()
+        inputs = {}
+    else:
+        inputs = dict(_inputs(source, layer), image=image)
     steps = []
     for name in ("fetch", "build", "verify", "publish"):
+        if tools and name != "publish":
+            if name == "fetch":
+                args = [
+                    "-I",
+                    "-c",
+                    "import base64,sys;open('tools.py','xb').write(base64.b64decode(sys.argv[1]))",
+                    script,
+                ]
+            else:
+                args = ["-I", "tools.py", name]
+            steps.append(
+                {"id": name, "name": image, "entrypoint": "python3", "args": args}
+            )
+            continue
         payload = (
             {"bucket": bucket, "object": object_name} if name == "publish" else inputs
         )
@@ -103,7 +128,7 @@ def recipe(
         "timeout": "3600s",
         "options": {"logging": "NONE"},
     }
-    if github_secret is not None:
+    if github_secret is not None and not tools:
         if not re.fullmatch(
             r"projects/[a-z0-9-]+/secrets/[A-Za-z0-9_-]+/versions/[1-9][0-9]*",
             github_secret,

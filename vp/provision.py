@@ -1,4 +1,4 @@
-"""Install project-selected Lean targets and immutable workspace inputs."""
+"""Restore immutable workspace inputs after regional runtime verification."""
 
 import hashlib
 import os
@@ -11,46 +11,6 @@ import tempfile
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-
-
-def install_lean(root, config):
-    if __package__:
-        from . import seed
-    else:
-        import seed
-    if seed.claim(root, strict=os.environ.get("VP_REQUIRE_OFFLINE") == "1"):
-        print("VIPER · verified cached project build", flush=True)
-        return
-    builds = []
-    pins = set()
-    for repo, key in (
-        (root.parent / "viper", "viper-lean-targets"),
-        (root, "lean-targets"),
-    ):
-        targets = config.get(key, [])
-        if not targets:
-            continue
-        if not isinstance(targets, list) or any(
-            not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*", target) for target in targets
-        ):
-            raise ValueError(f"Invalid Lake targets in {key}")
-        directory = repo / "lean"
-        pins.add((directory / "lean-toolchain").read_text().strip())
-        builds.append((directory, targets))
-    if not builds:
-        return
-    pin = next(iter(pins))
-    if len(pins) != 1 or not re.fullmatch(r"leanprover/lean4:v\d+\.\d+\.\d+", pin):
-        raise ValueError("Expected matching Lean release pins")
-    script = Path(__file__).parent / "scripts/install_lean.sh"
-    print("VP_STAGE Installing Lean", flush=True)
-    subprocess.run(["bash", script, pin], check=True)
-    os.environ["PATH"] = f"{Path.home()}/.elan/bin:" + os.environ["PATH"]
-    for directory, targets in builds:
-        print(
-            f"VP_STAGE Building Lean targets · {directory.parent.name}", flush=True
-        )
-        subprocess.run(["lake", "build", *targets], cwd=directory, check=True)
 
 
 def inputs(bucket, prefix, owner, workspace):
@@ -178,16 +138,13 @@ def provision(revision, bucket):
         .get("tool", {})
         .get("vp", {})
     )
-    # Regional verification already checked every target with Lake --no-build.
-    if os.environ.get("VP_RUNTIME") != "regional":
-        install_lean(root, config)
     if os.environ.get("VP_SCP") == "1":
         print("VIPER · skipping automatic data downloads for --scp", flush=True)
         shell_settings(root, config)
         return
     gpu = environment.gpu_worker()
     hydrate = config.get("hydrate") is True and not gpu
-    restore = (here.parent / "recovery.tar.gz").is_file()
+    restore = (here.parent / "recovery.json").is_file()
     command = None
     if hydrate or restore or config.get("inputs"):
         command = environment.artifact_command(root, revision, bucket)

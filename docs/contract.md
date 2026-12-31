@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-A researcher can request a private Google Cloud worker from an existing Git checkout, run a locked Python environment and keep work across disposable machines using Git and VIPER. The same commands and defaults apply to every project. Users can request a Desktop Commander session with `--tunnel`. The worker reads its restricted runtime key from the selected Secret Manager project at service startup.
+A researcher can request a private Google Cloud worker from an existing Git checkout, run a locked Python environment and keep work across disposable machines using Git and VIPER. The same commands and defaults apply to every project. Bare workers can request a Desktop Commander session with `--tunnel`. The worker reads its restricted runtime key from the selected Secret Manager project at service startup.
 
 The current candidate covers phases 1 through 6. The [onboarding](onboarding.md), [recovery](recovery.md) and [distribution](distribution.md) checklists link each requirement to its positive and negative tests. Phase 7 defines the independent release conditions. A passing source review alone does not authorize a package release.
 
@@ -19,15 +19,15 @@ The current candidate covers phases 1 through 6. The [onboarding](onboarding.md)
 
 A short name selects the active GitHub owner first, then a unique accessible GitHub repository, then a local checkout. Explicit paths and URLs bypass discovery. An explicit project or a checkout inferred from the current directory selects the same workflow. A bare launch opts out. Neither launch path depends on a project-specific file. Google identity belongs to gcloud, Git identity belongs to Git, dependency versions belong to the committed Python project and lockfile, and artifact storage belongs to VIPER. VP settings only specify the choices the user wants to override.
 
-CPU and GPU use the same source transport. Locked environments distinguish an exact cache hit from a compatible image and an incompatible image. An exact hit attempts an offline synchronization. A requested incompatible image must fail clearly. If only the Ubuntu base changed, automatic CPU selection may use a verified image younger than seven days whose full digest matches the earlier base and current inputs. Explicit builds use the current base. Automatic CPU launches build a missing cache from eligible committed manifests. Plans identify billable builds. Base-image launches and restores skip new builds.
+Project launches require an operator-approved [regional runtime](runtime-admission.md). A pinned system image and verified tools, Python, source and declared Lean layers must match the placement. A plan only reads evidence. A miss may trigger a cloud build or copy before allocation. The worker verifies the selected generations and checks the environment offline. Bare workers do not install project dependencies.
 
-Ordinary launches consume preconfigured infrastructure. They must never grant IAM roles, link billing or modify a shared firewall. Private egress uses the existing ephemeral cleanup workflow unless the operator requires an existing gateway. Deleting a worker must preserve any gateway still needed by another worker. Existing-only mode never assumes ownership.
+Ordinary launches consume preconfigured infrastructure. They must never grant IAM roles, link billing or modify a shared firewall. Project workers use Private Google Access and IAP. Bare workers can request existing or ephemeral NAT. Deleting a worker must preserve any gateway still needed by another worker. Existing-only mode never assumes ownership.
 
 A receipt identifies the worker, time limit, placement, image decision, network policy and connection method. Project receipts also identify the revision and available environment details. Routine setup logs stay out of the receipt. Failures retain enough detail to diagnose the failed step.
 
 ## Review and release
 
-Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery, tunnel reservations and bare CPU image selection with the [Lean model](../lean/Worker.lean). The model checks both worker roles and their bindings, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `vp doctor gcp` on the worker to verify effective inventory and planning access.
+Run `python3 -B tools/check_worker.py` to compare administrator setup, VM discovery and tunnel reservations with the [Lean model](../lean/Worker.lean). The model checks both worker roles and their bindings, requires a complete sequence of inventory pages and treats access failures as errors. It assumes accurate provider responses and image labels. Run `vp doctor gcp` on the worker to verify effective inventory and planning access.
 
 Every active requirement has one review block and a named success and rejection case. Bind all active checks to the same source tree. Retain the baseline, patch digest, exact test commands, results and reviewed Git revision. A failed test, an absent observer or a change in reviewed files invalidates the affected evidence. Record human review separately from machine checks. A change in the contract requires a new review of its affected requirements.
 
@@ -35,7 +35,7 @@ Every active requirement has one review block and a named success and rejection 
 
 **Phase 6 covers distribution and the CLI.** Verify a package name, license and version policy. Include all required scripts, recipes and workflow definitions. Install from a built artifact on Linux and macOS without the source checkout. Verify action-specific help, examples, machine-readable results, preview semantics and exit codes across the command surface.
 
-**Phase 7 covers independent acceptance.** Exercise fresh and administrator-prepared projects under an independent identity. Include public and private Git repositories, new and existing VIPER destinations, CPU and GPU launches, nested launches, image creation and deletion, a real interruption and reconstruction. Test two users sharing a project. Confirm disk and NAT cleanup and verify artifact bytes after retrieval. Record the exact package and environment used. Publish a versioned package only after these conditions and release approval.
+**Phase 7 covers independent acceptance.** Exercise fresh and administrator-prepared projects under an independent identity. Include public and private Git repositories, new and existing VIPER destinations, CPU and GPU launches, nested launches, regional cache fills and reuse, a real interruption and reconstruction. Test two users sharing a project. Confirm disk and NAT cleanup and verify artifact bytes after retrieval. Record the exact package and environment used. Publish a versioned package only after these conditions and release approval.
 
 ## Phase 7 release policy pilot
 

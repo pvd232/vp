@@ -190,7 +190,7 @@ def estimate(req, row, disk_rate, publisher_rate=None):
     compute = None if rate is None else rate * max(60, req.seconds) / 3600
     disk = None
     if disk_rate is not None and not req.machine.startswith("g4-"):
-        size = req.total_disk_gib + (work.workspace_disk_gib or 0)
+        size = req.disk + (work.workspace_disk_gib or 0)
         disk = disk_rate * size * hours / 730
     if work.handoff and work.workspace_disk_gib is None:
         missing.append("workspace_disk_gib")

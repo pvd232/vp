@@ -1,5 +1,6 @@
 """Exercise the submitted recipe and trusted builder without live credentials."""
 
+import base64
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ from unittest.mock import Mock, patch
 
 from vp.cache_recipe import recipe
 from vp.scripts import cache_builder as builder
+from vp.scripts import cache_tools
 from vp.worker import Source
 
 IMAGE = "us-docker.pkg.dev/example/build/runner@sha256:" + "b" * 64
@@ -48,6 +50,25 @@ class CacheRecipeTests(unittest.TestCase):
             "github_secret": SECRET,
         }
         return recipe(**{**config, **changes})
+
+    def test_tools_bootstrap_never_receives_a_checkout_or_git_secret(self):
+        obj = OBJECT.removesuffix("zst") + "gz"
+        request = self.request("tools", source=None, object_name=obj)
+        self.assertNotIn("availableSecrets", request)
+        fetch, build, verify, publish = request["steps"]
+        self.assertEqual(
+            base64.b64decode(fetch["args"][-1]), Path(cache_tools.__file__).read_bytes()
+        )
+        self.assertEqual(build["args"], ["-I", "tools.py", "build"])
+        self.assertEqual(verify["args"], ["-I", "tools.py", "verify"])
+        self.assertEqual(json.loads(publish["args"][-1])["object"], obj)
+        for step in request["steps"]:
+            self.assertEqual(step["name"], IMAGE)
+            self.assertNotIn("secretEnv", step)
+        with self.assertRaises(ValueError):
+            self.request("tools")
+        with self.assertRaises(ValueError):
+            self.request("python", object_name=obj)
 
     def test_pinned_steps_and_secret_boundary(self):
         for layer in ("source", "python", "lean/project-lake"):

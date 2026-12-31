@@ -57,7 +57,7 @@ class SubmittedSave(WorkerCase):
             "handoff": self.stage,
         }
         cloud = Mock(project="demo-project")
-        for resource in ("check_lease", "verify", "verify_cache_disk"):
+        for resource in ("check_lease", "verify"):
             self.enterContext(patch.object(lifecycle.leases, resource))
         for check in ("check_isolation", "verify_gpu", "verify_bucket"):
             self.enterContext(patch.object(regional, check))

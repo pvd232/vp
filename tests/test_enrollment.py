@@ -45,7 +45,7 @@ class Launcher(unittest.TestCase):
             patch("vp.cli.placement", return_value={"ranked": [{"source": "standard"}]})
         )
         self.enterContext(
-            patch("vp.worker.select_image", return_value=(None, None, None))
+            patch("vp.worker.select_image", return_value=(None, None))
         )
         self.enterContext(
             patch(
@@ -107,6 +107,9 @@ class Launcher(unittest.TestCase):
         with (
             patch("vp.worker.checkout", return_value=repo),
             patch("vp.worker.prepare", return_value=source),
+            patch("vp.cache_launch.configured"),
+            patch("vp.runtime.plan", return_value={"layers": {}, "image_id": "42"}),
+            patch("vp.cache_launch.Launch"),
         ):
             self.launch("cpu", str(repo))
             self.path.symlink_to(repo / "gateway.json")

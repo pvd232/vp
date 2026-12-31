@@ -95,7 +95,7 @@ requires coordinated maintenance before further admissions.
 All launchers that share a directory must participate in this protocol.
 Drain older launchers and check existing recovery dependencies before
 enabling maintenance. Pre-existing objects without a verified registration
-are inventory only. An exact image contributes its identity, while only GCS
+are inventory only. The system image contributes its identity, while only GCS
 layers are managed here. Existing image lifecycle rules still apply.
 
 ## Verification

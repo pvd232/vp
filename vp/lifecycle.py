@@ -628,7 +628,6 @@ def checked(cloud, record):
     if not vm:
         raise RuntimeError("VM disappeared. Check vp status before retrying.")
     leases.verify(record, vm, disk, project=cloud.project, owner=owner_id(cloud))
-    leases.verify_cache_disk(cloud, record)
     if "handoff" in record:
         if record["handoff"].get("operation"):
             raise RuntimeError("Regional transfer in progress; retry release")
@@ -796,8 +795,6 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
         record = local(cloud, vm)
         if not record:
             raise RuntimeError("No matching local lease. Check the VM identity.")
-        if record.get("build_source"):
-            raise RuntimeError("Cannot change an image builder's runtime.")
         vm = checked(cloud, record)
         if vm["status"] not in ("RUNNING", "TERMINATED"):
             raise RuntimeError(f"{name} is {vm['status']}. Check vp status.")
@@ -1181,7 +1178,6 @@ def save_before_release(cloud, record, name):
         # A live GPU may have new work. Invalidate the receipt before any retry can fail.
         del stage["empty_save"]
         leases.save(record)
-    leases.verify_cache_disk(cloud, record)
     try:
         if stage:
             regional.check_isolation(cloud, stage)

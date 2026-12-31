@@ -21,60 +21,28 @@ class RuntimeWorker(WorkerCase):
             "experiment/main",
             self.revision,
             "https://github.com/demo/project",
-            self.root / "absent.bundle",
+            self.root / "source",
             {},
             runtime={
                 "kind": "cpu",
-                "exact": False,
                 "revision": self.revision,
                 "region": "asia-east1",
-                "layers": {"source": {}, "python": {}},
+                "layers": {"source": {}, "python": {}, "tools": {}},
             },
         )
 
     def test_network_requires_verified_tools_and_never_falls_back(self):
-        for kind, tools, identity in (
-            ("cpu", "link", "image_id"),
-            ("gpu", "cache_image", "cache_image_id"),
-        ):
+        for kind in ("cpu", "gpu"):
             req = Request(kind, "STANDARD", 3600, nat="auto")
-            selection = {
-                "match": "compatible",
-                tools: "verified",
-                identity: "42",
-                "cache_capable": True,
-            }
-            self.assertEqual(
-                cli.project_network(req, self.source, selection, regional=True).nat,
-                "private",
-            )
-            for missing in (
-                None,
-                {**selection, tools: None},
-                {**selection, identity: None},
-                {**selection, identity: 42},
-                {**selection, identity: "family"},
-                dict(selection, cache_capable=False),
-                dict(selection, match="fallback"),
-                {"match": "exact", tools: "legacy"},
-            ):
-                with self.assertRaisesRegex(ValueError, "offline tools"):
-                    cli.project_network(req, self.source, missing, regional=True)
+            self.assertEqual(cli.project_network(req, self.source).nat, "private")
             for nat in ("existing", "ephemeral"):
-                explicit = replace(req, nat=nat)
-                self.assertIs(
-                    cli.project_network(
-                        explicit, self.source, selection, regional=True
-                    ),
-                    explicit,
-                )
-            self.assertIs(cli.project_network(req, None, None, regional=True), req)
+                with self.assertRaisesRegex(ValueError, "private"):
+                    cli.project_network(replace(req, nat=nat), self.source)
+            self.assertIs(cli.project_network(req, None), req)
 
     def test_only_receipts_cross_iap_even_with_sibling(self):
         with (
             patch.object(worker, "adjacent_viper", return_value=("origin", "pin")),
-            patch.object(worker, "bundle_viper", side_effect=AssertionError),
-            patch.object(worker, "ensure_source_bundle", side_effect=AssertionError),
             tarfile.open(worker.package(self.root, self.source)) as archive,
         ):
             self.assertEqual(archive.getnames(), [*worker.tools(), "runtime.json"])
@@ -84,12 +52,14 @@ class RuntimeWorker(WorkerCase):
 
     def test_mixed_transports_and_changed_revision_fail(self):
         for source in (
-            replace(self.source, fetch_url=self.source.origin),
-            replace(self.source, cached_source={}),
-            replace(self.source, recovery=self.root / "recovery"),
+            replace(self.source, runtime=None),
+            replace(self.source, runtime=dict(self.source.runtime, exact=True)),
+            replace(
+                self.source, runtime=dict(self.source.runtime, layers={"source": {}})
+            ),
             replace(self.source, revision="a" * 40),
         ):
-            with self.assertRaisesRegex(ValueError, "transport"):
+            with self.assertRaisesRegex(ValueError, "manifest"):
                 worker.package(self.root, source)
 
     def test_reject_stale_region_network_and_direct_tunnel_before_ssh(self):
@@ -115,13 +85,11 @@ class RuntimeWorker(WorkerCase):
                         self.root / "absent",
                         self.source,
                         cloud=Mock(),
-                        seed=True,
-                        match="compatible",
                         tunnel=tunnel,
                     )
             run.assert_not_called()
 
-    def test_install_requires_offline_for_both_runtime_routes(self):
+    def test_install_cannot_choose_a_runtime_route(self):
         vm = {
             "name": "vp-cpu-1-2",
             "model": "STANDARD",
@@ -132,23 +100,15 @@ class RuntimeWorker(WorkerCase):
             patch.object(worker.config, "render_for_worker", return_value=""),
             patch.object(worker.progress, "run_setup") as run,
         ):
-            for mode, match in [("exact", "exact"), ("regional", "compatible")]:
-                source = replace(
-                    self.source,
-                    manifests={worker.PROJECT_SEED_MARKER: b"{}"},
-                    runtime=dict(self.source.runtime, exact=mode == "exact"),
-                )
-                worker.install(
-                    (vm, ["ssh"], []),
-                    worker.package(self.root, source),
-                    source,
-                    cloud=Mock(),
-                    seed=True,
-                    match=match,
-                )
-                command = run.call_args.args[0][1]
-                self.assertIn(f"VP_RUNTIME={mode} VP_REQUIRE_OFFLINE=1 ", command)
-                self.assertNotIn("VP_TUNNEL_RESOURCE=", command)
+            worker.install(
+                (vm, ["ssh"], []),
+                worker.package(self.root, self.source),
+                self.source,
+                cloud=Mock(),
+            )
+            command = run.call_args.args[0][1]
+            self.assertNotIn("VP_RUNTIME=", command)
+            self.assertNotIn("VP_TUNNEL_RESOURCE=", command)
 
     def test_install_from_shared_bundle_uses_launch_branch(self):
         """Only the regional downloader is stubbed. Exercise real checkout and provision."""
@@ -183,8 +143,6 @@ else:
             os.environ,
             HOME=str(home),
             PATH=str(home) + os.pathsep + os.environ["PATH"],
-            VP_RUNTIME="regional",
-            VP_REQUIRE_OFFLINE="1",
         )
         result = subprocess.run(
             [
@@ -192,14 +150,12 @@ else:
                 worker.ROOT / "vp/scripts/worker.sh",
                 "",
                 "STANDARD",
-                "1",
                 self.source.name,
                 self.source.branch,
                 self.revision,
                 self.source.origin,
                 "",
                 "",
-                "compatible",
                 "",
             ],
             env=env,

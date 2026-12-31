@@ -5,14 +5,14 @@ import shlex
 import shutil
 import sys
 import tempfile
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from vp import progress, recovery, restore
+from vp import recovery, restore
 from vp.git_access import _github_slug
 from vp.recovery import _git
 
@@ -51,50 +51,6 @@ def _ssh(key):
                 + shlex.quote(str(key))
             )
         yield command
-
-
-def fetch(repo, origin, revision, branch):
-    """Fetch an immutable GitHub commit without user config or forwarded keys."""
-    slug = _github_slug(origin)
-    url = Path("source.url").read_text()
-    if not slug or url not in (
-        f"https://github.com/{slug}.git",
-        f"git@github.com:{slug}.git",
-    ):
-        raise ValueError("GitHub fetch URL differs from launch repository")
-    key = None
-    if url.startswith("git@"):
-        key = Path.home() / ".ssh/vp-save"
-        if key.is_symlink() or not key.is_file() or key.stat().st_mode & 0o077:
-            raise ValueError("Missing or unsafe worker deploy key")
-    env = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(Path.home()),
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_TERMINAL_PROMPT": "0",
-        "GIT_ALLOW_PROTOCOL": "ssh" if key else "https",
-    }
-    with _ssh(key) if key else nullcontext() as command:
-        if command:
-            env["GIT_SSH_COMMAND"] = command
-        progress.run_git(
-            [
-                "git",
-                "-C",
-                repo,
-                "-c",
-                "fetch.fsckObjects=true",
-                "fetch",
-                "--progress",
-                "--no-tags",
-                "--",
-                url,
-                f"{revision}:refs/remotes/origin/{branch}",
-            ],
-            Path(repo) / ".git",
-            env=env,
-        )
 
 
 def _transport(repo, slug, *args):
@@ -378,7 +334,3 @@ class Sync:
             except BaseException:
                 lock.unlink(missing_ok=True)
                 raise
-
-
-if __name__ == "__main__":
-    fetch(*sys.argv[1:])

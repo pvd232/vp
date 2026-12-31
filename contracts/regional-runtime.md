@@ -10,17 +10,11 @@ An ordinary project launch can start offline on a private CPU or GPU. A change t
 
 The approved policy is lazy regional GCS, separate layer identities, cloud-only transfers, indefinite current and pinned retention, and 30 days for superseded runtimes. The storage layout, synchronization protocol and rollout below are proposals. Existing release and recovery guarantees remain in force.
 
-## Starting point
+## Provisioning boundary
 
-Reviewed VP at `be867c9867f964211fe4142e7716c564f4dd4bd7` and VIPER at `97a73b3dfd65dc147853ec8f1d8609d8737bf969`.
-
-| Existing path | Change needed |
-|---|---|
-| [seed.layers](../vp/seed.py) separates Python and Lean inputs. [Project images](../vp/project.py) and [GPU cache disks](../vp/worker.py) already support verified reuse. | Extend these identities and offer regional objects as another way to supply the same environment. Preserve exact image reuse. |
-| [CLI](../vp/cli.py) gates private project launches on exact images and can call [source_cache.stage](../vp/source_cache.py) on the launcher. [Worker setup](../vp/scripts/worker.sh) expects an image seed. | Admit a complete offline manifest. Move archive creation to cloud workers. Reuse the checkout verifier and locked sync. |
-| [Regional handoff](../vp/regional.py), [release](../vp/lifecycle.py) and [private publication](../vp/publisher.py) have different responsibilities. | Keep writable recovery storage separate. Audit launcher publication for local downloads. VIPER remains the artifact authority. |
-
-The Taiwan prototype used a bare Spot L4, direct Python paths and a CUDA matrix product. Two fresh extractions took 32.5 and 32.6 seconds with streamed zstd. Local reuse took about five seconds. A regional hit on a fresh VM still needs extraction. The benchmark buckets were removed. The prototype did not certify locked project startup, Lean or a private HF runtime round trip. HF storage is optional for runtime delivery.
+RC-07 supersedes the original RC-04 seed preference. The earlier dual-path
+implementation remains available at [runtime-ignore-01](https://github.com/pvd232/vp/tree/runtime-ignore-01).
+The [migration checklist](../checklists/RC-07.md) tracks retirement and verification.
 
 ## Layer boundaries
 
@@ -28,7 +22,8 @@ Each immutable descriptor records a schema, layer kind, scope, input fingerprint
 
 | Owner and layer | Identity and invalidation | Startup action |
 |---|---|---|
-| VP system | Immutable image ID, OS and architecture, bootstrap tools, driver compatibility | Verify actual boot image and capabilities. Reuse compatible runtime bytes across image updates only when the declared ABI still matches. |
+| VP system | Immutable image ID, OS and architecture, driver compatibility | Verify the actual boot image and capabilities. |
+| VP tools | Offline tools recipe, platform and pinned builder | Verify the gzip archive before using its Git, curl, rsync, zstd and uv binaries. |
 | VP Python | Committed lock, Python version and ABI, platform, package selection, build backends, uv and recipe versions, CPU or CUDA target | Restore the locked third-party environment. Bind editable sources separately. A changed lock conservatively misses, even if only a Git pin changed. |
 | VP Lean | Per project or VIPER Lean tree, toolchain, dependency manifest, targets, platform and recipe | Reuse each matching build independently. Record when Lean is inapplicable. |
 | VP source | Canonical origin and immutable commits for project, VIPER and any other source dependencies | Verify checkout and committed manifests. Rebuild any source-dependent wheels or extensions against the selected runtime. |
@@ -57,9 +52,9 @@ Coordinate concurrent requests by scope and key with a recoverable lease and gen
 
 ### RC-04 — Admit and start a worker offline
 
-Prefer an already verified compatible exact seed when it satisfies all required layers. Otherwise prepare the regional manifest before paying for compute. On a Spot stockout, recheck the new region before allocation. Verify the actual lease matches the decision. Never attach a stale descriptor. Permit private project startup with either complete path. Preserve explicit image, bare, restore and explicit network behavior. No automatic NAT fallback for a runtime miss. Report unsupported direct worker tunnels explicitly and preserve gateway MCP over IAP.
+Require a verified system image and a complete private regional manifest before project allocation. Recheck scope and placement on a stockout. A restore or transfer uses the same admission policy. Reject unsupported networking and direct project tunnels before allocation. Preserve bare machines and gateway MCP over IAP.
 
-Fetch exact generations with one stream per archive. Hash compressed bytes while extracting zstd into a fresh confined directory with path, link, size and disk checks. Reject unexpected special files, traversal, truncation and decoder errors. Never import, execute or promote unverified content. Promote atomically after validation. Revalidate local reuse against the receipt and file integrity. Run the real offline locked sync, package checks, applicable Lean checks and a synchronized CUDA operation for GPU readiness. No historical snapshot listing or background catalog work on GPU. Record separate build, provisioning, transfer, extraction and readiness timings, identifying overlaps.
+Fetch exact generations with one stream per archive. Hash compressed bytes while extracting gzip for tools or zstd for other layers into a fresh confined directory with path, link, size and disk checks. Reject unexpected special files, traversal, truncation and decoder errors. Never import, execute or promote unverified content. Promote atomically after validation. Revalidate local reuse against the receipt and file integrity. Run the real offline locked sync, package checks, applicable Lean checks and a synchronized CUDA operation for GPU readiness. No historical snapshot listing or background catalog work on GPU. Record separate build, provisioning, transfer, extraction and readiness timings, identifying overlaps.
 
 ### RC-05 — Retain and retire safely
 
@@ -70,6 +65,10 @@ Run collection outside readiness. Serialize deletion against pin, promotion and 
 ### RC-06 — Complete the existing VIPER lifecycle
 
 Keep interactive launches interactive. For a submitted workload, run the requested VIPER entry point. Only release disposable compute after the existing recovery policy confirms durable staged output and necessary source state. A failed seal preserves recoverable state. Hand publication to the existing VIPER offload path on authorized cloud compute. Retry by immutable run identity without duplicate publication. Verify the remote revision, manifest and bytes through VIPER. A failed publication remains pending and recoverable independently of the GPU. VP records the delegated receipt. Runtime eviction cannot delete experiment data.
+
+### RC-07 — Retire legacy project provisioning
+
+Every project launch requires tools, source, Python and the declared Lean layers. Image identity alone cannot authorize a project. Preserve historical pins and receipts for inventory. Reject incompatible old leases before mutation. Revert the complete wheel and matching configuration for rollback. Keep recovery storage independent of runtime storage. See the [acceptance matrix](../checklists/RC-07.md#4-live-acceptance-on-the-same-wheel).
 
 ## Review boundary
 

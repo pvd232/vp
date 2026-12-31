@@ -6,8 +6,6 @@ import io
 import json
 import os
 import runpy
-import shlex
-import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -67,7 +65,7 @@ class WorkerCase(unittest.TestCase):
         self.enterContext(patch.object(preempt, "ROOT", self.root))
         self.enterContext(patch.object(Path, "home", return_value=self.root))
 
-    def _install(self, source, *, compressed=False, transport=None):
+    def _install(self, source, *, recovery_data=None):
         """Run the actual remote command in a temporary HOME with synthetic SSH."""
         home = self.root / "worker"
         home.mkdir()
@@ -78,31 +76,68 @@ class WorkerCase(unittest.TestCase):
             workflow_region="us-west1",
             nat="existing",
         )
-        vm = {"name": "vp-cpu-1-2", "model": "STANDARD"}
+        vm = {
+            "name": "vp-cpu-1-2",
+            "model": "STANDARD",
+            "zone": "us-west1-a",
+            "network": {"private_google_access": True},
+        }
         sudo = """echo "$*" >> "$HOME/sudo.log"
 if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
         for name, command in (("hostname", "echo " + vm["name"]), ("sudo", sudo)):
             path = home / name
             path.write_text("#!/bin/sh\n" + command + "\n")
             path.chmod(0o700)
-        if transport:
-            transport(home)
+        if source:
+            source = replace(
+                source,
+                runtime={
+                    "region": "us-west1",
+                    "kind": "cpu",
+                    "revision": source.revision,
+                    "layers": {"source": {}, "tools": {}, "python": {}},
+                },
+            )
+            frozen = self.root / "source"
+            git(frozen, "branch", "vp-source")
+            git(frozen, "bundle", "create", home / "bundle", "refs/heads/vp-source")
+            if recovery_data:
+                (home / "save").write_bytes(recovery_data)
+            for tool in ("rsync", "uv", "curl", "zstd"):
+                path = home / tool
+                path.write_text('#!/bin/sh\ntest "$1" = --version\n')
+                path.chmod(0o700)
+            (home / "installer.py").write_text("""
+import json, sys
+from pathlib import Path
+from unittest.mock import patch
+home = Path.home()
+infra = home / "tools/vp"
+sys.path.insert(0, str(infra))
+from vp import restore
+action = sys.argv[1]
+if action == "stage":
+    Path("source.bundle").symlink_to(home / "bundle")
+elif action == "verify":
+    from vp import environment
+    environment.report(Path.cwd(), "HEAD", python=True)
+    (home / "verified").touch()
+elif action == "restore":
+    assert (home / "verified").exists()
+    revision = json.loads((infra / "runtime.json").read_text())["revision"]
+    with patch.object(restore.cache_transport, "download", return_value=(home / "save").open("rb")):
+        restore.on_worker(json.loads((infra / "recovery.json").read_text()), revision)
+else:
+    raise AssertionError(action)
+""")
         archive = worker.package(self.root, source)
         with tarfile.open(archive) as payload:
             self.assertIn("vp/nat.yaml", payload.getnames())
             self.assertIn("vp/environment.py", payload.getnames())
             self.assertIn("vp/config.py", payload.getnames())
-            member = "source.bundle.zst" if compressed else "source.bundle"
-            if source and source.fetch_url:
-                self.assertFalse(source.bundle.exists())
-                self.assertNotIn("source.bundle", payload.getnames())
-                self.assertNotIn("source.bundle.zst", payload.getnames())
-                member = "source.url"
-            self.assertEqual(member in payload.getnames(), source is not None)
-            if compressed:
-                self.assertLess(
-                    payload.getmember(member).size, source.bundle.stat().st_size
-                )
+            self.assertEqual("runtime.json" in payload.getnames(), source is not None)
+            self.assertNotIn("source.bundle", payload.getnames())
+            self.assertNotIn("recovery.tar.gz", payload.getnames())
             self.assertFalse(
                 any(
                     "/.git" in name or "config.toml" in name
@@ -116,13 +151,18 @@ if [ "$2" = tee ]; then cat > "$HOME/${3##*/}"; fi"""
                 archive,
                 source,
                 cloud=Mock(settings=settings),
-                seed=False,
-                match="fallback",
             )
         args = run.call_args.args[0]
         self.assertEqual(args[-3:], ["--", "-a", "-T"])
         command = args[1].removeprefix("--command=")
         self.assertNotIn(settings.account, command)
+        if source:
+            command = command.replace(
+                "tar -xf -;",
+                # The macOS system interpreter may predate tomllib.
+                'tar -xf -; cp "$HOME/installer.py" vp/scripts/cache_install.py; '
+                "sed 's|/usr/bin/python3|python3|g' vp/scripts/worker.sh > fixture.sh;",
+            ).replace("bash vp/scripts/worker.sh", "bash fixture.sh")
         if source and source.bucket:
             # Execute the shipped probe with local Python and simulated GCS responses.
             probe = "/usr/bin/python3 -IB vp/preempt.py --check-bucket"
@@ -208,7 +248,7 @@ class GitWorker(WorkerCase):
         self.assertEqual(source.revision, self.revision)
         self.assertEqual(source.bucket, "original-bucket")
         self.assertTrue(source.dirty)
-        self.assertFalse(source.bundle.exists())
+        self.assertFalse((self.root / "source.bundle").exists())
         self.assertEqual(git(self.root / "source", "show", "HEAD:file"), "committed")
 
     def test_nested_checkout_fallback_is_bounded_and_unambiguous(self):
@@ -236,12 +276,8 @@ class GitWorker(WorkerCase):
         self.assertEqual(source.origin, "")
         self.assertEqual(source.bucket, "original-bucket")
         self.assertEqual(source.revision, self.revision)
-        self.assertEqual(
-            git(self.root, "bundle", "list-heads", worker.ensure_source_bundle(source)),
-            self.revision + " refs/heads/main",
-        )
         copy = self.root / "copy"
-        git(self.root, "clone", "-q", "-b", "main", source.bundle, copy)
+        git(self.root, "clone", "-q", "-b", "main", self.root / "source", copy)
         self.assertEqual((copy / "file").read_text(), "committed\n")
         self.assertFalse((copy / "private").exists())
         self.assertNotIn("token", git(copy, "config", "--local", "--list"))
@@ -255,7 +291,7 @@ class GitWorker(WorkerCase):
         )
         self.assertEqual(source.revision, self.revision)
         self.assertFalse(source.dirty)
-        self.assertTrue(worker.ensure_source_bundle(source).is_file())
+        self.assertFalse((self.root / "source.bundle").exists())
 
     def test_github_borrows_matching_objects_but_remote_selects_the_commit(self):
         url = "git@github.com:Team/demo.git"
@@ -293,7 +329,7 @@ class GitWorker(WorkerCase):
             "-q",
             "-b",
             latest.branch,
-            worker.ensure_source_bundle(latest),
+            other / "source",
             "copy",
         )
         self.assertEqual((other / "copy/file").read_text(), "remote change")
@@ -310,135 +346,6 @@ class GitWorker(WorkerCase):
         git(self.repo, "config", "--unset", "remote.origin.promisor")
         (self.root / "Developer/demo/.git").mkdir(parents=True)
         self.assertIsNone(worker._reference("demo", url))
-
-    @unittest.skipUnless(shutil.which("zstd"), "optional zstd unavailable")
-    def test_compressed_transfer_preserves_full_checkout(self):
-        # Repetition beyond Git's deflate window.
-        data = os.urandom(4 * 1024**2) * 2
-        (self.repo / "file").write_bytes(data)
-        git(self.repo, "commit", "-qam", "large file")
-        source = worker.prepare(self.repo, "main", self.root)
-        with (
-            patch("vp.worker.shutil.which", return_value=None),
-            tarfile.open(worker.package(self.root, source)) as payload,
-        ):
-            self.assertIn("source.bundle", payload.getnames())
-        home, result = self._install(source, compressed=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        repo = home / "projects/demo"
-        self.assertEqual((repo / "file").read_bytes(), data)
-        self.assertEqual(git(repo, "rev-parse", "HEAD^"), self.revision)
-
-    def _direct_checkout(self, private):
-        # Keep all network traffic offline. For SSH, let Git invoke the actual
-        # deploy-key command with a test endpoint serving git-upload-pack.
-        origin = "git@github.com:team/demo.git"
-        https = "https://github.com/team/demo.git"
-        git(self.repo, "remote", "add", "origin", origin)
-        source = worker.prepare(self.repo, "main", self.root)
-        git(self.repo, "commit", "-q", "--allow-empty", "-m", "later")
-
-        def transport(home):
-            if private:
-                key = home / ".ssh/vp-save"
-                key.parent.mkdir()
-                key.touch(mode=0o600)
-                tool = home / "ssh"
-                script = f"""
-case "$*" in
-  *StrictHostKeyChecking=yes*IdentitiesOnly=yes*IdentityAgent=none*"$HOME/.ssh/vp-save"*git@github.com*team/demo.git*) ;;
-  *) exit 1 ;;
-esac
-exec git-upload-pack {shlex.quote(str(self.repo))}
-"""
-            else:
-                tool = home / "git"
-                script = f"""
-if [ "$GIT_ALLOW_PROTOCOL" = https ]; then
-    test -z "$GIT_SSH_COMMAND" || exit 1
-    export GIT_ALLOW_PROTOCOL=file
-    exec {shlex.quote(shutil.which("git"))} -c url.{self.repo.as_uri()}.insteadOf={https} "$@"
-fi
-exec {shlex.quote(shutil.which("git"))} "$@"
-"""
-            tool.write_text("#!/bin/sh\n" + script)
-            tool.chmod(0o700)
-
-        with patch.object(worker, "ensure_source_bundle", side_effect=AssertionError):
-            home, result = self._install(
-                replace(source, fetch_url=origin if private else https),
-                transport=transport,
-            )
-        self.assertEqual(result.returncode, 0, result.stderr)
-        repo = home / "projects/demo"
-        self.assertEqual(git(repo, "rev-parse", "HEAD"), self.revision)
-        self.assertEqual(git(repo, "rev-parse", "@{u}"), self.revision)
-        self.assertEqual(git(repo, "config", "--get", "remote.origin.url"), origin)
-        self.assertFalse((home / "tools/vp/source.url").exists())
-
-    def test_public_fetch_pins_history_without_bundle(self):
-        self._direct_checkout(False)
-
-    def test_private_fetch_pins_history_without_bundle(self):
-        self._direct_checkout(True)
-
-    def test_fetch_requires_an_exact_public_or_authenticated_tip(self):
-        origin = "git@github.com:team/demo.git"
-        git(self.repo, "remote", "add", "origin", origin)
-        source = worker.prepare(self.repo, "main", self.root)
-        with (
-            patch("vp.worker.subprocess.run") as request,
-            patch("vp.git_access._probe") as api,
-        ):
-            request.return_value.returncode = 0
-            request.return_value.stdout = b"different\trefs/heads/main\n"
-            self.assertIsNone(worker.fetch_url(source))
-            request.return_value.stdout = (
-                f"{source.revision}\trefs/heads/main\n".encode()
-            )
-            self.assertEqual(
-                worker.fetch_url(source), "https://github.com/team/demo.git"
-            )
-            self.assertEqual(
-                request.call_args.kwargs["env"]["GIT_CONFIG_GLOBAL"], os.devnull
-            )
-            api.assert_not_called()
-            request.return_value.returncode = 128
-            api.return_value = (source.revision, "")
-            self.assertEqual(worker.fetch_url(source), origin)
-            request.side_effect = subprocess.TimeoutExpired("git", 10)
-            self.assertEqual(worker.fetch_url(source), origin)
-            api.return_value = (None, "unknown")
-            self.assertIsNone(worker.fetch_url(source))
-            api.return_value = ("b" * 40, "")
-            self.assertIsNone(worker.fetch_url(source))
-        self.assertFalse(source.bundle.exists())
-        home, result = self._install(source)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            git(home / "projects/demo", "rev-parse", "HEAD"), self.revision
-        )
-
-    def test_fetch_rejects_a_different_repository_before_connecting(self):
-        source = worker.prepare(self.repo, "main", self.root)
-        _, result = self._install(
-            replace(
-                source,
-                origin="git@github.com:team/demo.git",
-                fetch_url="git@github.com:team/another.git",
-            )
-        )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("GitHub fetch URL differs", result.stderr)
-
-    def test_private_fetch_never_uses_an_unrelated_key_or_agent(self):
-        url = "git@github.com:team/demo.git"
-        source = worker.prepare(self.repo, "main", self.root)
-        source = replace(source, origin=url, fetch_url=url)
-        home, result = self._install(source)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Missing or unsafe worker deploy key", result.stderr)
-        self.assertFalse((home / "tools/vp/source.url").exists())
 
     def test_rejects_unsafe_url_tag_and_ambiguous_name(self):
         for value in (
@@ -476,7 +383,9 @@ exec {shlex.quote(shutil.which("git"))} "$@"
             git(repo, "config", "--local", "user.email"), "dana@example.invalid"
         )
         self.assertEqual(git(repo, "remote", "get-url", "origin"), url)
-        self.assertIn("VIPER bucket · gs://original-bucket", result.stdout)
+        self.assertEqual(
+            (home / "tools/vp/launch-bucket").read_text().strip(), "original-bucket"
+        )
         self.assertIn("Automatic saves · every 5 minutes", result.stdout)
         unit = (home / "vp-autosave.service").read_text()
         self.assertIn("User=" + subprocess.check_output(["id", "-un"], text=True), unit)
@@ -498,7 +407,6 @@ exec {shlex.quote(shutil.which("git"))} "$@"
 
     def test_shell_rejects_revision_mismatch_before_setup(self):
         source = worker.prepare(self.repo, None, self.root)
-        worker.ensure_source_bundle(source)
         home, result = self._install(replace(source, revision="0" * 40))
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("differs", result.stderr)
@@ -539,6 +447,7 @@ exec {shlex.quote(shutil.which("git"))} "$@"
         home, result = self._install(replace(source, bucket="private-bucket"))
         self.assertEqual(result.returncode, 0, result.stderr)
         repo = home / "projects/demo"
+        self.assertIn("VIPER bucket · gs://private-bucket", result.stdout)
         self.assertIn("private-bucket", (repo / "viper.toml").read_text())
         self.assertIn("original-bucket", self.config.read_text())
         git(repo, "add", "viper.toml")
@@ -790,23 +699,10 @@ class Workers(unittest.TestCase):
             preempt.wait()
             self.assertIn("last_etag=a", read.call_args.args[0])
 
-    def test_cpu_fallback_and_gpu_image_boundaries(self):
+    def test_bare_launch_has_no_runtime_identity(self):
         cloud = Mock(project="demo-project")
-        source = worker.Source("demo", "main", "a" * 40, "", Path("source.bundle"), {})
-        self.assertEqual(
-            worker.select_image(cloud, "gpu", "auto", source), (None, "", None)
-        )
-        image, rev, details = worker.select_image(cloud, "cpu", "auto", source)
-        self.assertEqual((image, rev, details["match"]), (None, "", "fallback"))
-        self.assertEqual(details["revision"], source.revision)
-        for kind, choice in (
-            ("cpu", "cuda"),
-            ("gpu", "demo"),
-            ("gpu", "ubuntu"),
-            ("cpu", "demo"),
-        ):
-            with self.assertRaises(ValueError):
-                worker.select_image(cloud, kind, choice, source)
+        for kind in ("gpu", "cpu"):
+            self.assertEqual(worker.select_image(cloud, kind, "auto"), (None, None))
         cloud.call.assert_not_called()
 
     def test_plan_status_and_image_without_admission(self):

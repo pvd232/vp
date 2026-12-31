@@ -17,7 +17,7 @@ class TestWorkload(unittest.TestCase):
         self.root = Path(tmp.name)
         self.repo = self.root / "source"
         self.git("init", "-q", str(self.repo))
-        self.source = SimpleNamespace(bundle=self.root / "source.bundle", manifests={})
+        self.source = SimpleNamespace(checkout=self.repo, manifests={})
 
     def git(self, *args):
         return subprocess.check_output(

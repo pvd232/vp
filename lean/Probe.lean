@@ -48,11 +48,10 @@ def request (j : Json) : Except String Request := do
   return ⟨← project.getStr?, ← owner.getStr?, ← name.getStr?⟩
 
 private def lease (j : Json) : Except String Lease := do
-  let [project, owner, name, zone, token, vmId, diskId, repo, build, targetId] ← items j
+  let [project, owner, name, zone, token, vmId, diskId, repo] ← items j
     | throw "lease"
   return ⟨← project.getStr?, ← owner.getStr?, ← name.getStr?, ← zone.getStr?,
-    ← token.getStr?, ← optString vmId, ← optString diskId, ← optString repo,
-    ← optString build, ← optString targetId⟩
+    ← token.getStr?, ← optString vmId, ← optString diskId, ← optString repo⟩
 
 private def attachment (j : Json) : Except String Attachment := do
   let [boot, autoDelete, link, device] ← items j | throw "attachment"
@@ -67,14 +66,10 @@ private def disk (j : Json) : Except String Disk := do
   let [name, diskId, link] ← items j | throw "disk"
   return ⟨← name.getStr?, ← optString diskId, ← link.getStr?⟩
 
-private def target (j : Json) : Except String Target := do
-  let [name, targetId] ← items j | throw "target"
-  return ⟨← name.getStr?, ← optString targetId⟩
-
 /-- Preserve wrong or missing identifiers for the authorization check. -/
 def source (j : Json) : Except String Source := do
-  let [record, machine, boot, extra] ← items j | throw "source"
-  return ⟨← lease record, ← vm machine, ← nullable disk boot, ← nullable target extra⟩
+  let [record, machine, boot] ← items j | throw "source"
+  return ⟨← lease record, ← vm machine, ← nullable disk boot⟩
 
 /-- Consume exactly one four-line frame, including the final newline. -/
 def accept (msg : String) : Except String String := do

@@ -197,7 +197,7 @@ class WorkerAccess(unittest.TestCase):
                 patch.object(network, "setup", side_effect=AssertionError),
                 patch("vp.worker.package"),
                 patch("vp.buckets.ensure") as ensure,
-                patch("vp.worker.select_image", return_value=(None, None, None)),
+                patch("vp.worker.select_image", return_value=(None, None)),
                 patch.dict(
                     launch.__globals__,
                     placement=Mock(return_value={"ranked": [{"source": "standard"}]}),

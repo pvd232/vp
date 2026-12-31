@@ -9,12 +9,13 @@ import signal
 import sys
 import tempfile
 import unittest
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from vp import __version__, lifecycle, onboarding, restore, seed
+from vp import __version__, lifecycle, onboarding, restore, runtime_inputs
+from vp.cache_launch import Launch as REAL_LAUNCH
 from vp.cloud import ApiError
 from vp.config import Settings
 from vp.examples import EXAMPLES
@@ -130,19 +131,28 @@ class ExampleInvocations(unittest.TestCase):
         stub("iap.setup")
         stub("iap.verify")
         stub("pricing.compare", {"machine": "test", "usd_per_hour": {}})
-        stub(
-            "project.selection",
-            {
-                "project": "demo",
-                "revision": REVISION,
-                "image": "Ubuntu",
-                "match": "fallback",
-                "reason": "No cache",
-                "link": None,
-            },
+        self.selection = {
+            "image": "test",
+            "match": "system",
+            "image_id": "1",
+            "reason": "System",
+        }
+        stub("worker.select_image", ("test", self.selection))
+        self.cache = self.enterContext(patch("vp.cache_launch.configured")).return_value
+        self.enterContext(
+            patch(
+                "vp.runtime.plan",
+                return_value={
+                    "image_id": "1",
+                    "image": "test",
+                    "layers": {},
+                    "action": "reuse",
+                    "reason": "test",
+                },
+            )
         )
-        stub("project.build")
-        stub("project.verify_gpu_cache")
+        self.launcher = self.enterContext(patch("vp.cache_launch.Launch"))
+        self.launcher.return_value.admitted.return_value = {"layers": {}}
         image = {
             "name": VALUES["IMAGE_NAME"],
             "family": FAMILY,
@@ -160,7 +170,7 @@ class ExampleInvocations(unittest.TestCase):
             branch="main",
             revision=REVISION,
             origin="",
-            bundle=REPO / "source.bundle",
+            checkout=REPO,
             manifests={
                 "pyproject.toml": b'[project]\nname = "demo"\n',
                 "uv.lock": b"version = 1",
@@ -191,7 +201,6 @@ class ExampleInvocations(unittest.TestCase):
         stub("restore.prepare", (self.restored, self.saved))
         stub("buckets.ensure")
         stub("buckets.run").side_effect = lambda cloud, args: print("{}")
-        stub("worker.fetch_url")
         stub("worker.package")
         stub("worker.install", [])
         net = {"create": False, "subnet": "default", "nat": "shared"}
@@ -252,7 +261,9 @@ class ExampleInvocations(unittest.TestCase):
             return
         if command == "cache":
             self.effects["onboarding.repository"].assert_not_called()
-            self.effects["cache_launch.profile"].assert_called_once_with(self.cloud, words[2])
+            self.effects["cache_launch.profile"].assert_called_once_with(
+                self.cloud, words[2]
+            )
             call = self.effects["cache_retention.run"]
             call.assert_called_once()
             self.assertEqual(call.call_args.args[1], words[1])
@@ -260,11 +271,15 @@ class ExampleInvocations(unittest.TestCase):
         if command == "handoff":
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_called_once_with(
-                gcp_project=words[words.index("--gcp") + 1] if "--gcp" in words else None
+                gcp_project=words[words.index("--gcp") + 1]
+                if "--gcp" in words
+                else None
             )
             return
         if command == "access":
-            self.effects["gcp_setup.worker_is_owner"].assert_called_once_with(self.cloud)
+            self.effects["gcp_setup.worker_is_owner"].assert_called_once_with(
+                self.cloud
+            )
             self.effects["gcp_setup.set_worker_owner"].assert_not_called()
             return
         if "--handoff" in words or (
@@ -275,9 +290,7 @@ class ExampleInvocations(unittest.TestCase):
         else:
             self.assertEqual(self.effects["config.resolve"].call_count, 1)
         self.effects["config.resolve"].assert_any_call(
-            gcp_project=words[words.index("--gcp") + 1]
-            if "--gcp" in words
-            else None,
+            gcp_project=words[words.index("--gcp") + 1] if "--gcp" in words else None,
             repository=None if "--bare" in words else REPO,
             discover=words[:2] != ["doctor", "git"],
         )
@@ -301,7 +314,8 @@ class ExampleInvocations(unittest.TestCase):
             self.assertEqual(args.kind, command)
             for name in ("admin", "plan", "viper", "non_interactive", "json", "push"):
                 self.assertEqual(
-                    getattr(args, name, False), ("--batch" if name == "non_interactive" else "--" + name) in words
+                    getattr(args, name, False),
+                    ("--batch" if name == "non_interactive" else "--" + name) in words,
                 )
             if command == "init":
                 mode = next(
@@ -329,7 +343,10 @@ class ExampleInvocations(unittest.TestCase):
             return
         if command in ("cpu", "gpu", "region", "zone") and words[1:2] == ["list"]:
             self.effects["catalog.show"].assert_called_once_with(
-                self.cloud, command, None if command == "region" else words[2], as_json="--json" in words
+                self.cloud,
+                command,
+                None if command == "region" else words[2],
+                as_json="--json" in words,
             )
             self.effects["leases.admit"].assert_not_called()
             return
@@ -337,9 +354,9 @@ class ExampleInvocations(unittest.TestCase):
             self.effects["pricing.placement"].assert_called_once()
             req = self.effects["pricing.placement"].call_args.args[1]
             self.assertEqual(req.kind, command)
-            default = (
-                "auto" if "--bare" in words and "--tunnel" not in words else "ephemeral"
-            )
+            default = "private"
+            if "--bare" in words:
+                default = "ephemeral" if "--tunnel" in words else "auto"
             self.assertEqual(
                 req.nat,
                 words[words.index("--nat") + 1] if "--nat" in words else default,
@@ -370,7 +387,6 @@ class ExampleInvocations(unittest.TestCase):
                 restore.assert_called_once_with(
                     self.cloud,
                     self.source,
-                    self.effects["worker.prepare"].call_args.args[2],
                     VALUES["SAVE_ID"] if VALUES["SAVE_ID"] in words else "latest",
                 )
                 source = self.restored
@@ -386,7 +402,11 @@ class ExampleInvocations(unittest.TestCase):
                 if source:
                     from vp import buckets
 
-                    source = replace(source, bucket=buckets.default(self.cloud))
+                    source = replace(
+                        source,
+                        bucket=buckets.default(self.cloud),
+                        runtime={"layers": {}},
+                    )
                 self.assertEqual(install.args[2], source)
                 self.assertIs(
                     self.effects["worker.package"].call_args.args[1], install.args[2]
@@ -398,7 +418,7 @@ class ExampleInvocations(unittest.TestCase):
             else:
                 prepare.assert_called_once()
                 if "--plan" in words:
-                    self.effects["worker.fetch_url"].assert_not_called()
+                    self.effects["worker.package"].assert_not_called()
                 self.assertEqual(
                     prepare.call_args.args[:2],
                     (
@@ -425,9 +445,7 @@ class ExampleInvocations(unittest.TestCase):
                 self.cloud, REPO, words[2] if len(words) == 3 else None
             )
         elif command == "save":
-            mode = next(
-                (w for w in words if w in ("hush", "watch", "status")), None
-            )
+            mode = next((w for w in words if w in ("hush", "watch", "status")), None)
             self.effects["lifecycle.save"].assert_called_once_with(
                 [arg for arg in words[1:] if not arg.startswith("--") and arg != mode],
                 dry_run="--plan" in words,
@@ -474,23 +492,8 @@ class ExampleInvocations(unittest.TestCase):
             )
             return
         elif command == "image":
-            if words[1:2] == ["build"]:
-                self.effects["project.build"].assert_called_once()
-                self.assertEqual(
-                    self.effects["project.build"].call_args.kwargs["preview"],
-                    "--plan" in words,
-                )
-            elif words[1:2] == ["verify"]:
-                self.effects["project.verify_gpu_cache"].assert_called_once()
-            elif words[1:3] == ["inspect", "."]:
-                if "--cuda" not in words:
-                    self.effects["project.selection"].assert_called_once()
-            else:
-                self.assertTrue(self.effects["project.inventory"].called)
-            if "." in words:
-                prepare = self.effects["worker.prepare"]
-                prepare.assert_called_once()
-                self.effects["worker.package"].assert_not_called()
+            self.assertTrue(self.effects["project.inventory"].called)
+            self.effects["worker.package"].assert_not_called()
         elif command == "nat":
             if words[1:2] == ["setup"]:
                 if "--plan" in words:
@@ -509,9 +512,15 @@ class ExampleInvocations(unittest.TestCase):
                 words[1],
                 words[words.index("--region") + 1] if "--region" in words else None,
                 "--refresh" in words,
-                machine_type=words[words.index("--machine") + 1] if "--machine" in words else None,
-                accelerator=words[words.index("--gpu") + 1] if "--gpu" in words else None,
-                accelerator_count=int(words[words.index("--count") + 1]) if "--count" in words else None,
+                machine_type=words[words.index("--machine") + 1]
+                if "--machine" in words
+                else None,
+                accelerator=words[words.index("--gpu") + 1]
+                if "--gpu" in words
+                else None,
+                accelerator_count=int(words[words.index("--count") + 1])
+                if "--count" in words
+                else None,
             )
         elif command == "scp":
             self.effects["transfer.existing"].assert_called_once_with(
@@ -520,13 +529,23 @@ class ExampleInvocations(unittest.TestCase):
         elif command == "ssh":
             if "--pair" in words or "--peer" in words:
                 self.effects["peers.pair"].assert_called_once_with(
-                    self.cloud, VALUES["VM_NAME"], enable_shell="--pair" in words,
-                    **({"peer_name": words[words.index("--peer") + 1]} if "--peer" in words else {}),
+                    self.cloud,
+                    VALUES["VM_NAME"],
+                    enable_shell="--pair" in words,
+                    **(
+                        {"peer_name": words[words.index("--peer") + 1]}
+                        if "--peer" in words
+                        else {}
+                    ),
                 )
                 self.effects["lifecycle.refresh"].assert_not_called()
             else:
                 self.effects["lifecycle.refresh"].assert_called_once_with(
-                    self.cloud, words[1], words[2] if len(words) > 2 and not words[2].startswith("--") else None
+                    self.cloud,
+                    words[1],
+                    words[2]
+                    if len(words) > 2 and not words[2].startswith("--")
+                    else None,
                 )
         else:
             self.fail(f"Missing dispatch check for {command}")
@@ -561,7 +580,7 @@ class ExampleInvocations(unittest.TestCase):
                     self.subTest(words=words),
                     patch.object(sys, "argv", [str(CLI), *words]),
                     patch(
-                        "vp.worker.select_image", return_value=(None, "", None)
+                        "vp.worker.select_image", return_value=(None, None)
                     ) as select,
                     redirect_stdout(io.StringIO()) as out,
                     redirect_stderr(io.StringIO()),
@@ -604,17 +623,18 @@ class ExampleInvocations(unittest.TestCase):
     def regional_launch(self, *extra, stale=False, release_error=False):
         from tests.test_cache_install import descriptor
 
-        item = dict(descriptor("source", b"bundle"), build="build-id")
-        self.effects["project.selection"].return_value.update(
-            match="exact", link="test", image_id="1", cache_capable=True
-        )
-        self.source.manifests[seed.MARKER] = b""
+        self.launcher.side_effect = REAL_LAUNCH
+        items = {
+            name: dict(descriptor(name, b"bundle"), build="build-id")
+            for name in ("source", "tools", "python")
+        }
+        item = items["source"]
         identity = item["identity"]
         plan = {
             "image": "test",
             "image_id": "1",
             "scope": identity["scope"],
-            "layers": {"source": {"key": identity["key"]}},
+            "layers": {k: {"key": identity["key"]} for k in items},
         }
         self.enterContext(patch("vp.runtime.plan", return_value=plan))
         cache = self.enterContext(patch("vp.cache_launch.configured")).return_value
@@ -626,7 +646,7 @@ class ExampleInvocations(unittest.TestCase):
             )
         cache.image = identity["image"]
         cache.policy.bucket.return_value = item["bucket"]
-        cache.fill.return_value = item
+        cache.fill.side_effect = lambda *args: items[args[-1]]
         admission = self.effects["leases.admit"]
         lease = admission.return_value
         lease["network"]["private_google_access"] = True
@@ -644,8 +664,10 @@ class ExampleInvocations(unittest.TestCase):
                     "revision": REVISION,
                     "region": "us-east4",
                     "verified": True,
-                    "layers": {"source": identity["key"]},
-                    "fingerprint": "stale" if stale else seed.fingerprint(manifest),
+                    "layers": {k: identity["key"] for k in items},
+                    "fingerprint": "stale"
+                    if stale
+                    else runtime_inputs.fingerprint(manifest),
                 }
             )
 
@@ -653,18 +675,25 @@ class ExampleInvocations(unittest.TestCase):
         self.effects["lifecycle.connection"].return_value = ("host", ["ssh"], [])
         self.effects["leases.release"].side_effect = None
         with (
-            patch("vp.source_cache.stage", side_effect=AssertionError),
-            patch("vp.cache_refresh.schedule", side_effect=AssertionError),
             patch("vp.cache_launch.subprocess.check_output", side_effect=readback),
         ):
             return self.launch_json("cpu", ".", "--ssh", *extra)
 
     def submitted_launch(self):
-        self.enterContext(patch("vp.regional.load", return_value={"repository": "lab/data"}))
+        self.enterContext(
+            patch("vp.regional.load", return_value={"repository": "lab/data"})
+        )
         self.enterContext(patch("vp.regional.check_project"))
         return self.regional_launch(
-            "--json", "--nat", "private", "--handoff", "publisher.json",
-            "--run", "train.py", "--account", "literal",
+            "--json",
+            "--nat",
+            "private",
+            "--handoff",
+            "publisher.json",
+            "--run",
+            "train.py",
+            "--account",
+            "literal",
         )
 
     def test_submission_waits_for_readback(self):
@@ -676,7 +705,9 @@ class ExampleInvocations(unittest.TestCase):
         ):
             result = self.submitted_launch()
         # launch_json appends --json, which also belongs to the script here.
-        self.assertEqual(execute.call_args.args[2], ["train.py", "--account", "literal", "--json"])
+        self.assertEqual(
+            execute.call_args.args[2], ["train.py", "--account", "literal", "--json"]
+        )
         self.effects["lifecycle.manage"].assert_called_once_with(
             self.cloud, "release", VALUES["VM_NAME"]
         )
@@ -684,7 +715,10 @@ class ExampleInvocations(unittest.TestCase):
         self.assertEqual(result["publication"], proof["publication"])
 
     def test_failed_submission_does_not_release_or_rollback(self):
-        with patch("vp.submission.execute", side_effect=RuntimeError("failed")), self.assertRaises(SystemExit):
+        with (
+            patch("vp.submission.execute", side_effect=RuntimeError("failed")),
+            self.assertRaises(SystemExit),
+        ):
             self.submitted_launch()
         self.effects["lifecycle.manage"].assert_not_called()
         self.effects["leases.release"].assert_not_called()
@@ -743,80 +777,24 @@ class ExampleInvocations(unittest.TestCase):
             placement.reset_mock()
         self.effects["leases.admit"].assert_not_called()
 
-    def test_network_follows_resolved_project_and_connection(self):
-        placement = self.effects["pricing.placement"]
-        for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
-            with self.assertRaises(SystemExit):
-                self.launch_json("gpu", *flags, "--nat", "private", "--plan")
-        placement.assert_not_called()
-        for flags in (["--ssh"], ["--bare", "--tunnel", "research"]):
-            self.launch_json("gpu", *flags, "--nat", "auto", "--plan")
-            self.assertEqual(placement.call_args.args[1].nat, "ephemeral")
-        self.effects["onboarding.repository"].return_value = None
+    def test_projects_require_a_regional_profile_and_private_network(self):
         for kind in ("cpu", "gpu"):
-            self.launch_json(kind, "--ssh", "--plan")
-            self.assertEqual(placement.call_args.args[1].nat, "auto")
-        self.effects["config.resolve"].return_value = replace(self.settings, nat="existing")
-        self.launch_json("gpu", "--ssh", "--plan")
-        self.assertEqual(placement.call_args.args[1].nat, "existing")
-
-    def test_private_project_checkout_selects_transport_at_admission(self):
-        files = self.source.manifests
-        pin = "b" * 40
-        url = "https://github.com/example/viper.git"
-        files["pyproject.toml"] += f'dependencies=["viper-provenance @ git+{url}@{pin}"]'.encode()
-        files["uv.lock"] += f"""
-[[package]]
-name="demo"
-source={{editable="."}}
-dependencies=[{{name="viper-provenance"}}]
-[[package]]
-name="viper-provenance"
-source={{git="{url}?rev={pin}#{pin}"}}
-""".encode()
-        files[seed.MARKER] = json.dumps(seed.identity(REPO, REVISION, "demo", files)).encode()
-        source = replace(self.source, origin="https://github.com/example/demo.git")
-        self.effects["worker.prepare"].return_value = source
-        image = "projects/research-lab/global/images/demo"
-        selection = {"match": "exact", "link": image, "image": image, "image_id": "123", "reason": "verified"}
-        self.cloud.call.return_value = {"status": "READY", "id": "123", "architecture": "X86_64"}
-        placement = self.effects["pricing.placement"]
-        net = self.effects["leases.admit"].return_value["network"]
-        with (
-            patch("vp.worker.select_image", return_value=(image, REVISION, selection)),
-            patch("vp.source_cache.stage", return_value={"generation": "1"}) as stage,
-            patch("vp.deploy_keys.provision") as provision,
-        ):
-            preview = self.launch_json("cpu", "--ssh", "--plan")["runtime"]
-            self.assertEqual(preview["layers"]["python"]["action"], "reuse")
-            self.assertEqual(preview["region"], "us-east4")
-            self.cloud.call.assert_called_once_with(
-                "https://compute.googleapis.com/compute/v1/" + image, missing=True
+            self.launch_json(kind, ".", "--plan")
+            self.assertEqual(
+                self.effects["pricing.placement"].call_args.args[1].nat, "private"
             )
-            self.effects["leases.admit"].assert_not_called()
-            self.effects["leases.admit"].return_value["zone"] = "asia-east1-a"
-            self.assertEqual(placement.call_args.args[1].nat, "auto")
-            stage.assert_not_called()
-            net.update(private_google_access=True)
-            receipt = self.launch_json("cpu", "--ssh")
-            self.assertEqual(receipt["runtime"], dict(preview, region="asia-east1"))
-            self.assertTrue(receipt["connect"].endswith(" -- -a"))
-            stage.assert_called_once()
-            provision.assert_not_called()
-            self.effects["worker.fetch_url"].assert_not_called()
-            selected = self.effects["worker.install"].call_args.args[2]
-            self.assertEqual(selected.cached_source, stage.return_value)
-            self.launch_json("cpu", "--ssh", "--nat", "private", "--plan")
-            self.assertEqual(placement.call_args.args[1].nat, "private")
-
-    def test_invalid_private_runtime_blocks_plan_and_admission(self):
-        self.source.manifests[seed.MARKER] = b"{}"
-        del self.source.manifests[".python-version"]
-        selection = {"match": "exact", "link": "image", "image": "image"}
-        with patch("vp.worker.select_image", return_value=("image", REVISION, selection)):
-            for flags in (["--plan"], []):
+            for flags in (
+                ["--nat", "existing"],
+                ["--nat", "ephemeral"],
+                ["--tunnel", "research"],
+            ):
                 with self.subTest(flags=flags), self.assertRaises(SystemExit):
-                    self.launch_json("cpu", "--ssh", "--nat", "private", *flags)
+                    self.launch_json(kind, ".", *flags)
+            with (
+                patch("vp.cache_launch.configured", return_value=None),
+                self.assertRaises(SystemExit),
+            ):
+                self.launch_json(kind, ".")
         self.effects["leases.admit"].assert_not_called()
 
     def test_bare_network_defaults_and_location_overrides(self):
@@ -845,91 +823,13 @@ source={{git="{url}?rev={pin}#{pin}"}}
             ("ephemeral", "us-east4-a", False),
         )
 
-    def test_github_grant_runs_during_install_and_failure_rolls_back(self):
-        from threading import Event
-
-        started, installed = Event(), Event()
-        self.effects["worker.prepare"].return_value = replace(
-            self.source, origin="https://github.com/example/demo.git"
-        )
-
-        def grant(*args, **kwargs):
-            started.set()
-            self.assertTrue(installed.wait(5))
-            raise RuntimeError("grant denied")
-
-        def install(*args, **kwargs):
-            self.assertTrue(started.wait(5))
-            installed.set()
-            return []
-
-        self.effects["worker.install"].side_effect = install
-        self.effects["leases.release"].side_effect = None
-        with (
-            patch("vp.deploy_keys.reap"),
-            patch("vp.deploy_keys.provision", side_effect=grant),
-            self.assertRaises(SystemExit) as error,
-        ):
-            self.launch_json("cpu", ".", "--ssh")
-        self.assertEqual(error.exception.code, 1)
-        self.assertTrue(installed.is_set())
-        self.effects["leases.release"].assert_called_once_with(
-            self.cloud, VALUES["VM_NAME"]
-        )
-        self.effects["lifecycle.connect"].assert_not_called()
-
-    def test_private_fetch_waits_for_grant_and_rolls_back_on_denial(self):
-        url = "git@github.com:example/demo.git"
-        self.effects["worker.prepare"].return_value = replace(self.source, origin=url)
-        self.effects["worker.fetch_url"].return_value = url
-        self.effects["leases.release"].side_effect = None
-        with (
-            patch("vp.deploy_keys.reap"),
-            patch("vp.deploy_keys.provision", side_effect=RuntimeError("denied")),
-            self.assertRaises(SystemExit),
-        ):
-            self.launch_json("cpu", ".", "--ssh")
-        self.effects["worker.install"].assert_not_called()
-        self.effects["leases.release"].assert_called_once_with(
-            self.cloud, VALUES["VM_NAME"]
-        )
-
-    def test_private_google_access_does_not_require_github_connectivity(self):
-        self.launch_json("cpu", "--bare", "--ssh", "--nat", "auto")
-        self.effects["worker.fetch_url"].assert_not_called()
-        self.assertIsNone(self.effects["worker.install"].call_args.args[2])
-
-    def test_packaging_runs_during_placement_but_finishes_before_admission(self):
-        from threading import Event
-
-        started, planned = Event(), Event()
-        original = self.effects["pricing.placement"].side_effect
-
-        def package(*args):
-            started.set()
-            self.assertTrue(planned.wait(5))
-            return Path("/tmp/worker.tar")
-
-        def placement(*args):
-            self.assertTrue(started.wait(5))
-            planned.set()
-            return original(*args)
-
-        self.effects["worker.package"].side_effect = package
-        self.effects["pricing.placement"].side_effect = placement
-        self.launch_json("cpu", ".", "--ssh")
-        self.assertEqual(self.effects["worker.install"].call_args.args[1], Path("/tmp/worker.tar"))
-        self.effects["leases.admit"].assert_called_once()
-
     def test_github_name_precedes_checkout_for_cpu_and_gpu(self):
         url = "git@github.com:owner/viper.git"
         for kind in ("cpu", "gpu"):
             for preview in (True, False):
                 with (
                     self.subTest(kind=kind, preview=preview),
-                    patch(
-                        "vp.git_access.github_project", return_value=url
-                    ) as lookup,
+                    patch("vp.git_access.github_project", return_value=url) as lookup,
                 ):
                     admit = self.effects["leases.admit"]
                     admit.reset_mock()
@@ -1190,47 +1090,6 @@ source={{git="{url}?rev={pin}#{pin}"}}
             self.effects["worker.package"].call_args.args[1].bucket, selected
         )
 
-    def test_automatic_cpu_cache(self):
-        """Build on a miss, refresh placement, and consume the verified image."""
-        name = VALUES["IMAGE_NAME"]
-        miss = {
-            "project": "demo",
-            "revision": REVISION,
-            "expected": name,
-            "link": None,
-            "match": "fallback",
-            "reason": "missing",
-        }
-        hit = dict(miss, match="exact", link="images/" + name, image=name)
-        self.effects["project.selection"].side_effect = [miss, miss, hit]
-        plan = self.launch_json("cpu", "--plan")
-        self.assertEqual(plan["image"], name)
-        self.assertEqual(plan["image_selection"]["match"], "build")
-        self.assertIn("charges", plan["image_selection"]["reason"])
-        self.effects["project.build"].assert_not_called()
-        self.effects["leases.admit"].assert_not_called()
-        self.effects["project.build"].side_effect = lambda *a, **kw: print(
-            "builder output"
-        )
-        result = self.launch_json("cpu", "--nat", "existing")
-        self.effects["project.build"].assert_called_once_with(
-            self.cloud,
-            "demo",
-            self.source.manifests,
-            REVISION,
-            "us-east4",
-            with_tunnel=False,
-            nat="existing",
-            verbose=False,
-        )
-        self.assertEqual(self.effects["pricing.placement"].call_count, 3)
-        self.assertEqual(
-            self.effects["leases.admit"].call_args.args[1].image, hit["link"]
-        )
-        self.assertTrue(self.effects["worker.install"].call_args.kwargs["seed"])
-        self.assertEqual(result["image_selection"]["match"], "exact")
-        self.assertNotIn("tunnel", result)
-
     def running_tunnel_worker(self):
         from vp.ownership import owner_id
 
@@ -1258,7 +1117,9 @@ source={{git="{url}?rev={pin}#{pin}"}}
         with self.assertRaises(SystemExit):
             self.launch_json("cpu", "--tunnel", "demo")
         self.egress.assert_called_once_with(self.cloud, "us-west4", "existing")
-        self.cloud.call.assert_called_once_with("/zones/us-west4-a/instances/" + vm["name"])
+        self.cloud.call.assert_called_once_with(
+            "/zones/us-west4-a/instances/" + vm["name"]
+        )
         self.effects["lifecycle.connection"].assert_not_called()
 
     def test_tunnel_only_attaches_and_repeats_without_relabeling(self):
@@ -1451,7 +1312,7 @@ source={{git="{url}?rev={pin}#{pin}"}}
             tunnel_secret="cpu-secret",
             tunnel_version="2",
         )
-        preview = self.launch_json("cpu", ".", "--tunnel", "--plan")
+        preview = self.launch_json("cpu", "--bare", "--tunnel", "--plan")
         self.assertEqual(preview["tunnel"], "planned")
         self.assertNotIn("cpu-secret", json.dumps(preview))
         self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(
@@ -1461,7 +1322,10 @@ source={{git="{url}?rev={pin}#{pin}"}}
         self.effects["worker.install"].assert_not_called()
         for args, secret in [
             (("cpu", "--bare", "--tunnel"), "cpu-secret"),
-            (("gpu", ".", "--duration", "4h", "--tunnel", "gpu-secret"), "gpu-secret"),
+            (
+                ("gpu", "--bare", "--duration", "4h", "--tunnel", "gpu-secret"),
+                "gpu-secret",
+            ),
         ]:
             with self.subTest(args=args):
                 reference = (
@@ -1485,7 +1349,6 @@ source={{git="{url}?rev={pin}#{pin}"}}
                     self.effects["worker.install"].call_args.kwargs["tunnel"],
                     reference,
                 )
-        self.effects["project.build"].assert_not_called()
 
     def test_default_gpu_pool_skips_reserved_slot_before_admission(self):
         self.effects["config.resolve"].return_value = replace(
@@ -1496,26 +1359,41 @@ source={{git="{url}?rev={pin}#{pin}"}}
             for name in ("gpu-first", "gpu-second")
         )
         self.cloud.call.side_effect = [
-            {"items": {"zones/us-east4-a": {"instances": [
-                {"name": "vp-gpu-1-2", "id": "42", "labels": {
-                    "vp-tunnel": tunnel_label(first)
-                }}
-            ]}}},
+            {
+                "items": {
+                    "zones/us-east4-a": {
+                        "instances": [
+                            {
+                                "name": "vp-gpu-1-2",
+                                "id": "42",
+                                "labels": {"vp-tunnel": tunnel_label(first)},
+                            }
+                        ]
+                    }
+                }
+            },
             {},
         ]
         self.assertEqual(
-            self.launch_json("gpu", ".", "--tunnel", "--plan")["tunnel"], "planned"
+            self.launch_json("gpu", "--bare", "--tunnel", "--plan")["tunnel"], "planned"
         )
-        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(self.cloud, second)
+        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(
+            self.cloud, second
+        )
         self.effects["leases.admit"].assert_not_called()
         self.effects["worker.install"].assert_not_called()
         self.assertEqual(self.cloud.call.call_count, 2)
         self.cloud.call.reset_mock()
         self.effects["gcp_setup.check_tunnel_secret"].reset_mock()
         self.assertEqual(
-            self.launch_json("gpu", ".", "--tunnel", "gpu-first", "--plan")["tunnel"], "planned"
+            self.launch_json("gpu", "--bare", "--tunnel", "gpu-first", "--plan")[
+                "tunnel"
+            ],
+            "planned",
         )
-        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(self.cloud, first)
+        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once_with(
+            self.cloud, first
+        )
         self.cloud.call.assert_not_called()
 
     def tunnel_policy(self):
@@ -1565,7 +1443,7 @@ source={{git="{url}?rev={pin}#{pin}"}}
 
         with patch("vp.network.subprocess.run", side_effect=grant) as run:
             for _ in range(2):
-                self.launch_json("cpu", ".", "--tunnel", secret)
+                self.launch_json("cpu", "--bare", "--tunnel", secret)
             run.assert_called_once()
         calls = self.cloud.call.call_args_list
         for i in (1, 2, 5):
@@ -1595,9 +1473,9 @@ source={{git="{url}?rev={pin}#{pin}"}}
                 ) as run,
                 self.assertRaises(SystemExit),
             ):
-                self.launch_json("cpu", ".", "--tunnel", "demo-personal")
+                self.launch_json("cpu", "--bare", "--tunnel", "demo-personal")
             run.assert_called_once()
-            for task in ("project.build", "leases.admit", "worker.install"):
+            for task in ("leases.admit", "worker.install"):
                 self.effects[task].assert_not_called()
 
     def test_tunnel_checkout_cannot_redirect_worker(self):
@@ -1636,73 +1514,6 @@ source={{git="{url}?rev={pin}#{pin}"}}
         )
         self.effects["worker.install"].assert_not_called()
         self.effects["lifecycle.connect"].assert_not_called()
-
-    def test_tunnel_image_build_failure_precedes_admission(self):
-        self.cloud.call.side_effect = [{}, self.tunnel_policy()]
-        self.effects["project.selection"].return_value = {
-            "project": "demo",
-            "expected": VALUES["IMAGE_NAME"],
-            "revision": REVISION,
-            "link": None,
-            "match": "fallback",
-            "reason": "missing",
-        }
-        self.effects["project.build"].side_effect = RuntimeError(
-            "offline verification failed"
-        )
-        with self.assertRaises(SystemExit):
-            self.launch_json("cpu", ".", "--tunnel", "terminal")
-        self.assertTrue(self.effects["project.build"].call_args.kwargs["with_tunnel"])
-        self.effects["leases.admit"].assert_not_called()
-        self.effects["worker.install"].assert_not_called()
-
-    def test_auto_cache_opt_out_and_restore(self):
-        self.effects["project.selection"].return_value = {
-            "project": "demo",
-            "expected": VALUES["IMAGE_NAME"],
-            "revision": REVISION,
-            "link": None,
-            "match": "fallback",
-            "reason": "missing",
-        }
-        for cmd in [
-            ("cpu", "--image", "ubuntu"),
-            ("cpu", "--bare"),
-            ("cpu", "--restore"),
-            ("gpu", "--duration", "1h"),
-        ]:
-            with self.subTest(cmd=cmd):
-                self.launch_json(*cmd)
-        self.effects["project.build"].assert_not_called()
-
-    def test_cache_policy_reaches_installer_and_receipt(self):
-        """Implicit and explicit checkouts receive the same image decision."""
-        for match in ("compatible", "exact", "fallback"):
-            details = {
-                "match": match,
-                "revision": REVISION,
-                "reason": "test",
-                "link": None if match == "fallback" else "image",
-            }
-            self.effects["project.selection"].return_value = details
-            for target in ([], ["."]):
-                with (
-                    self.subTest(match=match, target=target),
-                    patch.object(
-                        sys,
-                        "argv",
-                        [str(CLI), "cpu", *target, "--branch", "main", "--json"],
-                    ),
-                    redirect_stdout(io.StringIO()) as out,
-                    redirect_stderr(io.StringIO()),
-                ):
-                    runpy.run_path(str(CLI), run_name="__main__")
-                    result = json.loads(out.getvalue())
-                    self.assertEqual(result["image_selection"], details)
-                    self.assertEqual(result["revision"], REVISION)
-                    install = self.effects["worker.install"].call_args
-                    self.assertEqual(install.kwargs["match"], match)
-                    self.assertEqual(install.kwargs["seed"], match != "fallback")
 
     def test_launch_outside_git_uses_bare_worker(self):
         """A missing checkout never creates an implicit project."""
@@ -1745,7 +1556,13 @@ source={{git="{url}?rev={pin}#{pin}"}}
         for kind, machine, flags, gpu, count in (
             ("cpu", "e2-standard-8", ["--zone", "us-west4-a"], None, 1),
             ("gpu", "a3-highgpu-1g", ["--region", "us-central1"], None, 1),
-            ("gpu", "n1-standard-8", ["--gpu", "nvidia-tesla-t4", "--count", "2"], "nvidia-tesla-t4", 2),
+            (
+                "gpu",
+                "n1-standard-8",
+                ["--gpu", "nvidia-tesla-t4", "--count", "2"],
+                "nvidia-tesla-t4",
+                2,
+            ),
         ):
             with self.subTest(machine=machine):
                 self.launch_json(kind, "--plan", "--machine", machine, *flags)
@@ -1754,7 +1571,9 @@ source={{git="{url}?rev={pin}#{pin}"}}
                 self.assertEqual((req.kind, req.machine), (kind, machine))
                 self.assertEqual((req.accelerator, req.accelerator_count), (gpu, count))
                 self.assertEqual(req.zone, "us-west4-a" if "--zone" in flags else None)
-                self.assertEqual(req.region, "us-central1" if "--region" in flags else None)
+                self.assertEqual(
+                    req.region, "us-central1" if "--region" in flags else None
+                )
                 self.effects["leases.admit"].assert_not_called()
                 self.effects["worker.package"].assert_not_called()
 
@@ -1965,26 +1784,15 @@ source={{git="{url}?rev={pin}#{pin}"}}
                 )
             else:
                 self.effects["worker.prepare"].return_value = self.source
-            image = nullcontext()
-            plan = nullcontext()
-            if "--run" in words:
-                link = "projects/test/global/images/demo"
-                selection = {
-                    "match": "exact", "cache_capable": True, "image_id": "1",
-                    "link": link, "image": link, "reason": "Verified image",
-                }
-                plan = patch("vp.runtime.plan", return_value={"layers": {}, "action": "reuse", "reason": "test"})
-                if words[0] == "gpu":
-                    selection.update(cache_image=link, cache_image_id="2", cache_disk_gib=40)
-                image = patch("vp.worker.select_image", return_value=(link, REVISION, selection))
             with (
                 self.subTest(command=command),
-                image,
-                plan,
-                patch("vp.cache_launch.configured", return_value=True if "--run" in words else None),
-                patch("vp.cache_launch.Launch"),
-                patch("vp.regional.manage", side_effect=lambda *_: print("{}")) as manage,
-                patch("vp.regional.load", return_value={"disk_gib": 120, "repository": "lab/results"}) as handoff,
+                patch(
+                    "vp.regional.manage", side_effect=lambda *_: print("{}")
+                ) as manage,
+                patch(
+                    "vp.regional.load",
+                    return_value={"disk_gib": 120, "repository": "lab/results"},
+                ) as handoff,
                 patch("vp.regional.check_isolation") as isolation,
                 patch.object(sys, "argv", ["vp", *words]),
                 redirect_stdout(out),

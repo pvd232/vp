@@ -2,7 +2,7 @@
 
 import unittest
 
-from vp import seed
+from vp import runtime_inputs
 from vp.cache_retention import validate_rows
 
 
@@ -26,7 +26,7 @@ def record(region="us-central1", revision="a"):
 
 
 def inventory(*rows):
-    return {seed.fingerprint(row["evidence"]): row for row in rows}
+    return {runtime_inputs.fingerprint(row["evidence"]): row for row in rows}
 
 
 class RetentionValidation(unittest.TestCase):
@@ -81,5 +81,5 @@ class RetentionValidation(unittest.TestCase):
 
     def test_both_lean_workspaces(self):
         row = record()
-        row["evidence"].update(exact=False, layers={c * 64: c * 64 for c in "abcd"})
+        row["evidence"].update(exact=False, layers={c * 64: c * 64 for c in "abcde"})
         validate_rows(inventory(row))

@@ -22,7 +22,7 @@ descriptor = cache.fill(source, request, selection, zone, "python", pinned=diges
 ```
 
 Omit `pinned` for the first build. Pass the expected archive SHA-256 for a
-replay. Select `source`, `python`, `lean/project-lake` or `lean/viper-lake`
+replay. Select `tools`, `source`, `python`, `lean/project-lake` or `lean/viper-lake`
 separately. System images and VIPER data retain their existing owners. A
 source edit can reuse Python and still require a new Git bundle. The storage
 key binds the RC-01 layer key, layer type, scope, schema and builder image

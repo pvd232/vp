@@ -211,4 +211,4 @@ class Onboarding(unittest.TestCase):
         ):
             parser, args = self.cli["parse_cli"](["image", "inspect", name])
             self.cli["dispatch"](parser, args)
-            self.assertEqual(run.call_args.args[1].project, name)
+            self.assertEqual(run.call_args.args[1].name, name)

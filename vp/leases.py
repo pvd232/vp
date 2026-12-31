@@ -22,7 +22,7 @@ STATE = Path.home() / ".local/state/vp/leases"
 NOTICE_SECONDS = 120
 IMAGES = {
     "cpu": "projects/ubuntu-os-cloud/global/images/family/ubuntu-2404-lts-amd64",
-    "gpu": "projects/deeplearning-platform-release/global/images/common-cu129-ubuntu-2404-nvidia-580-v20261208",
+    "gpu": "projects/deeplearning-platform-release/global/images/family/common-cu129-ubuntu-2404-nvidia-580",
 }
 
 
@@ -142,39 +142,8 @@ def insert_body(
         pass
     else:
         body["labels"]["vp-parent"] = parent
-    if req.build_source or req.test_image:
-        # Setup machines only need public packages. Give them no cloud identity.
-        del body["serviceAccounts"]
-    elif not service_account:
+    if not service_account:
         raise ValueError("Configure a worker service account before provisioning.")
-    if req.build_source:
-        body["disks"].append(
-            {
-                "boot": False,
-                "deviceName": "image-target",
-                "autoDelete": True,
-                "initializeParams": {
-                    **body["disks"][0]["initializeParams"],
-                    "diskName": name + "-target",
-                    "sourceImage": req.build_source,
-                },
-            }
-        )
-    if req.cache_image:
-        body["disks"].append(
-            {
-                "boot": False,
-                "deviceName": "environment-cache",
-                "mode": "READ_WRITE",
-                "autoDelete": True,
-                "initializeParams": {
-                    **body["disks"][0]["initializeParams"],
-                    "diskName": name + "-cache",
-                    "diskSizeGb": str(req.cache_disk_gib),
-                    "sourceImage": req.cache_image,
-                },
-            }
-        )
     if req.accelerator:
         body["guestAccelerators"] = [
             {
@@ -214,6 +183,8 @@ def check_lease(record, name, *, project, owner):
         or record.get("owner") != owner
     ):
         raise RuntimeError("Wrong lease for this project and account")
+    if record.get("cache_image") or record.get("build_source") or record.get("test_image"):
+        raise RuntimeError("Drain this older lease with the VP version that created it")
 
 
 def matches_resource(resource, name, expected_id):
@@ -231,60 +202,6 @@ def matches_resource(resource, name, expected_id):
 def _image_path(url):
     """Canonical project/image resource name, independent of API URL spelling."""
     return re.sub(r"^https://[^/]+/compute/v1/", "", url)
-
-
-def cache_image_identity(cloud, req):
-    """Admit only a ready, verified, project-owned image of the expected size/ID."""
-    from . import project
-
-    path = _image_path(req.cache_image)
-    prefix = f"projects/{cloud.project}/global/images/"
-    if not path.startswith(prefix):
-        raise ValueError("Environment cache image must belong to the active project")
-    name = path.removeprefix(prefix)
-    image = cloud.call("/global/images/" + name, missing=True)
-    if (
-        not project.matches(image)
-        or image.get("name") != name
-        or image["labels"].get("verified") != "yes"
-        or image["labels"].get("environment-cache") != "yes"
-        or _image_path(image.get("selfLink", "")) != path
-        or not matches_resource(image, name, image.get("id"))
-        or req.cache_image_id is not None
-        and image["id"] != req.cache_image_id
-        or not str(image.get("diskSizeGb", "")).isdecimal()
-        or int(image["diskSizeGb"]) > req.cache_disk_gib
-    ):
-        raise RuntimeError(
-            "Environment cache image is unverified, replaced or too large"
-        )
-    return image["id"]
-
-
-def cache_disk_name(record):
-    """The provider chooses the secondary disk name during regional admission."""
-    name = record["name"]
-    disk = record.get("cache_disk_name", name + "-cache")
-    if disk not in (name + "-cache", name + "-1"):
-        raise RuntimeError("Unexpected cache disk name in lease")
-    return disk
-
-
-def verify_cache_disk(cloud, record, *, origin=False):
-    """Verify the pinned, attached disposable cache disk before acting on its VM."""
-    if not record.get("cache_image"):
-        return
-    name = cache_disk_name(record)
-    disk = cloud.call(f"/zones/{record['zone']}/disks/{name}", missing=True)
-    if not matches_resource(disk, name, record.get("cache_disk_id")):
-        raise RuntimeError("Environment cache disk was replaced or disappeared")
-    if origin and (
-        disk.get("sourceImageId") != record["cache_image_id"]
-        or _image_path(disk.get("sourceImage", ""))
-        != _image_path(record["cache_image"])
-        or str(disk.get("sizeGb")) != str(record["cache_disk_gib"])
-    ):
-        raise RuntimeError("Granted environment cache disk differs from request")
 
 
 def _attached(attachment, source, *, boot):
@@ -322,37 +239,15 @@ def verify(record, vm, disk, *, project, owner):
         or not _nonblank(link)
         or not isinstance(attachments, list)
         or len(attachments)
-        != (2 if record.get("build_source") or record.get("cache_image") else 1)
-        + int(attached)
+        != 1 + int(attached)
         or not _attached(attachments[0], link, boot=True)
     ):
         raise RuntimeError("Instance or disk identity changed, refusing to act")
     if attached:
         regional.check_attachment(stage, attachments[-1])
-    if record.get("build_source"):
-        extra = attachments[1]
-        if (
-            not _attached(extra, link + "-target", boot=False)
-            or extra.get("deviceName") != "image-target"
-        ):
-            raise RuntimeError("Image target changed, refusing to act")
-    if record.get("cache_image"):
-        extra = attachments[1]
-        if (
-            not _attached(
-                extra, link + cache_disk_name(record).removeprefix(name), boot=False
-            )
-            or extra.get("deviceName") != "environment-cache"
-            or extra.get("mode", "READ_WRITE") != "READ_WRITE"
-        ):
-            raise RuntimeError("Environment cache attachment changed, refusing to act")
 
 
 def _vm_label(record):
-    if record.get("build_source"):
-        return "temporary image builder"
-    if record.get("test_image"):
-        return "temporary image verifier"
     return role(record["name"]).upper() + " worker"
 
 
@@ -379,11 +274,6 @@ def release(cloud, name, *, require_absent=False):
     vm, disk = release_resources()
     if vm:
         verify(record, vm, disk, project=cloud.project, owner=owner)
-        if record.get("build_source"):
-            target = cloud.call(f"{scope}/disks/{name}-target")
-            if not matches_resource(target, name + "-target", record.get("target_id")):
-                raise RuntimeError("Image target disk was replaced")
-        verify_cache_disk(cloud, record)
         if "handoff" in record and not record["handoff"].get("detached"):
             regional.verify_gpu(cloud, record, vm)
         progress.stage(f"Deleting {_vm_label(record)} in {record['zone']}")
@@ -400,14 +290,6 @@ def release(cloud, name, *, require_absent=False):
             progress.stage("Waiting for VM removal")
         elif disk:
             progress.stage("Waiting for boot disk removal")
-        elif record.get("build_source") and cloud.call(
-            f"{scope}/disks/{name}-target", missing=True
-        ):
-            progress.stage("Waiting for image disk removal")
-        elif record.get("cache_image") and cloud.call(
-            f"{scope}/disks/{cache_disk_name(record)}", missing=True
-        ):
-            progress.stage("Waiting for environment cache disk removal")
         else:
             if record.get("github_deploy_key"):
                 from . import deploy_keys
@@ -468,17 +350,13 @@ def regional_body(body, zones, eligible):
     }
 
 
-def regional_resources(cloud, name, zones, *, cache):
+def regional_resources(cloud, name, zones):
     """Check every possible zone, including any excluded by placement advice."""
 
     def inspect(zone):
         scope = "/zones/" + zone
         vm, disk = resources(cloud, scope, name)
-        extra = cloud.call(f"{scope}/disks/{name}-1", missing=True) if cache else None
-        legacy = (
-            cloud.call(f"{scope}/disks/{name}-cache", missing=True) if cache else None
-        )
-        return zone, (vm, disk, extra, legacy)
+        return zone, (vm, disk)
 
     with ThreadPoolExecutor(max_workers=min(len(zones), 8)) as pool:
         return {zone: row for zone, row in pool.map(inspect, zones) if any(row)}
@@ -495,7 +373,7 @@ def regional_insert(cloud, req, region, candidates, record, attempt, body):
     ):
         raise RuntimeError("Regional zone inventory changed")
     name = record["name"]
-    if regional_resources(cloud, name, zones, cache=bool(req.cache_image)):
+    if regional_resources(cloud, name, zones):
         raise RuntimeError("Unexpected existing regional VM or disk")
     scope = "/regions/" + region
     attempt.update(scope=scope, zones=zones, eligible_zones=sorted(eligible))
@@ -515,7 +393,7 @@ def regional_insert(cloud, req, region, candidates, record, attempt, body):
         attempt["operation"] = op["name"]
         save(record)
         terminal = cloud.wait(scope, op)
-    present = regional_resources(cloud, name, zones, cache=bool(req.cache_image))
+    present = regional_resources(cloud, name, zones)
     if terminal.get("error"):
         if present:
             raise RuntimeError(f"Partial regional allocation for {name}. No fallback.")
@@ -528,21 +406,17 @@ def regional_insert(cloud, req, region, candidates, record, attempt, body):
         raise RuntimeError(
             f"Regional allocation for {name} is not unique. No fallback."
         )
-    zone, (vm, disk, extra, legacy) = next(iter(present.items()))
+    zone, (vm, disk) = next(iter(present.items()))
     if (
         zone not in eligible
         or not vm
         or not disk
-        or legacy
-        or (req.cache_image and not extra)
     ):
         raise RuntimeError(
             f"Regional allocation for {name} differs from request. No fallback."
         )
     attempt["placement"] = next(row for row in candidates if row["zone"] == zone)
     record["zone"] = zone
-    if req.cache_image:
-        record["cache_disk_name"] = name + "-1"
     save(record)
     return zone
 
@@ -552,8 +426,10 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
     lease = uuid.uuid4().hex
     if report.get("project") != cloud.project:
         raise RuntimeError("Placement belongs to a different project.")
-    if not (req.build_source or req.test_image or cloud.service_account):
+    if not cloud.service_account:
         raise ValueError("Configure a worker service account before provisioning.")
+    if report.get("code_project") and (not prepare or not report.get("runtime", {}).get("image_id")):
+        raise ValueError("Project admission requires a pinned regional runtime")
     prefix = f"vp-{req.kind}"
     name = f"{prefix}-{int(time.time())}-{secrets.randbits(48)}"
     record = {
@@ -566,14 +442,11 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
         "seconds": req.seconds,
         "machine": req.machine,
         "image": req.image or IMAGES[req.kind],
-        "build_source": req.build_source,
         "nat": req.nat,
     }
     if "handoff" in report:
         if (
             (req.kind != "gpu" and not (req.kind == "cpu" and report.get("submitted")))
-            or req.test_image
-            or req.build_source
             or not re.fullmatch(
                 r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}", report.get("code_project", "")
             )
@@ -587,15 +460,6 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
             record["handoff"]["submitted"] = True
         if "publisher_network" in report:
             record["handoff"]["publisher_network"] = report["publisher_network"]
-    if req.test_image:
-        record["test_image"] = True
-    if req.cache_image:
-        record.update(
-            cache_image=req.cache_image,
-            cache_disk_gib=req.cache_disk_gib,
-            cache_image_id=cache_image_identity(cloud, req),
-            cache_device="environment-cache",
-        )
     # Placement refresh replaces the report, but must preserve the boot image pin.
     image_id = report.get("runtime", {}).get("image_id")
     tunnel_label = report.get("tunnel_label")
@@ -634,8 +498,6 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
         gateway = network.ensure(cloud, region, req.nat)
         if any(resources(cloud, scope, name)):
             raise RuntimeError("Unexpected existing VM or boot disk")
-        if req.cache_image and cloud.call(f"{scope}/disks/{name}-cache", missing=True):
-            raise RuntimeError("Unexpected existing environment cache disk")
         if time.time() - candidate["checked_at"] >= advisor.ADVICE_TTL:
             refreshes += 1
             if refreshes > 3:
@@ -732,10 +594,6 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
                 raise RuntimeError(error_message(terminal["error"]))
             if any(resources(cloud, scope, name)):
                 raise RuntimeError(f"Partial allocation for {name}. No fallback.")
-            if req.cache_image and cloud.call(
-                f"{scope}/disks/{name}-cache", missing=True
-            ):
-                raise RuntimeError(f"Partial cache allocation for {name}. No fallback.")
             if "handoff" in record and cloud.call(
                 f"{scope}/disks/{name}-work", missing=True
             ):
@@ -757,21 +615,10 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
             regional.disk_info(cloud, record, capture=True)
             save(record)
         verify(record, vm, disk, project=cloud.project, owner=record["owner"])
-        if req.build_source:
-            record["target_id"] = cloud.call(f"{scope}/disks/{name}-target")["id"]
-        if req.cache_image:
-            disk_name = cache_disk_name(record)
-            cache = cloud.call(f"{scope}/disks/{disk_name}", missing=True)
-            if not isinstance(cache, dict) or not matches_resource(
-                cache, disk_name, cache.get("id")
-            ):
-                raise RuntimeError("Environment cache disk identity unavailable")
-            record["cache_disk_id"] = cache["id"]
         record["status"] = "allocated"
         attempt["status"] = "allocated"
         save(record)
         try:
-            verify_cache_disk(cloud, record, origin=True)
             if "handoff" in record:
                 regional.verify_gpu(cloud, record, vm)
             if (

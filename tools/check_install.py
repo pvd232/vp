@@ -37,16 +37,13 @@ REQUIRED = {
     "vp/cli.py",
     "vp/preempt.py",
     "vp/nat.yaml",
-    "vp/scripts/build_image.sh",
-    "vp/scripts/build_tools.sh",
-    "vp/scripts/check_image.sh",
-    "vp/scripts/claim_image.sh",
-    "vp/scripts/install_uv.sh",
-    "vp/scripts/sync_environment.sh",
+    "vp/runtime_inputs.py",
+    "vp/scripts/cache_tools.py",
+    "vp/scripts/cache_install.py",
+    "vp/scripts/cache_builder.py",
     "vp/scripts/worker.sh",
     "vp/tunnel.py",
     "vp/scripts/tunnel_tools.py",
-    "vp/scripts/check_tunnel.sh",
     "vp/scripts/desktop-commander.package-lock.json",
 }
 
@@ -64,6 +61,12 @@ def check_payload(wheel, archive, destination=None):
             for item in dist.infolist()
             if item.filename.startswith("vp/") and not item.is_dir()
         ]
+        retired = {
+            "vp/seed.py", "vp/cache_refresh.py", "vp/image_recipe.py",
+            "vp/scripts/project_seed.sh", "vp/scripts/build_image.sh",
+            "vp/scripts/claim_image.sh", "vp/scripts/sync_environment.sh",
+        }
+        require(not retired.intersection(names), "Wheel ships retired provisioning code")
         missing = REQUIRED.difference(names)
         require(not missing, f"Wheel lacks required resources {sorted(missing)}")
         actual = tar.getnames()

@@ -327,7 +327,6 @@ class PrivatePublisher(WorkerCase):
             patch.object(lifecycle.leases, "check_lease"),
             patch.object(lifecycle.leases, "resources", return_value=(vm, {})),
             patch.object(lifecycle.leases, "verify"),
-            patch.object(lifecycle.leases, "verify_cache_disk"),
             patch.object(lifecycle, "ssh_route", return_value=(["ssh"], ["-a"])),
             patch.object(
                 subprocess, "run", return_value=Mock(returncode=0, stdout=message)

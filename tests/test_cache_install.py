@@ -1,5 +1,6 @@
 """Offline worker checks with synthetic runtime archives and no cloud writes."""
 
+import gzip
 import hashlib
 import io
 import json
@@ -13,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from vp import seed
+from vp import cache_transport, runtime_inputs
 from vp.scripts import cache_install as installer
 
 
@@ -28,7 +29,7 @@ def descriptor(layer, data):
     return {
         "identity": identity,
         "bucket": "vp-runtime-" + "d" * 40,
-        "object": f"committed/{seed.fingerprint(identity)}/{'1' * 32}.tar.zst",
+        "object": f"committed/{runtime_inputs.fingerprint(identity)}/{'1' * 32}{runtime_inputs.archive_suffix(layer)}",
         "generation": "14",
         "size": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
@@ -40,6 +41,8 @@ def archive(*entries):
     with tarfile.open(fileobj=stream, mode="w") as out:
         for name, data in entries:
             entry = tarfile.TarInfo(name)
+            if name.startswith("tools/bin/"):
+                entry.mode = 0o755
             if isinstance(data, tuple):
                 entry.type, entry.linkname = data
                 out.addfile(entry)
@@ -58,8 +61,10 @@ class InstallTests(unittest.TestCase):
             "kind": "gpu",
             "revision": "2" * 40,
             "region": "asia-east1",
-            "exact": True,
-            "layers": {"source": descriptor("source", b"source")},
+            "layers": {
+                name: descriptor(name, name.encode())
+                for name in ("source", "python", "tools")
+            },
         }
 
     def test_descriptor_and_transport_pin(self):
@@ -71,7 +76,7 @@ class InstallTests(unittest.TestCase):
         response.headers = {"x-goog-generation": "15"}
         client.open.side_effect = [io.BytesIO(b'{"access_token":"test"}'), response]
         with (
-            patch.object(installer.source_cache, "_opener", return_value=client),
+            patch.object(cache_transport, "_opener", return_value=client),
             self.assertRaisesRegex(ValueError, "generation"),
         ):
             installer.download(desc)
@@ -86,10 +91,35 @@ class InstallTests(unittest.TestCase):
         ):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 installer.validate(
-                    dict(self.plan, layers={"source": dict(desc, **changes)})
+                    dict(
+                        self.plan,
+                        layers=dict(self.plan["layers"], source=dict(desc, **changes)),
+                    )
                 )
         with self.assertRaises(ValueError):
-            installer.validate(dict(self.plan, exact=False))
+            installer.validate(dict(self.plan, exact=True))
+        for missing in ("python", "tools", "source"):
+            layers = self.plan["layers"].copy()
+            del layers[missing]
+            with self.assertRaises(ValueError):
+                installer.validate(dict(self.plan, layers=layers))
+
+    def regional(self, packed):
+        # Stage a real gzip bootstrap before any zstd invocation. The fixture
+        # delegates to the test host's decoder instead of distributing a binary.
+        decoder = f'#!/bin/sh\nexec {shutil.which("zstd")} "$@"\n'.encode()
+        packed["tools"] = gzip.compress(archive(("tools/bin/zstd", decoder)), mtime=0)
+        self.plan["layers"] = {
+            name: descriptor(name, data) for name, data in packed.items()
+        }
+        self.enterContext(patch.object(installer.cache_tools, "activate"))
+        return self.enterContext(
+            patch.object(
+                installer,
+                "download",
+                side_effect=lambda d: io.BytesIO(packed[d["identity"]["layer"]]),
+            )
+        )
 
     def unpack(self, data, budget=100):
         directory = Path(tempfile.mkdtemp(dir=self.root))
@@ -158,18 +188,29 @@ class InstallTests(unittest.TestCase):
     def test_single_stream_atomic_commit_and_verified_local_replay(self):
         raw = archive(("source.bundle", b"git"))
         packed = subprocess.check_output(["zstd", "-qc"], input=raw)
-        desc = descriptor("source", packed)
-        self.plan["layers"]["source"] = desc
-        with patch.object(
-            installer, "download", return_value=io.BytesIO(packed)
-        ) as get:
+        python = archive(("python/.keep", b""), ("cache/.keep", b""))
+        lean = archive((".elan/.keep", b""), ("source/lean/.lake/target", b"proof"))
+        get = self.regional(
+            {
+                "source": packed,
+                "python": subprocess.check_output(["zstd", "-qc"], input=python),
+                "lean/project-lake": subprocess.check_output(
+                    ["zstd", "-qc"], input=lean
+                ),
+            }
+        )
+        desc = self.plan["layers"]["source"]
+        with self.subTest("replay"):
             installer.stage(self.plan, self.root, self.state)
             bundle = self.root / "source.bundle"
             self.assertEqual(bundle.read_bytes(), b"git")
             bundle.write_bytes(b"corrupt extraction")
             installer.stage(self.plan, self.root, self.state)
             self.assertEqual(bundle.read_bytes(), b"git")
-            get.assert_called_once_with(desc)
+            self.assertEqual(
+                [call.args[0]["identity"]["layer"] for call in get.call_args_list],
+                ["tools", "source", "python", "lean/project-lake"],
+            )
             self.assertTrue(
                 json.loads((self.state / "current/receipt.json").read_text())[
                     "timings"
@@ -187,26 +228,50 @@ class InstallTests(unittest.TestCase):
             ["zstd", "-qc"], input=archive(("source.bundle", b"git"))
         )
         for data in (packed, packed[:-2]):
-            self.plan["layers"]["source"] = dict(
-                descriptor("source", data), sha256="a" * 64
-            )
-            with (
-                patch.object(installer, "download", return_value=io.BytesIO(data)),
-                self.assertRaises((ValueError, tarfile.TarError)),
-            ):
+            self.regional({"source": data, "python": b"unused"})
+            self.plan["layers"]["source"]["sha256"] = "a" * 64
+            with self.assertRaises((ValueError, tarfile.TarError)):
                 installer.stage(self.plan, self.root, self.state)
             self.assertFalse((self.state / "current").exists())
             self.assertFalse((self.root / "source.bundle").exists())
-            self.assertEqual(list((self.state / "archives").iterdir()), [])
+            # The tools digest has already been verified before opening source.
+            self.assertEqual(
+                [p.name for p in (self.state / "archives").iterdir()],
+                [self.plan["layers"]["tools"]["sha256"]],
+            )
+
+    def test_corrupt_bootstrap_cannot_decode_any_layer(self):
+        get = self.regional({"python": b"unused", "source": b"unused"})
+        tools = self.plan["layers"]["tools"]
+        tools["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            installer.stage(self.plan, self.root, self.state)
+        get.assert_called_once_with(tools)
+        installer.cache_tools.activate.assert_not_called()
+        self.assertFalse((self.state / "current").exists())
+
+    def test_missing_locked_package_never_retries_online(self):
+        failure = subprocess.CalledProcessError(7, ["uv", "sync"])
+        with (
+            patch.object(Path, "home", return_value=self.root),
+            patch.object(runtime_inputs, "current_identity", return_value=None),
+            patch.object(installer.subprocess, "run", side_effect=failure) as run,
+            self.assertRaises(subprocess.CalledProcessError) as error,
+        ):
+            installer.install(self.root, self.state, {"source", "tools", "python"})
+        self.assertEqual(error.exception.returncode, 7)
+        run.assert_called_once_with(
+            ["uv", "sync", "--locked", "--offline"], check=True, cwd=self.root
+        )
 
     def test_lean_and_sync_are_offline(self):
         lean = self.root / "lean"
         lean.mkdir()
-        layers = {"source", "python", "lean/project-lake"}
+        layers = {"source", "python", "tools", "lean/project-lake"}
         with (
             patch.object(Path, "home", return_value=self.root),
             patch.object(
-                seed,
+                runtime_inputs,
                 "current_identity",
                 return_value={"lean-targets": ["Proof"], "viper-lean-targets": []},
             ),
@@ -245,9 +310,9 @@ class InstallTests(unittest.TestCase):
             subprocess.run(
                 ["uv", "lock", "--offline", "--no-cache"], cwd=source, check=True
             )
-            seed.git(source, "init", "-q", "-b", "vp-source")
-            seed.git(source, "add", ".")
-            seed.git(
+            runtime_inputs.git(source, "init", "-q", "-b", "vp-source")
+            runtime_inputs.git(source, "add", ".")
+            runtime_inputs.git(
                 source,
                 "-c",
                 "user.email=test@example.org",
@@ -258,7 +323,9 @@ class InstallTests(unittest.TestCase):
                 "local test",
             )
             bundle = self.root / "test.bundle"
-            seed.git(source, "bundle", "create", bundle, "refs/heads/vp-source")
+            runtime_inputs.git(
+                source, "bundle", "create", bundle, "refs/heads/vp-source"
+            )
             data = {
                 "source": archive(("source.bundle", bundle.read_bytes())),
                 "python": archive(("python/.keep", b""), ("cache/.keep", b"")),
@@ -267,22 +334,19 @@ class InstallTests(unittest.TestCase):
                 key: subprocess.check_output(["zstd", "-qc"], input=content)
                 for key, content in data.items()
             }
+            self.regional(packed)
             plan = dict(
                 self.plan,
                 kind="cpu",
-                exact=False,
-                revision=seed.git(source, "rev-parse", "HEAD").decode().strip(),
+                revision=runtime_inputs.git(source, "rev-parse", "HEAD")
+                .decode()
+                .strip(),
                 layers={key: descriptor(key, value) for key, value in packed.items()},
             )
             installer.validate(plan)
-            with patch.object(
-                installer,
-                "download",
-                side_effect=lambda d: io.BytesIO(packed[d["identity"]["layer"]]),
-            ):
-                installer.stage(plan, self.root, self.state)
+            installer.stage(plan, self.root, self.state)
             checkout = self.root / "checkout"
-            seed.git(
+            runtime_inputs.git(
                 self.root,
                 "clone",
                 "-q",
@@ -295,7 +359,7 @@ class InstallTests(unittest.TestCase):
             self.assertTrue((checkout / ".venv/bin/python").is_file())
             receipt = json.loads((self.state / "runtime-ready.json").read_bytes())
             self.assertTrue(receipt["verified"])
-            self.assertEqual(receipt["fingerprint"], seed.fingerprint(plan))
+            self.assertEqual(receipt["fingerprint"], runtime_inputs.fingerprint(plan))
             self.assertFalse(receipt["cuda_ready"])
 
     def test_cuda_gate_and_checkout_mismatch(self):
@@ -306,7 +370,8 @@ class InstallTests(unittest.TestCase):
         )
         ready = self.state / "runtime-ready.json"
         with (
-            patch.object(seed, "git", return_value=b"changed") as git,
+            patch.object(runtime_inputs, "git", return_value=b"changed") as git,
+            patch.object(installer, "install"),
             patch.object(installer.subprocess, "run") as run,
         ):
             with self.assertRaisesRegex(ValueError, "checkout"):

@@ -17,7 +17,7 @@ REPOSITORY = "b" * 32
 OTHER = "c" * 32
 
 
-def _fixture(kind="cpu", *, repository=None, builder=False):
+def _fixture(kind="cpu", *, repository=None):
     name = f"vp-{kind}-1700000000-123"
     zone = "us-east4-a" if kind == "cpu" else "asia-east1-b"
     link = f"projects/{PROJECT}/zones/{zone}/disks/{name}"
@@ -45,26 +45,14 @@ def _fixture(kind="cpu", *, repository=None, builder=False):
         },
     }
     disk = {"name": name, "id": "12", "selfLink": link}
-    target = None
     if repository:
         lease["repository_id"] = repository
         items.append({"key": "vp-repository", "value": repository})
-    if builder:
-        lease.update(build_source="projects/example/global/images/base", target_id="13")
-        attachments.append(
-            {
-                "autoDelete": True,
-                "deviceName": "image-target",
-                "source": link + "-target",
-            }
-        )
-        target = {"name": name + "-target", "id": "13"}
     return {
         "request": [PROJECT, OWNER, name],
         "lease": lease,
         "vm": vm,
         "disk": disk,
-        "target": target,
     }
 
 
@@ -72,22 +60,17 @@ def _fixtures():
     cpu = _fixture()
     repo = _fixture(repository=REPOSITORY)
     gpu = _fixture("gpu")
-    builder = _fixture(builder=True)
     yield "cpu", cpu
     yield "repository", repo
     yield "gpu", gpu
-    yield "builder", builder
     yield "delete-error", cpu
-    yield "unused-target", cpu | {"target": builder["target"]}
     yield "missing-disk", cpu | {"disk": None}
-    yield "missing-target", builder | {"target": None}
 
     lease, vm, disk = cpu["lease"], cpu["vm"], cpu["disk"]
     labels = vm["labels"]
     owner = vm["metadata"]["items"][0]
     bound = repo["vm"]["metadata"]["items"]
     boot = vm["disks"][0]
-    target = builder["vm"]["disks"][1]
     different = "vp-cpu-1700000000-456"
     for label, case, field, changes in (
         ("foreign-project", cpu, lease, {"project": "other-project"}),
@@ -115,16 +98,9 @@ def _fixtures():
         ("disk-id", cpu, disk, {"id": "90"}),
         ("disk-link", cpu, disk, {"selfLink": "other"}),
         ("no-attachments", cpu, vm, {"disks": []}),
-        ("extra-attachment", cpu, vm, {"disks": [boot, target]}),
+        ("extra-attachment", cpu, vm, {"disks": [boot, boot]}),
         ("not-boot", cpu, boot, {"boot": False}),
         ("retained-boot", cpu, boot, {"autoDelete": False}),
-        ("missing-attachment", builder, builder["vm"], {"disks": [boot]}),
-        ("target-boot", builder, target, {"boot": True}),
-        ("target-device", builder, target, {"deviceName": "data"}),
-        ("retained-target", builder, target, {"autoDelete": False}),
-        ("target-link", builder, target, {"source": "other"}),
-        ("target-name", builder, builder["target"], {"name": different}),
-        ("target-id", builder, builder["target"], {"id": "90"}),
     ):
         with patch.dict(field, changes):
             yield label, case
@@ -133,7 +109,6 @@ def _fixtures():
     for name, case, key, resource in (
         ("vm", cpu, "id", vm),
         ("disk", cpu, "disk_id", disk),
-        ("target", builder, "target_id", builder["target"]),
     ):
         for label, value in (
             ("missing", None),
@@ -157,7 +132,7 @@ def _fixtures():
             yield f"lease-{label}", cpu
 
 
-def _source(lease, vm, disk, target):
+def _source(lease, vm, disk):
     """Capture the inputs in protocol order before release can mutate them."""
 
     def fields(record, keys):
@@ -169,7 +144,7 @@ def _source(lease, vm, disk, target):
     return [
         fields(
             lease,
-            "project owner name zone lease id disk_id repository_id build_source target_id",
+            "project owner name zone lease id disk_id repository_id",
         ),
         [
             vm["name"],
@@ -188,7 +163,6 @@ def _source(lease, vm, disk, target):
             ],
         ],
         fields(disk, "name id selfLink"),
-        fields(target, "name id"),
     ]
 
 
@@ -202,7 +176,6 @@ class _Cloud:
         self.resources = {
             f"{scope}/instances/{name}": case["vm"],
             f"{scope}/disks/{name}": case["disk"],
-            f"{scope}/disks/{name}-target": case["target"],
         }
         self.deletes = []
         self.fail = fail

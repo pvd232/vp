@@ -9,7 +9,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
@@ -25,10 +24,8 @@ from vp import (
     accounts,
     buckets,
     cache_launch,
-    cache_refresh,
     catalog,
     config,
-    deploy_keys,
     enrollment,
     gcp_setup,
     git_access,
@@ -48,8 +45,6 @@ from vp import (
     regional,
     restore,
     runtime,
-    seed,
-    source_cache,
     ssh_config,
     submission,
     telemetry,
@@ -488,7 +483,7 @@ def _parse_command(argv):
             )
     buckets.parser(command("bucket", help="Manage project storage"))
     images.parser(
-        command("image", help="Manage verified CPU images"), region_name=region_name
+        command("image", help="Manage verified CPU images")
     )
     nat = command("nat", help="Inspect worker gateways and automatic cleanup")
     actions = nat.add_subparsers(dest="action", metavar="COMMAND", required=True)
@@ -536,7 +531,7 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--image",
-            help="auto builds a missing CPU cache with billable resources. Use ubuntu to skip or select a verified project image"
+            help="auto, ubuntu or a named system image"
             if kind == "cpu"
             else "auto, cuda or a named Google CUDA image",
         )
@@ -1048,13 +1043,7 @@ def dispatch(cli, args):
                 verbose=args.verbose,
             )
     project = getattr(args, "project", None)
-    if (
-        args.kind == "image"
-        and args.action == "inspect"
-        and images.is_image_name(project)
-    ):
-        project = None
-    if project and (launching or args.kind == "image"):
+    if project and launching:
         args.project = project = git_access.github_project(project)
     repo = None
     if args.kind != "cache" and not getattr(args, "bare", False):
@@ -1311,44 +1300,13 @@ def _run_configured(cli, args, settings, repo, launching):
         )
 
 
-def environment_cache_request(req, selection):
-    """Account for the private seed clone before placement/admission."""
-    if selection and selection.get("cache_image"):
-        return replace(
-            req,
-            cache_image=selection["cache_image"],
-            cache_image_id=selection["cache_image_id"],
-            cache_disk_gib=selection["cache_disk_gib"],
-        )
-    return req
-
-
-def project_network(req, source, selection, *, regional=False):
-    """Regional workers still need a verified image for the offline system tools."""
-    if not source or req.nat not in ("auto", "private"):
+def project_network(req, source):
+    """Require private worker access for every regional project."""
+    if not source:
         return req
-    if regional:
-        # GPU workers boot native CUDA and get the tools from a separate disk.
-        tools, identity = (
-            ("cache_image", "cache_image_id") if req.kind == "gpu" else ("link", "image_id")
-        )
-        if (
-            not selection
-            or selection.get("match") not in ("exact", "compatible")
-            or selection.get("cache_capable") is not True
-            or not selection.get(tools)
-            or not isinstance(selection.get(identity), str)
-            or not re.fullmatch("[0-9]+", selection[identity])
-        ):
-            raise ValueError("Regional runtimes require a verified image with offline tools")
-        return replace(req, nat="private")
-    if (selection and selection["match"] == "exact"
-            and seed.MARKER in source.manifests
-            and (selection.get("cache_image") if req.kind == "gpu" else selection.get("link"))):
-        return req
-    if req.nat == "private":
-        raise ValueError("--nat private requires a verified exact project image. Build the image first.")
-    return replace(req, nat="ephemeral")
+    if req.nat not in ("auto", "private"):
+        raise ValueError("Project workers require private networking. Use --nat private.")
+    return replace(req, nat="private")
 
 
 def launch(args, cloud, directory):
@@ -1364,6 +1322,8 @@ def launch(args, cloud, directory):
         upload_source = transfer.launch_source(cloud, upload)
     if cloud.account == cloud.service_account and not args.plan:
         iap.verify(cloud)
+    if args.tunnel and args.project:
+        raise ValueError("Regional workers use IAP. Use --ssh and the MCP gateway.")
     if args.tunnel and (args.plan or cloud.account != cloud.service_account):
         gcp_setup.check_tunnel_secret(cloud, args.tunnel)
     req = Request(
@@ -1390,26 +1350,17 @@ def launch(args, cloud, directory):
         )
         saved = None
         if source and args.restore is not None:
-            source, saved = restore.prepare(cloud, source, directory, args.restore)
-        image, revision, selection = worker.select_image(
-            cloud, args.kind, args.image, source, with_tunnel=bool(args.tunnel)
-        )
-        return source, image, revision, selection, saved
+            source, saved = restore.prepare(cloud, source, args.restore)
+        image, selection = worker.select_image(cloud, args.kind, args.image, source)
+        return source, image, selection, saved
 
-    # Select the workspace and size its disk before checking regional quotas.
-    progress.stage(
-        "Checking project and image" if args.project else "Checking the VM image"
-    )
-    source, image, revision, selection, saved = inputs()
-    cache = None
+    progress.stage("Checking project and image" if args.project else "Checking the VM image")
+    source, image, selection, saved = inputs()
+    req = project_network(replace(req, image=image), source)
+    if source and cloud.account == cloud.service_account:
+        raise ValueError("Regional cache preparation requires the approved launcher")
+    cache = cache_launch.configured(cloud, source) if source else None
     delivery = None
-    if (source and not saved and not upload and args.image == "auto"
-            and (req.nat in ("auto","private") or getattr(args, "automatic_tunnel_nat", False))):
-        cache = cache_launch.configured(cloud, source)
-        if cache and args.tunnel:
-            raise ValueError("Regional workers use IAP. Use --ssh and the MCP gateway.")
-        if cache and cloud.account == cloud.service_account:
-            raise ValueError("Regional cache preparation requires the approved launcher")
     trusted = getattr(args, "handoff_identity", None)
     if source and trusted and (path := regional.default_file(trusted, source.origin)):
         if (trusted.project, trusted.account, trusted.service_account) != (
@@ -1435,20 +1386,9 @@ def launch(args, cloud, directory):
         )
         source = replace(source, bucket=name)
 
-    def package(selected, private=False):
-        if selected and private:
-            descriptor = source_cache.stage(cloud, selected, selected.bucket)
-            selected = replace(selected, cached_source=descriptor)
-        elif selected:
-            selected = replace(selected, fetch_url=worker.fetch_url(selected))
-        return selected, worker.package(directory, selected)
-
-    if source and cloud.account == cloud.service_account:
-        if req.nat == "private":
-            raise ValueError("Private project saves require an internet-connected launch computer")
-        if req.nat == "auto":
-            req = replace(req, nat="ephemeral")
     submitted = getattr(args, "run", None) is not None
+    if source and cache is None:
+        raise ValueError("Missing regional runtime profile")
     if submitted and not cache:
         raise ValueError("--run requires a configured regional runtime")
     route = "ipv6" if submitted else regional.publisher_network(cloud) if handoff else None
@@ -1457,188 +1397,108 @@ def launch(args, cloud, directory):
         if estimate and route == "cloud-nat":
             estimate = replace(estimate, publisher_nat=True)
         req = replace(req, workload=estimate)
-    requested = req
-    req = project_network(requested, source, selection, regional=cache is not None)
-    if (not args.plan and source and seed.MARKER in source.manifests
-            and selection and selection["match"] == "build" and requested.nat == "auto"):
-        # Validate frozen inputs before paying for the builder.
-        runtime.plan(cloud, requested, source, selection)
-
-    # Overlap ref verification and any fallback packaging with placement.
-    # Both must succeed before we admit a billable worker.
-    with ThreadPoolExecutor(max_workers=1) as packaging:
-        packaged = None
-        if not args.plan and (not source or req.nat in ("ephemeral", "existing")):
-            packaged = packaging.submit(package, source)
-        req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
-        req = environment_cache_request(req, selection)
-        report = placement(cloud, req)
-        if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
-            buckets.ensure(cloud, name)
-        label = None
-        if args.tunnel and not args.plan and report["ranked"]:
-            label = worker.prepare_tunnel(cloud, args.tunnel)
-        if (
-            selection
-            and selection["match"] == "build"
-            and report["ranked"]
-            and not args.plan
-        ):
-            region = report["ranked"][0]["region"]
-            if seed.MARKER in source.manifests:
-                # A separate offline builder may need the same frozen bundle.
-                packaged.result()
-            with redirect_stdout(sys.stderr):
-                print(selection["reason"], flush=True)
-                project.build(
-                    cloud,
-                    selection["project"],
-                    source.manifests,
-                    source.revision,
-                    region,
-                    with_tunnel=bool(args.tunnel),
-                    nat=req.nat,
-                    verbose=args.verbose,
-                    **({"source": source} if seed.MARKER in source.manifests else {}),
-                )
-            image, revision, selection = worker.select_image(
-                cloud,
-                args.kind,
-                "auto" if args.kind == "gpu" else selection["expected"],
-                source,
-                with_tunnel=bool(args.tunnel),
-            )
-            if (
-                not selection
-                or selection["match"] != "exact"
-                or not (image or selection.get("cache_image"))
-            ):
-                raise RuntimeError(
-                    "Check the verified environment image or use the native base image."
-                )
-            req = project_network(replace(req, nat=requested.nat), source, selection)
-            req = environment_cache_request(req, selection)
-            # Building and testing a cache can outlast the original placement forecast.
-            report = placement(cloud, req)
-        req = replace(req, image=image)
-        report["image"] = (
-            selection["image"]
-            if selection and selection["match"] == "build"
-            else image or IMAGES[args.kind]
+    req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
+    report = placement(cloud, req)
+    if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
+        buckets.ensure(cloud, name)
+    label = None
+    if args.tunnel and not args.plan and report["ranked"]:
+        label = worker.prepare_tunnel(cloud, args.tunnel)
+    report["image"] = image or IMAGES[args.kind]
+    details = {"boot_disk_gib": req.disk}
+    if req.workload:
+        details["workload"] = vars(req.workload)
+    if handoff:
+        report["handoff"] = handoff
+        report["publisher_network"] = route
+        if submitted:
+            report["submitted"] = True
+    if upload:
+        details["scp"] = str(upload)
+        details["hydrate"] = False
+    if saved:
+        details["restore"] = saved
+    if source:
+        details.update(
+            bucket=source.bucket,
+            code_project=source.name,
+            branch=source.branch,
+            revision=source.revision,
         )
-        details = {"boot_disk_gib": req.disk}
-        if req.workload:
-            details["workload"] = vars(req.workload)
-        if handoff:
-            report["handoff"] = handoff
-            report["publisher_network"] = route
-            if submitted:
-                report["submitted"] = True
-        if req.cache_image:
-            details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
-        if upload:
-            details["scp"] = str(upload)
-            details["hydrate"] = False
-        if saved:
-            details["restore"] = saved
-        if source:
-            details.update(
-                bucket=source.bucket,
-                code_project=source.name,
-                branch=source.branch,
-                revision=source.revision,
-            )
-            if getattr(source, "dirty", False):
-                details["dirty"] = True
-                if not args.plan:
-                    print(
-                        "Local changes excluded · using the selected commit as the base.",
-                        file=sys.stderr,
-                    )
-        if not selection:
-            if args.image and args.image != "auto":
-                selection = {
-                    "match": "explicit",
-                    "reason": "Selected with the image argument.",
-                }
-            else:
-                selection = {
-                    "match": "default",
-                    "reason": "Default GPU image."
-                    if args.kind == "gpu"
-                    else "No project selected.",
-                }
-        details["image_selection"] = selection
-        if source and not saved and not upload:
-            identity = runtime.plan(cloud, req, source, selection)
-            region = report["ranked"][0].get("region") if report["ranked"] else None
-            if identity.get("image"):
-                req = replace(req, image=identity["image"])
-                report["image"] = req.image
-            details["runtime"] = runtime.for_region(identity, region, source, req.workload)
-            if cache:
-                delivery = cache_launch.Launch(cache, source, req, selection, identity)
-                if args.plan and report["ranked"]:
-                    delivery.preview(report["ranked"][0]["zone"], details["runtime"])
-        if args.model == "SPOT":
-            from vp.leases import NOTICE_SECONDS
-
-            details["preemption_notice_seconds"] = NOTICE_SECONDS
-        if args.tunnel:
-            report["tunnel"] = "planned"
-        report.update(details)
-        if "pricing_error" in report and not (args.plan and args.json):
-            status = "incomplete" if req.workload or any(
-                "compute_usd_per_hour" in row for row in report["ranked"]
-            ) else "unavailable"
-            print(
-                f"{args.kind.upper()} prices {status}. {report['pricing_error']}",
-                file=sys.stderr,
-            )
-        if args.plan:
-            report = locations.annotate(report, worker=bool(lifecycle.local_name()))
-            if args.json:
-                print(json.dumps(report, indent=2))
-            else:
-                slug = git_access._github_slug(args.project) if args.project else None
-                show_plan(report, github=slug)
-                if upload:
-                    print(
-                        f"Upload {upload} → ~/projects/{source.name}/ · skip VIPER hydration and project inputs"
-                    )
-            if not report["ranked"]:
-                raise SystemExit(1)
-            return
-        for diagnostic in dict.fromkeys(
-            x["source"] for x in report["ranked"]
-            if x.get("obtainability") is None and x["source"] not in ("standard", "provider admission", "zonal capacity advisor", "capacity advisor")
-        ):
-            print(diagnostic, file=sys.stderr)
-        if source:
-            report["repository_id"] = restore.repository_id(
-                source.origin, source.name, source.branch
-            )
-        if not source:
-            details["bucket"] = buckets.default(cloud)
-            buckets.ensure(cloud, details["bucket"])
-        if label:
-            report["tunnel_label"] = label
-        private = bool(source and report["ranked"] and
-                       report["ranked"][0].get("network", {}).get("private_google_access"))
-        if delivery:
-            selected = source
-        elif packaged is None or private:
-            selected, archive = package(source, private)
+        if getattr(source, "dirty", False):
+            details["dirty"] = True
+            if not args.plan:
+                print(
+                    "Local changes excluded · using the selected commit as the base.",
+                    file=sys.stderr,
+                )
+    if not selection:
+        if args.image and args.image != "auto":
+            selection = {
+                "match": "explicit",
+                "reason": "Selected with the image argument.",
+            }
         else:
-            selected, archive = packaged.result()
-        inherited = None
-        if (source and not private and git_access._github_slug(source.origin)
-                and cloud.account == cloud.service_account):
-            inherited = deploy_keys.nested_identity(cloud, source)
-            report["save_key"] = inherited.fingerprint
-    match = selection["match"]
-    if match not in ("exact", "compatible"):
-        match = "fallback"
+            selection = {
+                "match": "default",
+                "reason": "Default GPU image."
+                if args.kind == "gpu"
+                else "No project selected.",
+            }
+    details["image_selection"] = selection
+    if source:
+        identity = runtime.plan(cloud, req, source, selection)
+        region = report["ranked"][0].get("region") if report["ranked"] else None
+        if identity.get("image"):
+            req = replace(req, image=identity["image"])
+            report["image"] = req.image
+        details["runtime"] = runtime.for_region(identity, region, req.workload)
+        delivery = cache_launch.Launch(cache, source, req, selection, identity)
+        if args.plan and report["ranked"]:
+            delivery.preview(report["ranked"][0]["zone"], details["runtime"])
+    if args.model == "SPOT":
+        from vp.leases import NOTICE_SECONDS
+
+        details["preemption_notice_seconds"] = NOTICE_SECONDS
+    if args.tunnel:
+        report["tunnel"] = "planned"
+    report.update(details)
+    if "pricing_error" in report and not (args.plan and args.json):
+        status = "incomplete" if req.workload or any(
+            "compute_usd_per_hour" in row for row in report["ranked"]
+        ) else "unavailable"
+        print(
+            f"{args.kind.upper()} prices {status}. {report['pricing_error']}",
+            file=sys.stderr,
+        )
+    if args.plan:
+        report = locations.annotate(report, worker=bool(lifecycle.local_name()))
+        if args.json:
+            print(json.dumps(report, indent=2))
+        else:
+            slug = git_access._github_slug(args.project) if args.project else None
+            show_plan(report, github=slug)
+            if upload:
+                print(
+                    f"Upload {upload} → ~/projects/{source.name}/ · skip VIPER hydration and project inputs"
+                )
+        if not report["ranked"]:
+            raise SystemExit(1)
+        return
+    for diagnostic in dict.fromkeys(
+        x["source"] for x in report["ranked"]
+        if x.get("obtainability") is None and x["source"] not in ("standard", "provider admission", "zonal capacity advisor", "capacity advisor")
+    ):
+        print(diagnostic, file=sys.stderr)
+    if source:
+        report["repository_id"] = restore.repository_id(
+            source.origin, source.name, source.branch
+        )
+    if not source:
+        details["bucket"] = buckets.default(cloud)
+        buckets.ensure(cloud, details["bucket"])
+    if label:
+        report["tunnel_label"] = label
     suffix = (
         f" --account {args.profile_override}"
         if hasattr(args, "profile_override")
@@ -1650,14 +1510,9 @@ def launch(args, cloud, directory):
         admission = {"prepare": delivery.prepare} if delivery else {}
         with setup_lease(cloud, req, report, **admission) as lease:
             name, zone = lease["name"], lease["zone"]
-            # A stockout or a live subnet recheck can change the transport.
-            actual = bool(source and lease.get("network", {}).get("private_google_access"))
             if delivery:
-                selected = replace(source, runtime=delivery.admitted(lease))
-                archive = worker.package(directory, selected)
-            elif actual != private:
-                selected, archive = package(source, actual)
-            source = selected
+                source = replace(source, runtime=delivery.admitted(lease))
+            archive = worker.package(directory, source)
             direct = accounts.sdk_prefix() + (
                 f"gcloud compute ssh {name} --tunnel-through-iap --project={cloud.project} "
                 f"--zone={zone} --account={cloud.account}"
@@ -1672,53 +1527,27 @@ def launch(args, cloud, directory):
             if label:
                 worker.check_tunnel(cloud, label, lease=lease)
             host = lifecycle.connection(cloud, lease, control_path=control_path)
-            if inherited:
-                deploy_keys.inherit(host, lease, inherited)
-
-            def authorize_checkout():
-                deploy_keys.reap(cloud, lease)
-                deploy_keys.provision(host, lease, source.origin)
-
-            # Only a private fetch depends on the grant. Public and bundled
-            # installs still overlap authorization, with the same lease rollback.
-            with ThreadPoolExecutor(max_workers=1) as access:
-                grant = (
-                    access.submit(authorize_checkout)
-                    if not actual and not inherited and source and git_access._github_slug(source.origin)
-                    else None
-                )
-                if grant and source.fetch_url and source.fetch_url.startswith("git@"):
-                    grant.result()
-                    grant = None
-                messages = worker.install(
-                    host,
-                    archive,
-                    source,
-                    cloud=cloud,
-                    seed=bool(req.cache_image)
-                    or args.kind == "cpu"
-                    and bool(revision or image and "/projects/" + cloud.project + "/" in image),
-                    match=match,
-                    verbose=args.verbose,
-                    tunnel=args.tunnel,
-                    bare_bucket=details["bucket"] if not source else None,
-                    **({"minimal": True} if upload else {}),
-                )
-                if grant:
-                    grant.result()
+            messages = worker.install(
+                host,
+                archive,
+                source,
+                cloud=cloud,
+                verbose=args.verbose,
+                tunnel=args.tunnel,
+                bare_bucket=details["bucket"] if not source else None,
+                **({"minimal": True} if upload else {}),
+            )
             if args.tunnel:
                 details["tunnel"] = "ready"
             if messages:
                 details["setup"] = messages
-            if "runtime" in details:
+            if delivery:
                 details["runtime"] = runtime.for_region(
-                    identity, zone.rsplit("-", 1)[0], source, req.workload
+                    identity, zone.rsplit("-", 1)[0], req.workload
                 )
-                if delivery:
-                    delivery.finish(host, details["runtime"])
-                    # The verified lease now protects its layers. A failed
-                    # handoff must still roll back before success is emitted.
-                    readers.close()
+                delivery.finish(host, details["runtime"])
+                # The verified lease now protects its layers.
+                readers.close()
             if not submitted:
                 receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
         if submitted:
@@ -1743,25 +1572,6 @@ def launch(args, cloud, directory):
 
     if source:
         peers.try_pair(cloud, name)
-    if (
-        source
-        and not upload
-        and args.restore is None
-        and args.image == "auto"
-        and not delivery
-        and selection.get("match") == "compatible"
-        and selection.get("cache_capable")
-        and seed.MARKER in source.manifests
-        and cloud.account != cloud.service_account
-    ):
-        cache_refresh.schedule(
-            cloud,
-            source,
-            selection,
-            lease["zone"].rsplit("-", 1)[0],
-            with_tunnel=bool(args.tunnel),
-            nat=req.nat,
-        )
     if upload:
         return transfer.deliver(
             cloud, lease, upload, upload_source, shell=not args.json

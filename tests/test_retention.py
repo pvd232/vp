@@ -7,7 +7,7 @@ from tests.test_cache_fill import Store
 from tests.test_cache_install import descriptor
 from tests.test_cache_recipe import IMAGE
 from tests.test_cache_storage import POLICY, ZONE
-from vp import cache_fill, seed
+from vp import cache_fill, runtime_inputs
 from vp.cache_objects import Conflict
 from vp.cache_retention import GRACE, run
 
@@ -85,7 +85,7 @@ class RetentionCase(unittest.TestCase):
         bucket = POLICY.bucket(zone)
         item = descriptor(name, letter.encode())
         item["identity"].update(key=letter * 64, image=IMAGE)
-        key = seed.fingerprint(item["identity"])
+        key = runtime_inputs.fingerprint(item["identity"])
         path = f"control/{key}.json"
         row, version = self.store.read(self.bucket, path)
         if not row:
@@ -97,7 +97,11 @@ class RetentionCase(unittest.TestCase):
         if bucket in row["replicas"]:
             return cache_fill.verified_replica(self.cache, row, bucket)
         prefix = f"committed/{key}/" + letter * 32
-        item.update(bucket=bucket, object=prefix + ".tar.zst", crc32c="AAAAAA==")
+        item.update(
+            bucket=bucket,
+            object=prefix + runtime_inputs.archive_suffix(name),
+            crc32c="AAAAAA==",
+        )
         self.store.payloads[bucket, item["object"]] = {
             key: item[key] for key in ("generation", "size", "crc32c")
         }
@@ -106,7 +110,7 @@ class RetentionCase(unittest.TestCase):
             "zone": zone,
             "manifest": manifest,
             "generation": self.store.write(bucket, manifest, item, "0"),
-            "fingerprint": seed.fingerprint(item),
+            "fingerprint": runtime_inputs.fingerprint(item),
         }
         self.store.write(self.bucket, path, row, version)
         return item
@@ -114,12 +118,12 @@ class RetentionCase(unittest.TestCase):
     def remember(self, letter, region=REGION, deadline=0):
         manifest = {
             "kind": "gpu",
-            "exact": False,
             "region": region,
             "revision": letter * 40,
             "layers": {
                 "source": self.layer("source", letter, region),
                 "python": self.layer("python", "f", region),
+                "tools": self.layer("tools", "e", region),
             },
         }
         lease = {
@@ -192,7 +196,7 @@ class RetentionTests(RetentionCase):
         rows = self.rows()
         current = set(rows[new]["evidence"]["layers"])
         old_layers = set(rows[old]["evidence"]["layers"])
-        self.assertEqual(len(old_layers & current), 1)
+        self.assertEqual(len(old_layers & current), 2)
         before = self.registry.read()
         preview = self.collect()
         self.assertEqual(self.registry.read(), before)

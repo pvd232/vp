@@ -68,16 +68,10 @@ def argument_metavar(prog, names):
     if name.startswith("--"):
         return OPTION_METAVARS.get(name)
     if name == "name":
-        if prog.endswith("image delete"):
+        if prog.endswith(("image inspect", "image delete")):
             return IMAGE_NAME
         if prog.endswith(" ssh"):
             return VM_NAME
-    if name == "project" and prog.endswith("image inspect"):
-        return "PROJECT_OR_IMAGE_NAME"
-    if name == "project" and prog.endswith(
-        ("image build", "image verify")
-    ):
-        return "PROJECT"
     return POSITIONAL_METAVARS.get(name)
 
 

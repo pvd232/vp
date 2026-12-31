@@ -12,16 +12,17 @@ import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from urllib.parse import urlencode
-from urllib.request import Request
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from vp import seed, source_cache
+from vp import runtime_inputs
+from vp.cache_transport import download
+from vp.scripts import cache_tools
 
 ROOTS = {
     "source": ("source.bundle", "viper.bundle"),
+    "tools": ("tools",),
     "python": ("python", "cache"),
     "lean/project-lake": (".elan", "source/lean/.lake"),
     "lean/viper-lake": (".elan", "viper/lean/.lake"),
@@ -33,19 +34,18 @@ RESERVE = 512 * BLOCK
 def validate(plan):
     layers = plan["layers"]
     if (
-        type(plan["exact"]) is not bool
+        plan.keys() != {"kind", "region", "revision", "layers"}
         or plan["kind"] not in ("cpu", "gpu")
         or not re.fullmatch("[a-f0-9]{40}", plan["revision"])
         or not re.fullmatch("[a-z]+(?:-[a-z]+)+[0-9]+", plan["region"])
         or not layers.keys() <= ROOTS.keys()
-        or "source" not in layers
-        or (set(layers) != {"source"} if plan["exact"] else "python" not in layers)
+        or not {"source", "tools", "python"} <= layers.keys()
     ):
         raise ValueError("Incomplete runtime plan")
     source = layers["source"]
     for name, desc in layers.items():
         identity = desc["identity"]
-        prefix = "committed/" + seed.fingerprint(identity) + "/"
+        prefix = "committed/" + runtime_inputs.fingerprint(identity) + "/"
         if (
             identity["schema"] != 1
             or identity["layer"] != name
@@ -55,31 +55,18 @@ def validate(plan):
             or not re.fullmatch("[a-f0-9]{64}", identity["scope"])
             or desc["bucket"] != source["bucket"]
             or not re.fullmatch("vp-runtime-[a-f0-9]{40}", desc["bucket"])
-            or not re.fullmatch(prefix + r"[a-f0-9]{32}\.tar\.zst", desc["object"])
+            or not re.fullmatch(
+                prefix
+                + r"[a-f0-9]{32}"
+                + re.escape(runtime_inputs.archive_suffix(name)),
+                desc["object"],
+            )
             or not re.fullmatch("[1-9][0-9]{0,18}", desc["generation"])
             or not re.fullmatch("[a-f0-9]{64}", desc["sha256"])
             or type(desc["size"]) is not int
             or not 0 < desc["size"] <= 5 * 1024**4
         ):
             raise ValueError("Invalid regional layer descriptor")
-
-
-def download(desc):
-    client = source_cache._opener()
-    metadata = Request(source_cache._TOKEN, headers={"Metadata-Flavor": "Google"})
-    with client.open(metadata, timeout=5) as response:
-        token = json.load(response)["access_token"]
-    url = source_cache._url(desc["bucket"], desc["object"])
-    query = urlencode({"alt": "media", "generation": desc["generation"]})
-    request = Request(url + "?" + query, headers={"Authorization": "Bearer " + token})
-    response = client.open(request, timeout=300)
-    if (
-        response.status != 200
-        or response.headers.get("x-goog-generation") != desc["generation"]
-    ):
-        response.close()
-        raise ValueError("Unexpected runtime generation")
-    return response
 
 
 class Member(tarfile.TarInfo):
@@ -200,8 +187,9 @@ def _feed(stream, sink, desc, saved):
     return time.monotonic() - start
 
 
-def materialize(desc, directory, blobs):
+def materialize(desc, pending, blobs):
     """Replay local compressed bytes under the same checks as a cold transfer."""
+    directory = pending / desc["identity"]["layer"]
     directory.mkdir(parents=True)
     blob = blobs / desc["sha256"]
     local = blob.exists()
@@ -213,15 +201,25 @@ def materialize(desc, directory, blobs):
     if budget <= 0:
         raise ValueError("Insufficient disk space for runtime")
     start = time.monotonic()
+    # The base image only needs gzip. Use the verified tools layer for zstd.
+    if desc["identity"]["layer"] == "tools":
+        command = ["gzip", "-dc"]
+    else:
+        command = [
+            pending / "tools/tools/bin/zstd",
+            "-dq",
+            "--memory=128MB",
+            "--stdout",
+        ]
     with (
         blob.open("rb") if local else download(desc) as stream,
         tempfile.NamedTemporaryFile(dir=blobs, delete=False) as saved,
     ):
-        pending = Path(saved.name)
+        partial = Path(saved.name)
         try:
             with (
                 subprocess.Popen(
-                    ["zstd", "-dq", "--memory=128MB", "--stdout"],
+                    command,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                 ) as decoder,
@@ -236,15 +234,15 @@ def materialize(desc, directory, blobs):
                     )
                     transfer = feeder.result()
                     if decoder.wait() != 0:
-                        raise ValueError("Corrupt zstd stream")
+                        raise ValueError("Corrupt runtime archive")
                 finally:
                     if decoder.poll() is None:
                         decoder.kill()
             if not local:
                 saved.close()
-                pending.replace(blob)
+                partial.replace(blob)
         finally:
-            pending.unlink(missing_ok=True)
+            partial.unlink(missing_ok=True)
     return {
         "local": local,
         "read_s": transfer,
@@ -275,14 +273,19 @@ def stage(plan, infra, state):
     with tempfile.TemporaryDirectory(dir=state) as temp:
         pending = Path(temp)
         timings = {}
-        for name, desc in plan["layers"].items():
-            timings[name] = materialize(desc, pending / name, blobs)
+        layers = plan["layers"]
+        # Materialize and authenticate the decoder before executing it.
+        timings["tools"] = materialize(layers["tools"], pending, blobs)
+        for name, desc in layers.items():
+            if name != "tools":
+                timings[name] = materialize(desc, pending, blobs)
         _write(pending / "receipt.json", {"plan": plan, "timings": timings})
         complete = state / ("runtime-" + pending.name)
         pending.rename(complete)
     link = state / ("link-" + pending.name)
     link.symlink_to(complete)
     link.replace(state / "current")
+    cache_tools.activate(state / "current/tools")
     source = state / "current/source"
     for key in ROOTS["source"]:
         if (source / key).is_file():
@@ -300,9 +303,14 @@ if not bool((product == 32).all()):
 
 
 def install(root, current, layers):
-    identity = seed.current_identity(root)
-    targets = seed.builds(root, identity) if identity else []
-    if set(layers) != {"source", "python", *("lean/" + name for _, _, name in targets)}:
+    identity = runtime_inputs.current_identity(root)
+    targets = runtime_inputs.builds(root, identity) if identity else []
+    if set(layers) != {
+        "source",
+        "python",
+        "tools",
+        *("lean/" + name for _, _, name in targets),
+    }:
         raise ValueError("Lean layers do not match the committed project")
     home = Path.home()
     _link(current / "python/python", home / ".local/share/uv/python")
@@ -317,12 +325,12 @@ def install(root, current, layers):
         _link(current / "lean" / targets[0][2] / ".elan", home / ".elan")
     subprocess.run(["uv", "sync", "--locked", "--offline"], check=True, cwd=root)
     for directory, selected, _ in targets:
-        seed.lake_build(directory, selected, verify=True)
+        runtime_inputs.lake_build(directory, selected)
     subprocess.run(
         [
             sys.executable,
             "-IB",
-            Path(seed.__file__).with_name("environment.py"),
+            Path(runtime_inputs.__file__).with_name("environment.py"),
             "--python",
         ],
         cwd=root,
@@ -337,11 +345,11 @@ def verify(plan, root, state):
     receipt = json.loads((current / "receipt.json").read_bytes())
     if (
         receipt["plan"] != plan
-        or seed.git(root, "rev-parse", "HEAD").decode().strip() != plan["revision"]
+        or runtime_inputs.git(root, "rev-parse", "HEAD").decode().strip()
+        != plan["revision"]
     ):
         raise ValueError("Runtime receipt or checkout changed")
-    if not plan["exact"]:
-        install(root, current, plan["layers"])
+    install(root, current, plan["layers"])
     python = root / ".venv/bin/python"
     subprocess.run(
         ["uv", "pip", "check", "--offline", "--python", python], cwd=root, check=True
@@ -353,7 +361,7 @@ def verify(plan, root, state):
         state / "runtime-ready.json",
         {
             "verified": True,
-            "fingerprint": seed.fingerprint(plan),
+            "fingerprint": runtime_inputs.fingerprint(plan),
             "kind": plan["kind"],
             "revision": plan["revision"],
             "region": plan["region"],
@@ -379,7 +387,14 @@ if __name__ == "__main__":
         raise ValueError("Invalid runtime state directory")
     if action == "stage":
         stage(selected, path.parent, state)
-    elif action == ("ready" if selected["exact"] else "verify"):
+    elif action == "verify":
         verify(selected, Path.cwd(), state)
+    elif action == "restore":
+        from vp import restore
+
+        restore.on_worker(
+            json.loads(path.with_name("recovery.json").read_bytes()),
+            selected["revision"],
+        )
     else:
         raise ValueError("Unexpected runtime install phase")

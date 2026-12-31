@@ -13,8 +13,6 @@ from unittest.mock import Mock, call, patch
 
 from vp import progress
 
-SYNC = Path(__file__).resolve().parents[1] / "vp/scripts/sync_environment.sh"
-
 
 class SetupOutput(unittest.TestCase):
     def test_git_progress_and_pack_writes_extend_the_deadline(self):
@@ -226,29 +224,3 @@ class SetupOutput(unittest.TestCase):
                     "[45s] Verifying SSH",
                 ],
             )
-
-    def test_verbose_locked_sync_and_preserved_installer_status(self):
-        for status in (0, 7):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as tmp:
-                result = subprocess.run(
-                    [
-                        "bash",
-                        SYNC,
-                        "compatible",
-                        "bash",
-                        "-c",
-                        f"echo syncing; exit {status}",
-                    ],
-                    env=dict(os.environ, VP_VERBOSE="1"),
-                    cwd=tmp,
-                    check=False,
-                    capture_output=True,
-                    text=True,
-                )
-                self.assertEqual(result.returncode, status)
-                self.assertEqual(
-                    result.stderr,
-                    "syncing\n"
-                    if status == 0
-                    else "syncing\nSynchronizing missing locked Python packages.\nsyncing\n",
-                )

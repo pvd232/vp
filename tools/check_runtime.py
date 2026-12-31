@@ -25,13 +25,22 @@ def check():
     layers = []
     keys = []
     for scope in ("a", "b"):
-        for values in itertools.product((0, 1), repeat=6):
+        for values in itertools.product((0, 1), repeat=7):
             # Vary each payload independently, including each Lean build.
-            names = ("system", "python", "source", "inputs", "lean/app", "lean/viper")
+            names = (
+                "system",
+                "tools",
+                "python",
+                "source",
+                "inputs",
+                "lean/app",
+                "lean/viper",
+            )
             payloads = {k: {"value": v} for k, v in zip(names, values, strict=True)}
             actual = runtime.keys(
                 scope=scope,
                 system=payloads["system"],
+                tools=payloads["tools"],
                 python=payloads["python"],
                 lean={"app": payloads["lean/app"], "viper": payloads["lean/viper"]},
                 sources=payloads["source"],

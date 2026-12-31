@@ -14,8 +14,7 @@ from vp.cache_launch import admissible
 
 
 def check():
-    # The planner excludes empty requirements. Include them here to cover
-    # the predicate's full set semantics independently of that precondition.
+    # Include incomplete requirements to test that no image can bypass admission.
     names = sorted(LAYERS)
     subsets = [
         subset
@@ -46,8 +45,8 @@ def check():
     for case, got, want in zip(cases, actual, expected, strict=True):
         if got is not want:
             raise ValueError(f"{case}: Python {got}, Lean {want}")
-    if sum(actual) != len(subsets):
-        raise ValueError("Expected exactly one accepting case per required subset")
+    if sum(actual) != 4:
+        raise ValueError("Expected only the four combinations of optional Lean layers")
     print(f"{len(cases)} admission decisions agree")
 
 

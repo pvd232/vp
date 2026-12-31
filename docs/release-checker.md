@@ -6,7 +6,7 @@ A stale lease can still name a real machine. Before deleting it, VP checks the w
 
 The request identifies the cloud project, resolved owner and full VM name. The lease records the zone and the expected resource IDs. The worker’s owner label and single owner metadata entry must agree with the caller. Repository metadata must match the lease in presence and value. The workload, lease token and instance identity must also match.
 
-The boot disk must have the expected name and decimal ID. Its nonblank link must match the boot attachment, which must be marked for automatic deletion. An image builder has exactly one extra attachment. That disk must be the named image target, with its own matching ID, the expected link, automatic deletion and a nonboot attachment.
+The boot disk must have the expected name and decimal ID. Its nonblank link must match the boot attachment, which must be marked for automatic deletion. Any unexpected attachment blocks release. For a submitted job, VP verifies and detaches the writable workspace before the final boot-only release check.
 
 For an authorized release, the only valid trace is one DELETE to the requested instance in the recorded zone. Otherwise the trace must contain zero DELETE requests. Recording an attempt even when the provider returns an error matters. An unsafe request cannot become a safe refusal just because it failed.
 

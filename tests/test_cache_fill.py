@@ -71,7 +71,7 @@ class FillTests(unittest.TestCase):
         self.cloud.project = POLICY.project
         self.cloud.service_account = POLICY.worker
         plan = runtime.plan(
-            self.cloud, project.request, self.source, {"match": "exact"}
+            self.cloud, project.request, self.source, {"image_id": "123"}
         )
         self.policy = replace(POLICY, scope=plan["scope"])
         publisher = Mock(project=POLICY.project, account=POLICY.publisher)
@@ -116,7 +116,7 @@ class FillTests(unittest.TestCase):
         return method(
             self.source,
             self.project.request,
-            {"match": "exact"},
+            {"image_id": "123"},
             zone,
             layer,
             **options,
@@ -134,6 +134,15 @@ class FillTests(unittest.TestCase):
         self.assertNotEqual(replica["generation"], cold["generation"])
         self.assertEqual(self.store.copies[-1], (cold["bucket"], replica["bucket"]))
         self.assertEqual(self.builds.submit.call_count, 1)
+
+    def test_bootstrap_is_gzip_and_independent_of_checkout_credentials(self):
+        self.cache.github_secret = "projects/test/secrets/key/versions/1"
+        cold = self.fill(layer="tools")
+        self.assertTrue(cold["object"].endswith(".tar.gz"))
+        self.assertEqual(self.fill(layer="tools", read=True), cold)
+        self.remote.assert_not_called()
+        self.builds.submit.assert_called_once()
+        self.assertNotIn("availableSecrets", self.builds.submit.call_args.args[1])
 
     def test_source_edit_reuses_dependencies(self):
         first = self.fill()

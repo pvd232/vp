@@ -20,8 +20,6 @@ structure Lease where
   vmId : Option String
   diskId : Option String
   repository : Option String
-  buildSource : Option String
-  targetId : Option String
 
 structure Attachment where
   boot : Bool
@@ -44,15 +42,10 @@ structure Disk where
   id : Option String
   link : String
 
-structure Target where
-  name : String
-  id : Option String
-
 structure Source where
   record : Lease
   vm : Vm
   disk : Option Disk
-  target : Option Target
 
 def hex32 (v : String) : Bool :=
   v.length == 32 && v.toList.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f'))
@@ -90,27 +83,11 @@ instance (s : Source) (r : Request) : Decidable (Owned s r) := by
   unfold Owned
   infer_instance
 
-/-- A builder has exactly one additional disk, identified independently by name and ID. -/
-def Extra (s : Source) (d : Disk) (rest : List Attachment) : Prop :=
-  if s.record.buildSource.getD "" = "" then rest = []
-  else match rest, s.target with
-    | [a], some t =>
-      a.boot = false ∧ a.autoDelete = true ∧ a.device = some "image-target" ∧
-      a.source = d.link ++ "-target" ∧ t.name = s.record.name ++ "-target" ∧
-      SameId s.record.targetId t.id
-    | _, _ => False
-
-instance (s : Source) (d : Disk) (rest : List Attachment) : Decidable (Extra s d rest) := by
-  unfold Extra
-  split
-  · infer_instance
-  · split <;> infer_instance
-
 def Attached (s : Source) : Prop :=
   match s.disk, s.vm.attachments with
   | some d, a :: rest =>
     d.name = s.record.name ∧ SameId s.record.diskId d.id ∧ nonblank d.link = true ∧
-    a.boot = true ∧ a.autoDelete = true ∧ a.source = d.link ∧ Extra s d rest
+    a.boot = true ∧ a.autoDelete = true ∧ a.source = d.link ∧ rest = []
   | _, _ => False
 
 instance (s : Source) : Decidable (Attached s) := by
@@ -170,7 +147,7 @@ theorem boot_identity {s : Source} {r : Request} {obs : List String}
     (ok : Agrees s r obs) (sent : obs ≠ []) :
     ∃ d a rest, s.disk = some d ∧ s.vm.attachments = a :: rest ∧
       d.name = r.name ∧ d.id = s.record.diskId ∧ a.source = d.link ∧
-      a.boot = true ∧ a.autoDelete = true ∧ Extra s d rest := by
+      a.boot = true ∧ a.autoDelete = true ∧ rest = [] := by
   have h := (exact_delete ok sent).1
   have hd := h.2.1
   unfold Attached at hd

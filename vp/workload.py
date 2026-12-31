@@ -21,7 +21,7 @@ def _inventory(source, path, selectors, bucket):
         or not selectors
     ):
         raise ValueError("Invalid VP input manifest, bucket or paths")
-    git = ["git", "--no-replace-objects", "-C", source.bundle.parent / "source"]
+    git = ["git", "--no-replace-objects", "-C", source.checkout]
     entry = subprocess.check_output(
         [*git, "ls-tree", "-l", source.revision, "--", path]
     ).split()

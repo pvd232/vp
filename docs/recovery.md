@@ -14,7 +14,7 @@ The CLI uses your account and project’s default bucket or a verified project d
 | Resume on new compute | `vp cpu --restore --spot --duration 8h` |
 | Preview GPU recovery without renting a GPU | `vp gpu --restore 70c85efa29ad --duration 4h --plan` |
 
-Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, VP uses the recovered manifests for image selection and locked installation. The launch commit still selects the recovery bucket.
+Replace the example ID with one from your list. The default is the latest save for the original launch commit. A different commit in the list means you should first open a clean checkout of that revision on its original branch. For a project without a portable origin, keep its directory name. Local restore checks for conflicting files and leaves dependency installation to you. On a new worker, VP restores the verified regional runtime first and checks the saved changes before using them. For dependency changes, restore locally, commit and push the new requirements, then launch that revision. The launch commit still selects the recovery bucket.
 
 ## Regional GPU handoff
 

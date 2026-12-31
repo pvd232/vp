@@ -7,7 +7,7 @@ import time
 import uuid
 from dataclasses import replace
 
-from . import cache_storage, git_access, runtime, seed
+from . import cache_storage, git_access, runtime, runtime_inputs
 from .cache_build import Builds
 from .cache_objects import Conflict, Objects
 from .cache_recipe import recipe
@@ -15,7 +15,8 @@ from .cache_retention import Registry
 from .cloud import ApiError
 
 LEASE_SECONDS = 180
-LAYERS = {"source", "python", "lean/project-lake", "lean/viper-lake"}
+REQUIRED = {"tools", "source", "python"}
+LAYERS = REQUIRED | {"lean/project-lake", "lean/viper-lake"}
 
 
 def publish(current, live, verified, pinned, digest):
@@ -118,14 +119,15 @@ class Cache:
     def _prepare(self, source, request, selection, zone, layer, pinned):
         """Recompute the key using RC-01. Never accept a caller-provided digest as the key."""
         if layer not in LAYERS:
-            raise ValueError("Only source, Python and Lean are regional runtime layers")
+            raise ValueError("Unsupported regional runtime layer")
         plan = runtime.plan(self.launcher, request, source, selection)
         item = plan["layers"].get(layer)
         if not item or item["action"] in {"unsupported", "incomplete"}:
             raise ValueError("Cannot fill an incomplete or unsupported runtime")
         if pinned is not None and not re.fullmatch("[0-9a-f]{64}", pinned):
             raise ValueError("Expected a pinned SHA-256 digest")
-        _remote(source)
+        if layer != "tools":
+            _remote(source)
         # Tool image and recipe revisions are part of the storage format. Keep
         # the logical key in the receipt for comparison with the launch plan.
         identity = {
@@ -142,7 +144,7 @@ class _Fill:
     def __init__(self, cache, identity, source, zone, pinned):
         self.cache = cache
         self.identity = identity
-        self.key = seed.fingerprint(identity)
+        self.key = runtime_inputs.fingerprint(identity)
         self.path = f"control/{self.key}.json"
         self.source = source
         self.zone = zone
@@ -242,7 +244,9 @@ class _Fill:
             }
         zone = job["zone"]
         bucket = self._bucket(zone, create="job" not in row)
-        name = f"candidate/{job['token']}.tar.zst"
+        name = f"candidate/{job['token']}" + runtime_inputs.archive_suffix(
+            self.identity["layer"]
+        )
         policy = self.cache.policy
         builds = Builds(
             self.cache.launcher, zone.rsplit("-", 1)[0], builder=policy.builder
@@ -286,7 +290,7 @@ class _Fill:
     def _submit(self, row, version, builds, job, body):
         if "job" not in row:
             # Write intent BEFORE the only POST. A lost response is not a failed build.
-            job["recipe"] = seed.fingerprint(body)
+            job["recipe"] = runtime_inputs.fingerprint(body)
             row["job"] = job
             version = self._save(row, version)
             try:
@@ -295,7 +299,7 @@ class _Fill:
                 if exc.status in {400, 401, 403, 404}:
                     self._failed(row, version)
                 raise
-        elif job["recipe"] != seed.fingerprint(body):
+        elif job["recipe"] != runtime_inputs.fingerprint(body):
             raise ValueError("Resume the pending build with its original recipe")
         elif not job.get("id"):
             job["id"] = builds.find(job["token"])
@@ -318,7 +322,7 @@ class _Fill:
         bucket = self._bucket(zone, create=bool(row["replicas"]))
         version = self._save(row, version)
         prefix = f"committed/{self.key}/{uuid.uuid4().hex}"
-        name = prefix + ".tar.zst"
+        name = prefix + runtime_inputs.archive_suffix(self.identity["layer"])
         objects = self.cache.objects
         info = objects.copy(
             origin["bucket"], origin["object"], origin["generation"], bucket, name
@@ -351,7 +355,7 @@ class _Fill:
             "zone": zone,
             "manifest": path,
             "generation": generation,
-            "fingerprint": seed.fingerprint(manifest),
+            "fingerprint": runtime_inputs.fingerprint(manifest),
         }
         current["sha256"] = manifest["sha256"]
         current.pop("pin", None)
@@ -362,7 +366,7 @@ class _Fill:
 
 def verified_replica(cache, row, bucket):
     """Check a directory entry after the caller verifies its regional bucket."""
-    key = seed.fingerprint(row["identity"])
+    key = runtime_inputs.fingerprint(row["identity"])
     ref = row["replicas"][bucket]
     if not re.fullmatch(rf"committed/{key}/[0-9a-f]{{32}}[.]json", ref["manifest"]):
         raise ValueError("Unexpected runtime manifest path")
@@ -370,8 +374,10 @@ def verified_replica(cache, row, bucket):
     if (
         not manifest
         or generation != ref["generation"]
-        or manifest["object"] != ref["manifest"].removesuffix(".json") + ".tar.zst"
-        or seed.fingerprint(manifest) != ref["fingerprint"]
+        or manifest["object"]
+        != ref["manifest"].removesuffix(".json")
+        + runtime_inputs.archive_suffix(row["identity"]["layer"])
+        or runtime_inputs.fingerprint(manifest) != ref["fingerprint"]
         or manifest["identity"] != row["identity"]
         or manifest["bucket"] != bucket
         or manifest["sha256"] != row["sha256"]

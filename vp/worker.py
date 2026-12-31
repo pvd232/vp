@@ -2,23 +2,20 @@
 
 import hashlib
 import json
-import os
 import re
 import shlex
 import shutil
 import subprocess
 import tarfile
-import tempfile
 import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 from urllib.parse import quote
 
-from . import config, progress, project, seed
+from . import config, progress, project
 from .cloud import instances
 from .environment import viper_bucket, viper_settings, workspace_disk_gib
 from .leases import IMAGES, matches_resource
-from .seed import MARKER as PROJECT_SEED_MARKER
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT = {"cpu": "ubuntu", "gpu": "cuda"}
@@ -39,16 +36,14 @@ class Source:
     branch: str
     revision: str
     origin: str
-    bundle: Path
+    checkout: Path
     manifests: dict[str, bytes]
     bucket: str | None = None
     dirty: bool = False
     user_name: str = ""
     user_email: str = ""
-    recovery: Path | None = None
+    recovery: dict | None = None
     viper_manifest: bytes | None = None
-    fetch_url: str | None = None
-    cached_source: dict | None = None
     runtime: dict | None = None
 
 
@@ -167,7 +162,6 @@ def prepare(value, branch, directory):
     ):
         raise ValueError("Invalid project branch")
     repo = directory / "source"
-    archive = directory / "source.bundle"
     clone = ["git"]
     if not local and path.startswith("https://github.com/") and shutil.which("gh"):
         # Use the active gh login for private clones without persisting credentials.
@@ -221,15 +215,13 @@ def prepare(value, branch, directory):
     manifests = {
         key: git("show", f"{ref}:{key}") for key in project.MANIFESTS if key in paths
     }
-    if build_identity := seed.identity(repo, revision, name, manifests):
-        manifests[seed.MARKER] = json.dumps(build_identity, sort_keys=True).encode()
     identity = path if local else repo
     return Source(
         name,
         branch,
         revision,
         origin,
-        archive,
+        repo,
         manifests,
         bucket=viper_bucket(repo, revision),
         viper_manifest=git("show", f"{ref}:viper.toml")
@@ -239,38 +231,6 @@ def prepare(value, branch, directory):
         user_name=_config(identity, "user.name"),
         user_email=_config(identity, "user.email"),
     )
-
-
-def ensure_source_bundle(source):
-    """Materialize a bundle only for an offline transfer or a separate image builder."""
-    if not source.bundle.is_file():
-        repo = source.bundle.parent / "source"
-        ref = "refs/heads/" + source.branch
-        if (
-            subprocess.check_output(
-                ["git", "-C", repo, "rev-parse", ref], text=True
-            ).strip()
-            != source.revision
-        ):
-            raise ValueError("Frozen source revision changed")
-        progress.stage("Bundling project", source.name)
-        subprocess.run(
-            [
-                "git",
-                "-C",
-                repo,
-                "-c", "pack.threads=1",
-                "-c", "pack.window=0",
-                "-c", "pack.compression=1",
-                "bundle",
-                "create",
-                "--quiet",
-                source.bundle.resolve(),
-                ref,
-            ],
-            check=True,
-        )
-    return source.bundle
 
 
 def size_workspace_disk(cloud, req, source, *, minimal=False):
@@ -397,135 +357,76 @@ def check_tunnel(cloud, label, *, lease=None):
         raise ValueError("Expected the leased instance in the tunnel reservations")
 
 
-def select_image(cloud, kind, choice, source=None, *, with_tunnel=False):
-    """Return the boot URL, seed revision and compatibility evidence for a launch."""
+def image_architecture(image):
+    """Google omits the architecture on some x86 CUDA Ubuntu releases."""
+    if "architecture" not in image and re.fullmatch(
+        r"common-cu[0-9]+-ubuntu-2404-nvidia-[0-9]+-v[0-9]{8}", image.get("name", "")
+    ):
+        return "X86_64"
+    return image.get("architecture")
+
+
+def select_image(cloud, kind, choice, source=None):
+    """Resolve a system image without consulting project dependency history."""
     for prefix in (
         "https://www.googleapis.com/compute/v1/",
         "https://compute.googleapis.com/compute/v1/",
     ):
         choice = choice.removeprefix(prefix)
-    if choice in (DEFAULT[kind], IMAGES[kind]):
-        return None, "", None
-    if choice in DEFAULT.values():
-        raise ValueError(f"Use --image {DEFAULT[kind]} on a {kind.upper()}")
-    if kind == "gpu" and choice.startswith("projects/"):
-        # Explicit provider image references are independent of the VP cache.
-        return choice, "", None
-    choice = choice.removeprefix(f"projects/{cloud.project}/global/images/")
-    if choice.startswith(("projects/", "common-cu")):
-        owner = "ubuntu-os-cloud" if kind == "cpu" else "deeplearning-platform-release"
-        base = f"projects/{owner}/global/images/"
-        name = choice.removeprefix(base)
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name) or not (
-            name.startswith("ubuntu-2404-")
-            if kind == "cpu"
-            else name.startswith("common-cu") and "-ubuntu-2404-nvidia-" in name
-        ):
-            raise ValueError(f"Expected a compatible {owner} image")
-        image = cloud.call(
-            "https://compute.googleapis.com/compute/v1/" + base + name, missing=True
-        )
-        if (
-            not image
-            or image.get("status") != "READY"
-            or image.get("deprecated")
-            or image.get("architecture", "X86_64") != "X86_64"
-        ):
-            raise ValueError("Image must be ready, current and x86-64")
-        return image["selfLink"], "", None
-    if kind == "gpu":
-        if choice != "auto":
-            raise ValueError("Choose cuda or a named Google Cloud image")
-        if source and seed.MARKER in source.manifests:
-            slug = project.project_slug(source.manifests)
-            details = project.selection(
-                cloud,
-                slug,
-                source.manifests,
-                source.revision,
-                source.bundle.parent / "source",
-                with_tunnel=with_tunnel,
-            )
-            if details["link"] and details.get("cache_capable"):
-                details.update(
-                    cache_image=details["link"],
-                    cache_image_id=details["image_id"],
-                    cache_disk_gib=details["image_disk_gib"],
-                    link=None,
-                    boot_image=IMAGES["gpu"],
-                    reason="Native CUDA boot + " + details["reason"],
-                )
-                return None, source.revision, details
-            if details.get("expected") and source.recovery is None:
-                details.update(
-                    match="build",
-                    image=details["expected"],
-                    boot_image=IMAGES["gpu"],
-                    reason="Build one verified CPU/GPU environment cache before allocating the native CUDA worker.",
-                )
-                return None, "", details
-        return None, "", None
-    details = None
-    if source:
-        slug = ""
-        if all(key in source.manifests for key in project.MANIFESTS):
-            try:
-                slug = project.project_slug(source.manifests)
-            except (KeyError, ValueError):
-                pass
-            else:
-                details = project.selection(
-                    cloud,
-                    slug,
-                    source.manifests,
-                    source.revision,
-                    source.bundle.parent / "source",
-                    choice,
-                    with_tunnel=with_tunnel,
-                )
-        if details is None:
-            details = {
-                "image": "Ubuntu 24.04",
-                "project": source.name,
-                "revision": source.revision,
-                "link": None,
-                "match": "fallback",
-                "reason": "Missing or unsupported project image inputs.",
-            }
-        if (
-            choice == "auto"
-            and details.get("expected")
-            and source.recovery is None
-            and (
-                seed.MARKER in source.manifests
-                and details["match"] == "fallback"
-                or details["match"] == "fallback"
-                and not adjacent_viper(source)
-            )
-        ):
-            details = dict(
-                details,
-                image=details["expected"],
-                link=None,
-                match="build",
-                reason="Build a CPU image on two temporary VMs (builder and verifier), then launch the worker. VM, disk and image charges apply. Use --image ubuntu to skip the build.",
-            )
-        image = details["link"]
-    elif choice == "auto":
-        return None, "", None
-    else:
-        named = project.IMAGE_NAME.fullmatch(choice)
-        slug = named["slug"] if named else choice
-        image = project.selected(
-            cloud, slug, name=choice if named else None, with_tunnel=with_tunnel
-        )
-    if choice != "auto" and (
-        not image or choice not in (slug, image.rsplit("/", 1)[-1])
+    default = choice in ("auto", DEFAULT[kind], IMAGES[kind])
+    if default and source is None:
+        return None, None
+    if (
+        not default
+        and kind == "gpu"
+        and source is None
+        and choice.startswith("projects/")
     ):
-        raise ValueError(
-            "No verified CPU image matches this selection. Use auto or ubuntu."
+        return choice, None
+
+    owner = "ubuntu-os-cloud" if kind == "cpu" else "deeplearning-platform-release"
+    base = f"projects/{owner}/global/images/"
+    pattern = (
+        r"ubuntu-2404-[a-z0-9-]+"
+        if kind == "cpu"
+        else r"common-cu[0-9]+-ubuntu-2404-nvidia-[0-9]+-v[0-9]{8}"
+    )
+    path = (
+        IMAGES[kind]
+        if default
+        else choice
+        if choice.startswith("projects/")
+        else base + choice
+    )
+    name = path.removeprefix(base)
+    if not path.startswith(base) or not default and not re.fullmatch(pattern, name):
+        raise ValueError(f"Expected a compatible {owner} image")
+    image = cloud.call(
+        "https://compute.googleapis.com/compute/v1/" + path, missing=True
+    )
+    if (
+        not image
+        or image.get("status") != "READY"
+        or image.get("deprecated")
+        or image_architecture(image) != "X86_64"
+        or not re.fullmatch("[0-9]+", image.get("id", ""))
+        or not re.fullmatch(pattern, image.get("name", ""))
+        or (
+            name.startswith("family/")
+            and image.get("family") != name.removeprefix("family/")
         )
-    return image, details["revision"] if image and details else "", details
+        or (not name.startswith("family/") and image["name"] != name)
+    ):
+        raise ValueError("Image must be ready, current and x86-64")
+    pinned = base + image["name"]
+    if source is None:
+        return pinned, None
+    return pinned, {
+        "image": image["name"],
+        "image_id": image["id"],
+        "match": "system",
+        "reason": "Verified system image for regional runtime",
+    }
 
 
 # A worker can launch another worker. Keep the runtime explicit so neither
@@ -541,7 +442,6 @@ _MODULES = (
     "cache_launch",
     "cache_objects",
     "cache_recipe",
-    "cache_refresh",
     "cache_retention",
     "cache_storage",
     "capacity_advisor",
@@ -561,7 +461,6 @@ _MODULES = (
     "gpus",
     "handoff",
     "iap",
-    "image_recipe",
     "images",
     "latency",
     "telemetry",
@@ -584,8 +483,8 @@ _MODULES = (
     "regional",
     "restore",
     "runtime",
-    "seed",
-    "source_cache",
+    "runtime_inputs",
+    "cache_transport",
     "submission",
     "ssh_config",
     "peers",
@@ -601,17 +500,16 @@ _MODULES = (
 def tools():
     """Return the installed runtime resources, relative to the worker root."""
     scripts = (
-        *project.RECIPE,
-        *project.TUNNEL_RECIPE,
+        "desktop-commander.package-lock.json",
+        "tunnel_tools.py",
+        "install_uv.sh",
         "install_lean.sh",
-        "project_seed.sh",
         "cache_builder.Dockerfile",
         "cache_builder.py",
         "cache_install.py",
-        "claim_cache.sh",
+        "cache_tools.py",
         "regional.sh",
         "continuation.sh",
-        "sync_environment.sh",
         "worker.sh",
     )
     return sorted(
@@ -644,86 +542,23 @@ def adjacent_viper(source):
     return f"{match[1]}{match[2]}/viper.git", pin
 
 
-def bundle_viper(directory, origin, pin):
-    """Fetch the pinned commit on the launch host and ship only its history."""
-    repo = directory / "viper.git"
-    bundle = directory / "viper.bundle"
-    subprocess.run(["git", "init", "--bare", "-q", repo], check=True)
-    git = ["git", "-C", repo]
-    if origin.startswith("https://") and shutil.which("gh"):
-        git += ["-c", "credential.https://github.com.helper=!gh auth git-credential"]
-    progress.run_git([*git, "fetch", "--progress", "--no-tags", origin, pin], repo)
-    ref = "refs/heads/vp-viper"
-    subprocess.run([*git, "update-ref", ref, pin], check=True)
-    subprocess.run([*git, "bundle", "create", bundle.resolve(), ref], check=True)
-    return bundle
-
-
-def _add_bundle(archive, bundle):
-    """Compress repeats across Git objects while keeping the original for builds."""
-    size = bundle.stat().st_size
-    if size >= 8 * 1024**2 and shutil.which("zstd"):
-        with tempfile.TemporaryDirectory(dir=bundle.parent) as tmp:
-            packed = Path(tmp) / (bundle.name + ".zst")
-            result = subprocess.run(
-                ["zstd", "-q", "-T2", "--long=28", "-o", packed, "--", bundle],
-                check=False,
-            )
-            if result.returncode == 0 and packed.stat().st_size < size:
-                archive.add(packed, arcname=packed.name, recursive=False)
-                return
-    archive.add(bundle, arcname=bundle.name, recursive=False)
-
-
-def fetch_url(source):
-    """Use only the exact published branch tip, including for a local checkout."""
-    from urllib.parse import quote
-
-    from .git_access import _github_slug, _probe
-
-    slug = _github_slug(source.origin)
-    if not slug:
-        return None
-    url = f"https://github.com/{slug}.git"
-    ref = "refs/heads/" + source.branch
-    try:
-        tip = subprocess.run(
-            ["git", "ls-remote", "--refs", "--", url, ref],
-            env={
-                "PATH": os.environ["PATH"],
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_TERMINAL_PROMPT": "0",
-            },
-            cwd="/",
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=10,
-            check=False,
+def _manifest(source):
+    """No project can bypass regional admission through another transport."""
+    plan = source.runtime
+    if (
+        not plan
+        or plan.keys() != {"kind", "region", "revision", "layers"}
+        or plan["revision"] != source.revision
+        or not {"source", "python", "tools"} <= plan["layers"].keys()
+    ):
+        raise ValueError(
+            "Expected a complete regional manifest at the selected revision"
         )
-    except (OSError, subprocess.TimeoutExpired):
-        tip = None
-    if tip is not None and tip.returncode == 0:
-        return (
-            url if tip.stdout.strip() == f"{source.revision}\t{ref}".encode() else None
-        )
-    # Private refs are invisible to anonymous HTTPS. Verify them with the
-    # launcher's GitHub login, but let the worker use only its own deploy key.
-    revision, _ = _probe(
-        None,
-        "gh",
-        "api",
-        "--hostname",
-        "github.com",
-        f"repos/{slug}/git/ref/heads/{quote(source.branch, safe='/')}",
-        "--jq",
-        ".object.sha",
-    )
-    return f"git@github.com:{slug}.git" if revision == source.revision else None
+    return plan
 
 
 def package(directory, source=None):
-    """Ship the selected transport and any recovery inputs for this launch."""
+    """Ship tools and immutable descriptors. All archive bytes stay in the cloud."""
     output = directory / "worker.tar"
     with tarfile.open(output, "w") as archive:
         for name in tools():
@@ -732,35 +567,13 @@ def package(directory, source=None):
                 raise ValueError(f"Missing or unsafe worker resource: {name}")
             archive.add(path, arcname=name, recursive=False)
         if source:
-            if source.runtime is not None:
-                if (
-                    source.cached_source is not None
-                    or source.fetch_url is not None
-                    or source.recovery is not None
-                    or source.runtime.get("revision") != source.revision
-                    or type(source.runtime.get("exact")) is not bool
-                ):
-                    raise ValueError("Unexpected source transport or runtime revision")
-                marker = directory / "runtime.json"
-                marker.write_text(json.dumps(source.runtime, allow_nan=False))
-                archive.add(marker, arcname=marker.name, recursive=False)
-            elif source.cached_source:
-                marker = directory / "source.json"
-                marker.write_text(json.dumps(source.cached_source))
-                archive.add(marker, arcname=marker.name, recursive=False)
-            elif source.fetch_url:
-                marker = directory / "source.url"
-                marker.write_text(source.fetch_url)
-                archive.add(marker, arcname=marker.name, recursive=False)
-            else:
-                _add_bundle(archive, ensure_source_bundle(source))
-            sibling = adjacent_viper(source)
-            if sibling and source.runtime is None:
-                _add_bundle(archive, bundle_viper(directory, *sibling))
+            descriptors = {"runtime.json": _manifest(source)}
             if source.recovery is not None:
-                if source.recovery.is_symlink() or not source.recovery.is_file():
-                    raise ValueError("Expected a regular recovery archive")
-                archive.add(source.recovery, arcname="recovery.tar.gz", recursive=False)
+                descriptors["recovery.json"] = source.recovery
+            for filename, descriptor in descriptors.items():
+                marker = directory / filename
+                marker.write_text(json.dumps(descriptor, allow_nan=False))
+                archive.add(marker, arcname=filename, recursive=False)
     return output
 
 
@@ -770,8 +583,6 @@ def install(
     source,
     *,
     cloud,
-    seed,
-    match,
     verbose=False,
     tunnel=None,
     bare_bucket=None,
@@ -779,7 +590,7 @@ def install(
 ):
     """Install the payload via IAP using the VM's attached identity for nested work."""
     vm, ssh, flags = host
-    args = [config.render_for_worker(cloud.settings), vm["model"], str(int(seed))]
+    args = [config.render_for_worker(cloud.settings), vm["model"]]
     if source:
         args += [
             source.name,
@@ -788,7 +599,6 @@ def install(
             source.origin,
             source.user_name,
             source.user_email,
-            match,
             source.bucket or "",
         ]
         sibling = adjacent_viper(source)
@@ -796,22 +606,15 @@ def install(
             args.extend(sibling)
     elif bare_bucket:
         args += ["", bare_bucket]
-    exact_seed = bool(
-        source and match == "exact" and PROJECT_SEED_MARKER in source.manifests
-    )
-    runtime_env = ""
-    if source and source.runtime is not None:
+    if source:
+        plan = _manifest(source)
         if (
             tunnel
             or not vm.get("network", {}).get("private_google_access")
-            or vm["zone"].rsplit("-", 1)[0] != source.runtime["region"]
-            or not vm["name"].startswith(f"vp-{source.runtime['kind']}-")
-            or (source.runtime["exact"] and not exact_seed)
+            or vm["zone"].rsplit("-", 1)[0] != plan["region"]
+            or not vm["name"].startswith(f"vp-{plan['kind']}-")
         ):
             raise ValueError("Regional runtime differs from the private worker lease")
-        runtime_env = (
-            "VP_RUNTIME=exact " if source.runtime["exact"] else "VP_RUNTIME=regional "
-        )
     stage_env = ""
     if stage := vm.get("handoff"):
         cpu = stage["service_account"]
@@ -831,9 +634,6 @@ def install(
         'umask 077; mkdir -p "$HOME/tools"; mkdir "$HOME/tools/vp"; '
         'cd "$HOME/tools/vp"; tar -xf -; '
         f"VP_SCP={int(minimal)} VP_VERBOSE={int(verbose)} "
-        + runtime_env
-        + ("VP_REQUIRE_OFFLINE=1 " if exact_seed or runtime_env else "")
-        + ("VP_CACHE_DISK=1 " if vm.get("cache_image") else "")
         + stage_env
         + (
             "VP_TUNNEL_RESOURCE="

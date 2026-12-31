@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from vp import runtime, seed, worker
+from vp import runtime, runtime_inputs, worker
 from vp.capacity_advisor import Request
 from vp.costs import Workload
 
@@ -17,7 +17,7 @@ class RuntimeTests(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.repo = self.root / "demo"
         self.repo.mkdir()
-        seed.git(self.repo, "init", "-q")
+        runtime_inputs.git(self.repo, "init", "-q")
         (self.repo / "lean").mkdir()
         (self.repo / "lean/lean-toolchain").write_text("leanprover/lean4:v4.29.0")
         (self.repo / "lean/Foo.lean").write_text("def x := 1")
@@ -41,8 +41,8 @@ class RuntimeTests(unittest.TestCase):
         self.request = Request("cpu", "STANDARD", 3600, nat="private")
 
     def commit(self):
-        seed.git(self.repo, "add", ".")
-        seed.git(
+        runtime_inputs.git(self.repo, "add", ".")
+        runtime_inputs.git(
             self.repo,
             "-c",
             "user.name=Test",
@@ -55,9 +55,12 @@ class RuntimeTests(unittest.TestCase):
         frozen = Path(tempfile.mkdtemp(dir=self.root))
         return worker.prepare(str(self.repo), None, frozen)
 
-    def plan(self, source=None, req=None, match="exact"):
+    def plan(self, source=None, req=None, image_id="123"):
         return runtime.plan(
-            self.cloud, req or self.request, source or self.source, {"match": match}
+            self.cloud,
+            req or self.request,
+            source or self.source,
+            {"image_id": image_id},
         )
 
     def test_frozen_layer_invalidation(self):
@@ -105,7 +108,7 @@ class RuntimeTests(unittest.TestCase):
         for key in ("uv.lock", "pyproject.toml"):
             files = self.source.manifests.copy()
             files[key] += b"\n# changed"
-            with self.assertRaisesRegex(ValueError, "seed"):
+            with self.assertRaisesRegex(ValueError, "differ from committed"):
                 self.plan(replace(self.source, manifests=files))
         with self.assertRaisesRegex(ValueError, "immutable"):
             self.plan(replace(self.source, revision="main"))
@@ -117,9 +120,21 @@ class RuntimeTests(unittest.TestCase):
         self.cloud.call.side_effect = OSError("credential")
         with self.assertRaisesRegex(ValueError, "Cannot read"):
             self.plan()
-        unknown = self.plan(req=replace(self.request, nat="ephemeral"))
-        self.assertEqual(unknown["action"], "unknown")
-        self.assertNotIn("credential", json.dumps(unknown))
+        with self.assertRaisesRegex(ValueError, "Cannot read") as error:
+            self.plan(req=replace(self.request, nat="ephemeral"))
+        self.assertNotIn("credential", str(error.exception))
+
+    def test_cuda_boot_without_explicit_architecture(self):
+        image = self.cloud.call.return_value
+        del image["architecture"]
+        with self.assertRaisesRegex(ValueError, "x86-64"):
+            self.plan()
+        image["name"] = "common-cu129-ubuntu-2404-nvidia-580-v20261215"
+        request = replace(self.request, kind="gpu")
+        self.assertEqual(self.plan(req=request)["image_id"], "123")
+        image["architecture"] = "ARM64"
+        with self.assertRaisesRegex(ValueError, "x86-64"):
+            self.plan(req=request)
 
     def test_graph_checks_edges_and_each_variant(self):
         project = {"project": {"name": "demo", "dependencies": ["x==1"]}}
@@ -156,6 +171,9 @@ class RuntimeTests(unittest.TestCase):
         self.assertIn("vp/runtime.py", worker.tools())
         cpu = self.plan()["layers"]
         gpu = replace(self.request, kind="gpu")
+        self.cloud.call.return_value["name"] = (
+            "common-cu129-ubuntu-2404-nvidia-580-v20261215"
+        )
         cuda = self.plan(req=gpu)["layers"]
         other = replace(
             gpu, image="projects/demo/global/images/common-cu130-ubuntu-2404-nvidia-580"
@@ -186,22 +204,19 @@ class RuntimeTests(unittest.TestCase):
                 self.assertIn("?ref=" + sibling[1], call.args[-3])
 
     def test_actions_and_incremental_region_quotes(self):
-        pending = self.plan(match="build")
-        self.cloud.call.assert_not_called()
-        self.assertIsNone(pending["layers"]["system"]["key"])
-        self.assertEqual(pending["layers"]["python"]["action"], "build")
-        self.assertEqual(
-            self.plan(match="compatible")["layers"]["python"]["action"], "stale"
-        )
+        for req in (self.request, replace(self.request, kind="gpu")):
+            with self.assertRaisesRegex(ValueError, "boot image changed"):
+                self.plan(req=req, image_id="456")
         identity = self.plan()
         self.assertTrue(identity["image"].endswith("/images/ubuntu"))
         self.assertEqual(identity["image_id"], "123")
-        self.assertEqual(identity["layers"]["python"]["cost_usd"], 0)
-        self.assertEqual(identity["layers"]["source"]["action"], "unknown")
+        for name in ("python", "tools", "source", "lean/project-lake"):
+            self.assertIsNone(identity["layers"][name]["cost_usd"])
+            self.assertEqual(identity["layers"][name]["action"], "unknown")
         self.assertNotIn(self.cloud.account, json.dumps(identity))
         work = Workload(location="us-east4", input_bytes=1024**3)
-        local = runtime.for_region(identity, "us-east4", self.source, work)
-        remote = runtime.for_region(identity, "asia-east1", self.source, work)
+        local = runtime.for_region(identity, "us-east4", work)
+        remote = runtime.for_region(identity, "asia-east1", work)
         self.assertEqual(local["layers"]["inputs"]["cost_usd"], 0)
         self.assertGreater(remote["layers"]["inputs"]["cost_usd"], 0)
         self.assertEqual(

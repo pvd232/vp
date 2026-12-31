@@ -54,15 +54,10 @@ class Request:
     region: str | None = None
     flex_wait: int = 0
     image: str | None = None
-    build_source: str | None = None
-    test_image: bool = False
     nat: str = "ephemeral"
     machine_type: str | None = None
     data_region: str | None = None
     disk_gib: int | None = None
-    cache_image: str | None = None
-    cache_disk_gib: int = 50
-    cache_image_id: str | None = None
     prefer_ready_network: bool = False
     accelerator: str | None = None
     accelerator_count: int = 1
@@ -82,24 +77,6 @@ class Request:
             type(self.disk_gib) is not int or self.disk_gib < 10
         ):
             raise ValueError("Invalid boot disk capacity")
-        if type(self.cache_disk_gib) is not int or self.cache_disk_gib < 10:
-            raise ValueError("Invalid environment cache disk capacity")
-        if self.cache_image is not None:
-            if self.build_source:
-                raise ValueError("An image builder cannot attach an environment cache")
-            if not isinstance(self.cache_image, str) or not re.fullmatch(
-                r"(?:https://(?:www[.]googleapis[.]com|compute[.]googleapis[.]com)/compute/v1/)?"
-                r"projects/[a-z][a-z0-9-]+/global/images/[a-z][a-z0-9-]+",
-                self.cache_image,
-            ):
-                raise ValueError("Expected an exact environment cache image URL")
-        if self.cache_image_id is not None and (
-            self.cache_image is None
-            or not isinstance(self.cache_image_id, str)
-            or not self.cache_image_id.isascii()
-            or not self.cache_image_id.isdecimal()
-        ):
-            raise ValueError("Invalid environment cache image identity")
 
     @property
     def machine(self):
@@ -112,13 +89,6 @@ class Request:
     def disk(self):
         """Size each balanced persistent disk in GiB."""
         return self.disk_gib or (50 if self.kind == "cpu" else 120)
-
-    @property
-    def total_disk_gib(self):
-        """Account for the boot disk and any private, auto-deleting cache/target."""
-        return self.disk * (2 if self.build_source else 1) + (
-            self.cache_disk_gib if self.cache_image else 0
-        )
 
 
 def recommendations(response, req, zones):

@@ -1,14 +1,12 @@
 # Starting a private worker from regional storage
 
-[RC-04](../contracts/regional-runtime.md#rc-04--admit-and-start-a-worker-offline)
-uses the existing image selector, placement loop, worker installer and rollback.
-The regional path is opt-in per project and launch identity. A machine with
-no matching profile keeps the existing transport. Explicit images, uploaded
-workspaces, restored saves and explicit NAT routes retain their own paths.
+[RC-07](../checklists/RC-07.md) requires regional admission on every new
+project worker. This includes explicit system images, transfers and restores.
+Use bare workers for standalone VMs. Project workers use IAP and private networking.
 
 ## Operator setup
 
-1. Read the scope from the runtime section of a JSON project plan. Check the
+1. Run `vp cpu . --ssh --plan --json`. The missing-profile diagnostic names the required file and scope. Check the
    GitHub origin, revision, cloud project and account. Prepare a trusted
    [builder image](runtime-fill.md) and review the [storage boundary](runtime-storage.md).
 2. Create an owner-controlled file at
@@ -24,7 +22,7 @@ workspaces, restored saves and explicit NAT routes retain their own paths.
    equivalent. Check the regional reason on the source row. Remove `--plan`
    to launch. A plan only looks up entries. An unavailable or invalid cache
    stops the configured path. For MCP, connect through the gateway over IAP.
-   Direct worker tunnels require a different route.
+   Direct worker tunnels are limited to bare launches.
 
 ```json
 {
@@ -50,9 +48,10 @@ the project, build image and policy together before changing any pin.
 
 ## Placement and startup
 
-An exact seed supplies dependencies. The region still supplies the pinned
-source bundle. A compatible image supplies offline tools. VP prepares source,
-Python and any required Lean layers before requesting the VM. On a stockout
+VP pins the boot image and prepares tools, source, Python and any required
+Lean layers in the selected region before requesting a VM. The tools archive
+uses gzip so a clean base image can decode it without zstd. The verified tools
+then decode the other archives. On a stockout
 the next region must pass the same checks. The compute response and disks
 must match the requested identity, including immutable image IDs.
 
@@ -76,18 +75,20 @@ not be summed. A local archive hit is distinct from a regional GCS hit.
 ## Evidence
 
 [Admission.complete](../lean/Admission.lean) proves the decision iff private
-placement, regional agreement, boot agreement and equality of the required
+placement, mandatory tools, Python and source, regional agreement, boot agreement and equality of the required
 and available layer sets all hold. Lists may contain duplicates.
 `Admission.staleRegion` rules out reuse across a region change. The module
 checks theorem axioms. Run `python3 tools/check_admission.py` to compare the
-Lean decoder with [admissible](../vp/cache_launch.py) over all 2,048 cases
-for the four supported layer names. Provider evidence, manifest validation,
+Lean decoder with [admissible](../vp/cache_launch.py) over all 8,192 cases
+for the five supported layer names. Provider evidence, manifest validation,
 archive confinement and physical network isolation are assumptions outside
 this proof. See the [placement trace](../tests/test_runtime_admission.py),
 [worker checks](../tests/test_cache_install.py) and
 [CLI rollback tests](../tests/test_cli_examples.py).
 
-## Live review on December 30, 2026
+## Historical RC-04 review on December 30, 2026
+
+These trials predate RC-07. See [current evidence](runtime-migration.md).
 
 The operator used isolated profiles, private IPv4 workers, IAP and one-hour
 Spot limits. Only the launcher read compact receipts. Git fetches, build

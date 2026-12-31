@@ -25,6 +25,6 @@ class LiveMatrix(unittest.TestCase):
                 if tokens[0] in {"init", "cpu", "gpu", "scp", "renew", "save"}:
                     self.assertIn("--plan", tokens)
                 if tokens[0] in {"bucket", "image", "nat"} and tokens[1] in {
-                    "create", "update", "delete", "build", "prune", "setup"
+                    "create", "update", "delete", "prune", "setup"
                 }:
                     self.assertIn("--plan", tokens)

@@ -64,7 +64,6 @@ class Simulated:
         self.service_account = "worker@example.invalid"
         self.vm = None
         self.disk = None
-        self.target = None
         self.attempts = []
         self.failure = None
         self.removals = 0
@@ -80,18 +79,15 @@ class Simulated:
             self.vm = {**body, "id": "12", "lastStartTimestamp": "2026-11-13T12:00:00Z"}
             self.vm["disks"][0]["source"] = "disk_url"
             self.disk = {"name": body["name"], "id": "13", "selfLink": "disk_url"}
-            if len(body["disks"]) == 2:
-                self.vm["disks"][1]["source"] = "disk_url-target"
-                self.target = {"name": body["name"] + "-target", "id": "14"}
             return {"name": "op"}
         if method == "DELETE":
             self.removals += 1
-            self.vm = self.disk = self.target = None
+            self.vm = self.disk = None
             return {"name": "delete"}
         if "/instances/" in path:
             return self.vm
         if "/disks/" in path:
-            return self.target if path.endswith("-target") else self.disk
+            return self.disk
         raise AssertionError(path)
 
     def wait(self, scope, op, *, queue_seconds=0):
@@ -294,21 +290,6 @@ class VpTests(unittest.TestCase):
         self.assertEqual(ca.Request("cpu", "STANDARD", 3600,
                                    machine_type="n2-custom-6-12288").machine, "n2-custom-6-12288")
 
-    def test_image_setup_has_no_worker_identity(self):
-        for args in ({"build_source": "base"}, {"test_image": True}):
-            req = ca.Request("cpu", "STANDARD", 1800, **args)
-            body = leases.insert_body(
-                req,
-                "worker",
-                "lease",
-                "zone",
-                SUBNET,
-                owner="a" * 32,
-                service_account="worker@example.invalid",
-            )
-            self.assertNotIn("serviceAccounts", body)
-            self.assertEqual(body["tags"]["items"], [network.SSH_TAG])
-
     def test_no_forecast_does_not_gate_spot(self):
         c = Mock()
         c.call.return_value = {}
@@ -499,17 +480,6 @@ class LeaseTests(unittest.TestCase):
             self.assertEqual(call.args, (self.cloud, "us-east4", "existing"))
         self.assertEqual(leases.release(self.cloud, record["name"])["network"], GATEWAY)
 
-    def test_temporary_vms_have_distinct_progress_labels(self):
-        record = {"name": "vp-cpu-1-2"}
-        self.assertEqual(leases._vm_label(record), "CPU worker")
-        self.assertEqual(
-            leases._vm_label(dict(record, build_source="ubuntu")),
-            "temporary image builder",
-        )
-        self.assertEqual(
-            leases._vm_label(dict(record, test_image=True)), "temporary image verifier"
-        )
-
     def test_release_shows_real_polls_without_reissuing_delete(self):
         record = leases.admit(self.cloud, GPU, self.report)
         original = self.cloud.call
@@ -598,18 +568,6 @@ class LeaseTests(unittest.TestCase):
         req = ca.Request("gpu", "FLEX_START", 21600, flex_wait=600)
         record = leases.admit(self.cloud, req, self.report)
         self.assertEqual([a["queue_seconds"] for a in record["attempts"]], [0])
-
-    def test_image_target_is_pinned_and_replacement_is_protected(self):
-        req = ca.Request("cpu", "STANDARD", 1800, build_source="base")
-        record = leases.admit(self.cloud, req, self.report)
-        self.assertEqual(record["target_id"], self.cloud.target["id"])
-        self.cloud.target["id"] = "other"
-        with self.assertRaisesRegex(RuntimeError, "target disk was replaced"):
-            leases.release(self.cloud, record["name"])
-        self.assertFalse(self.cloud.removals)
-        self.cloud.target["id"] = record["target_id"]
-        leases.release(self.cloud, record["name"])
-        self.assertEqual(self.cloud.removals, 1)
 
     def test_missing_ownership_ids_cannot_release_an_allocated_vm(self):
         record = leases.admit(self.cloud, CPU, self.report)

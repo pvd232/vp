@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -36,15 +37,7 @@ class RegionalMounts(unittest.TestCase):
 
     def setUp(self):
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        tools = self.home / "tools/vp"
-        tools.mkdir(parents=True)
-        (tools / "launch-project").write_text("rico\n")
         self.projects = self.home / "projects"
-        self.project = f"{self.projects}/rico/lean/.lake"
-        self.sibling = f"{self.projects}/viper/lean/.lake"
-        self.first = f"{self.project} 8:1 /opt/vp-seed/project-lake"
-        self.second = f"{self.sibling} 8:1 /opt/vp-seed/viper-lake"
-        self.stub("lsblk", "echo 8:1")
         self.stub("realpath", 'echo "${!#}"')
         self.stub("id", "echo 1001")
         self.stub(
@@ -52,11 +45,9 @@ class RegionalMounts(unittest.TestCase):
             """
 case "$*" in
     "-nro SOURCE -M $HOME/projects") echo /dev/disk/by-id/google-vp-workspace ;;
-    "-rn -M /mnt/vp-cache -o MAJ:MIN,FSROOT") echo '8:1 /' ;;
-    "-rnR -M $HOME/projects -o TARGET,MAJ:MIN,FSROOT")
-        echo "$HOME/projects 8:2 /"
+    "-rnR -M $HOME/projects -o TARGET")
+        echo "$HOME/projects"
         if [[ -n $BINDS ]]; then echo "$BINDS"; fi ;;
-    "-rnR -M $HOME/projects -o TARGET") echo "$HOME/projects" ;;
     *) exit 2 ;;
 esac
 """,
@@ -66,9 +57,6 @@ esac
             """
 case $2 in
     blkid) echo aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa ;;
-    umount) [[ $3 == -- && $# == 4 ]] || exit 2
-        echo "unmount $4"
-        [[ $4 != "$BUSY" ]] ;;
     unshare) echo sealed ;;
     *) exit 2 ;;
 esac
@@ -80,7 +68,7 @@ esac
         path.write_text("#!/bin/bash\nset -eu\n" + script + "\n")
         path.chmod(0o700)
 
-    def seal(self, *binds, busy=""):
+    def seal(self, *binds):
         return subprocess.run(
             ["/bin/bash", "-x", regional.SCRIPT.with_name("regional.sh"), "seal"],
             env={
@@ -89,29 +77,19 @@ esac
                 "VIPER_STAGING_BUCKET": "vp-stage-" + "a" * 32,
                 "VIPER_HF_REPOSITORY": "owner/data",
                 "BINDS": "\n".join(binds),
-                "BUSY": busy,
             },
             text=True,
             capture_output=True,
             check=False,
         )
 
-    def test_busy_bind_stops_seal_and_retry_skips_detached_mount(self):
-        first = self.seal(self.first, self.second, busy=self.sibling)
-        self.assertNotEqual(first.returncode, 0)
-        self.assertEqual(
-            first.stdout.splitlines(),
-            [
-                "unmount " + self.project,
-                "unmount " + self.sibling,
-            ],
-            first.stderr,
-        )
-        retry = self.seal(self.second)
-        self.assertEqual(retry.returncode, 0, retry.stderr)
-        self.assertEqual(
-            retry.stdout.splitlines(), ["unmount " + self.sibling, "sealed"]
-        )
+    def test_reject_any_nested_mount_before_seal(self):
+        for target in ("rico/lean/.lake", "viper/lean/.lake", "unknown"):
+            with self.subTest(target=target):
+                result = self.seal(str(self.projects / target))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Unexpected nested workspace mount", result.stderr)
+                self.assertEqual(result.stdout, "")
         self.assertEqual(self.seal().stdout, "sealed\n")
 
     def test_busy_submitted_workspace_rechecks_before_detach(self):
@@ -129,18 +107,6 @@ esac
             run.side_effect = [busy] * 4
             with self.assertRaisesRegex(RuntimeError, "Workspace still busy"):
                 regional._unmount(None, record)
-
-    def test_verify_every_bind_before_unmount(self):
-        for bad in (
-            self.first,
-            self.second.replace("8:1", "8:3"),
-            self.second.replace("viper-lake", "project-lake"),
-            self.second.replace(".lake", "other"),
-        ):
-            with self.subTest(bad=bad):
-                result = self.seal(self.first, bad)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
 
 
 class RegionalCloud(Simulated):
@@ -270,6 +236,10 @@ class RegionalCloud(Simulated):
                 return self.insertion
             self.events.append("gpu")
             result = super().call(path, method, body, missing)
+            self.disk.update(
+                sourceImage=body["disks"][0]["initializeParams"]["sourceImage"],
+                sourceImageId="88",
+            )
             self.vm.update(zone=ZONE, status="RUNNING")
             extra = self.vm["disks"][-1]
             init = extra["initializeParams"]
@@ -336,17 +306,22 @@ class Regional(unittest.TestCase):
         )
 
     def launch(self):
+        image = "projects/deeplearning-platform-release/global/images/common-cu129-ubuntu-2404-nvidia-580-v20261215"
+        prepare = Mock()
         record = leases.admit(
             self.cloud,
-            GPU,
+            replace(GPU, nat="private", image=image),
             {
                 "project": self.cloud.project,
                 "code_project": "rico",
+                "runtime": {"image_id": "88"},
                 "handoff": OPTIONS,
                 "ranked": [placement(ZONE)],
                 "excluded": {},
             },
+            prepare=prepare,
         )
+        prepare.assert_called_once_with(ZONE)
         self.path = leases.path_for(record["name"], owner_id(self.cloud))
         self.name = record["name"]
         return record
@@ -401,7 +376,9 @@ class Regional(unittest.TestCase):
         self.assertIn("/opt/vp-regional/bin/python", script)
         self.assertNotIn(".venv", script)
         self.assertIn("unshare --mount --propagation private", script)
-        self.assertLess(script.index("tmpfs /home"), script.index('mkdir -m755 "$home"'))
+        self.assertLess(
+            script.index("tmpfs /home"), script.index('mkdir -m755 "$home"')
+        )
         self.assertIn("noexec,nosuid,nodev", script)
         subprocess.run(["bash", "-n"], input=script, text=True, check=True)
         self.release()
@@ -966,7 +943,9 @@ class Regional(unittest.TestCase):
             "VIPER complete · 1 resident · handoff " + OPERATION
         )
         self.release()
-        self.assertEqual(self.cloud.events, ["gpu", "bucket", "unmount", "detach", "release"])
+        self.assertEqual(
+            self.cloud.events, ["gpu", "bucket", "unmount", "detach", "release"]
+        )
         with patch.object(regional, "_publisher_firewall"):
             regional.transfer(self.cloud, self.read())
         self.assertEqual(self.cloud.events[-1], "insert")
@@ -1240,12 +1219,17 @@ class Regional(unittest.TestCase):
         from vp.config import Settings
 
         with patch.object(Cloud, "refresh"):
-            client = Cloud(Settings(project=self.cloud.project, account=self.cloud.account))
+            client = Cloud(
+                Settings(project=self.cloud.project, account=self.cloud.account)
+            )
         client.token = "test"
         with (
-            patch("urllib.request.urlopen", side_effect=[
-                HTTPError(TROUBLESHOOT, 429, "quota", {}, None) for _ in range(3)
-            ]) as send,
+            patch(
+                "urllib.request.urlopen",
+                side_effect=[
+                    HTTPError(TROUBLESHOOT, 429, "quota", {}, None) for _ in range(3)
+                ],
+            ) as send,
             patch("time.sleep") as wait,
             self.assertRaisesRegex(ApiError, "quota"),
         ):
@@ -1470,8 +1454,6 @@ class Regional(unittest.TestCase):
                 self.path,
                 None,
                 cloud=SimpleNamespace(settings=None),
-                seed=False,
-                match="default",
             )
         command = run.call_args.args[0][-1]
         self.assertIn("VP_STAGE_BUCKET=" + stage["bucket"], command)

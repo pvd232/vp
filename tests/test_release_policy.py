@@ -7,9 +7,6 @@ from unittest.mock import patch
 
 from tests.test_vp import CPU, GATEWAY, GPU, Simulated, placement
 from vp import leases, network
-from vp.capacity_advisor import Request
-
-BUILDER = Request("cpu", "STANDARD", 1800, build_source="base")
 
 
 class ReleasePolicy(unittest.TestCase):
@@ -47,38 +44,21 @@ class ReleasePolicy(unittest.TestCase):
 
     def test_agreement(self):
         """One DELETE goes to the agreed instance for each supported disk layout."""
-        for request in (CPU, GPU, BUILDER):
+        for request in (CPU, GPU):
             with self.subTest(request=request):
                 cloud, record = self.launch(request)
                 self.check_release(cloud, record, allowed=True)
-        cloud, record = self.launch(BUILDER)
-        del cloud.vm["disks"][1]["boot"]
-        self.check_release(cloud, record, allowed=True)
 
-    def test_reject_mismatch(self):
-        """Matching IDs cannot substitute for the target name or a nonboot attachment."""
-        cloud, record = self.launch(BUILDER)
-        with patch.dict(cloud.target, name="other-target"):
-            self.check_release(cloud, record)
-        with patch.object(cloud, "target", None):
-            self.check_release(cloud, record)
-        extra = cloud.vm["disks"][1]
-        for change in (
-            {"boot": True},
-            {"boot": 0},
-            {"deviceName": "other"},
-            {"source": "other-target"},
-            {"autoDelete": 1},
-        ):
-            with self.subTest(change=change), patch.dict(extra, change):
-                self.check_release(cloud, record)
+    def test_unexpected_attachment_blocks_release(self):
+        cloud, record = self.launch(CPU)
+        cloud.vm["disks"].append(dict(cloud.vm["disks"][0], boot=False))
+        self.check_release(cloud, record)
 
     def test_reject_matching_invalid_ids(self):
-        cloud, record = self.launch(BUILDER)
+        cloud, record = self.launch(CPU)
         for key, resource in (
             ("id", cloud.vm),
             ("disk_id", cloud.disk),
-            ("target_id", cloud.target),
         ):
             for value in (None, "", " ", "other", "３", 1, True):
                 with (

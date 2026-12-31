@@ -11,7 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from . import buckets, environment, ownership, project, recovery, seed
+from . import buckets, cache_transport, environment, ownership, project, recovery
 
 _ID = r"[0-9a-f]{32}"
 _REVISION = r"[0-9a-f]{40}(?:[0-9a-f]{24})?"
@@ -45,9 +45,7 @@ def prefix(owner, repository, revision=""):
         raise ValueError("Invalid recovery scope")
     if revision and not re.fullmatch(_REVISION, revision):
         raise ValueError("Invalid recovery revision")
-    return f"vp/recovery/{owner}/{repository}/" + (
-        revision + "/" if revision else ""
-    )
+    return f"vp/recovery/{owner}/{repository}/" + (revision + "/" if revision else "")
 
 
 def counts(info):
@@ -195,41 +193,69 @@ def _download(cloud, row, directory):
         check=False,
     )
     if result.returncode:
-        raise RuntimeError(
-            f"Could not download save {row['id']}. Run vp doctor viper."
-        )
+        raise RuntimeError(f"Could not download save {row['id']}. Run vp doctor viper.")
     if archive.stat().st_size != row["size"] or _digest(archive) != row["sha"]:
         raise ValueError(f"Save {row['id']} failed integrity verification")
     return archive
 
 
-def prepare(cloud, source, directory, selector):
-    """Preflight the actual snapshot against the launch clone before any admission."""
+def prepare(cloud, source, selector):
+    """Select a save without transferring its contents through the launcher."""
     row = _select(cloud, source, selector)
-    archive = _download(cloud, row, directory)
-    manifests = {}
-    marker = source.manifests.get(seed.MARKER)
-    inputs = ()
-    if marker:
-        inputs = seed.INPUTS
-        if json.loads(marker)["lean_tree"] is not None:
-            inputs += ("lean",)
-    info = recovery.apply(
-        directory / "source",
-        archive,
-        source.revision,
-        dry_run=True,
-        manifests=manifests,
-        compare_paths=inputs,
-    )
-    if marker and info["inputs_unchanged"]:
-        manifests[seed.MARKER] = marker
-    return replace(source, recovery=archive, manifests=manifests), {
-        "id": row["id"],
-        "base": row["base"],
-        "uri": row["uri"],
-        "head": info["head"],
+    bucket, key = row["uri"].removeprefix("gs://").split("/", 1)
+    descriptor = {
+        "bucket": bucket,
+        "object": key,
+        "generation": row["generation"],
+        "size": row["size"],
+        "sha256": row["sha"],
     }
+    _validate(descriptor)
+    return replace(source, recovery=descriptor), {
+        key: row[key] for key in ("id", "base", "uri")
+    }
+
+
+def _validate(desc):
+    if (
+        not environment.valid_bucket_name(desc["bucket"])
+        or not re.fullmatch(
+            rf"vp/recovery/{_ID}/{_ID}/" + _OBJECT.pattern, desc["object"]
+        )
+        or not re.fullmatch("[1-9][0-9]{0,18}", desc["generation"])
+        or type(desc["size"]) is not int
+        or not 0 < desc["size"] <= _MAX_BYTES
+        or not desc["object"].endswith("-" + desc["sha256"] + ".tar.gz")
+    ):
+        raise ValueError("Invalid recovery descriptor")
+
+
+def on_worker(desc, revision):
+    """Replay user changes only after checking the selected dependency trees."""
+    _validate(desc)
+    repo = Path.cwd()
+    with tempfile.TemporaryDirectory() as directory:
+        archive = Path(directory) / "recovery.tar.gz"
+        with cache_transport.download(desc) as stream, archive.open("xb") as out:
+            while block := stream.read(1024 * 1024):
+                if out.tell() + len(block) > desc["size"]:
+                    raise ValueError("Oversized recovery archive")
+                out.write(block)
+        if archive.stat().st_size != desc["size"] or _digest(archive) != desc["sha256"]:
+            raise ValueError("Recovery archive failed integrity verification")
+        info = recovery.apply(
+            repo,
+            archive,
+            revision,
+            dry_run=True,
+            compare_paths=(*recovery.MANIFESTS, "lean"),
+        )
+        if not info["inputs_unchanged"]:
+            raise ValueError(
+                "Save changes runtime inputs. Use vp restore locally, commit and push "
+                "the dependency changes, then launch that revision."
+            )
+        recovery.apply(repo, archive, revision)
 
 
 def run(cloud, repo, args):

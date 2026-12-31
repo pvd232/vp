@@ -125,8 +125,6 @@ class WorkerAccess(unittest.TestCase):
                 archive,
                 None,
                 cloud=SimpleNamespace(settings=None),
-                seed=False,
-                match="default",
             )
         command = run.call_args.args[0][-1]
         self.assertIn("VP_STAGE_CPU=" + CPU, command)

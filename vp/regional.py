@@ -470,7 +470,7 @@ def disk_info(cloud, record, *, capture=False):
     ident = disk.get("id") if capture else stage["disk_id"]
     if (
         not matches_resource(disk, record["name"] + "-work", ident)
-        or ident in (record["disk_id"], record.get("cache_disk_id"))
+        or ident == record["disk_id"]
         or _canonical(disk["selfLink"]) != _resource(record, path)
         or not _labels(record).items() <= disk.get("labels", {}).items()
         or str(disk["sizeGb"]) != str(stage["disk_gib"])
@@ -650,7 +650,6 @@ def transfer(cloud, record):
             raise RuntimeError("Workspace reattached to GPU")
         vm, boot = leases.resources(cloud, "/zones/" + record["zone"], record["name"])
         leases.verify(record, vm, boot, project=cloud.project, owner=record["owner"])
-        leases.verify_cache_disk(cloud, record)
         verify_gpu(cloud, record, vm)
         _unmount(cloud, record)
         verify_gpu(cloud, record, cloud.call(gpu))
@@ -724,7 +723,7 @@ def _boot_disk(cloud, record, *, create=False):
         or not disk.get("id")
         or disk["id"] != stage.get("boot_id", disk["id"])
         or disk["id"]
-        in (record["disk_id"], stage["disk_id"], record.get("cache_disk_id"))
+        in (record["disk_id"], stage["disk_id"])
         or _canonical(disk["selfLink"]) != _resource(record, path)
         or not _labels(record).items() <= disk.get("labels", {}).items()
         or disk.get("sourceImageId") != stage["image_id"]

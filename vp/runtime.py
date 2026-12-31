@@ -1,7 +1,6 @@
 """Describe the immutable inputs of a project launch before admitting compute."""
 
 import hashlib
-import json
 import re
 import subprocess
 import tomllib
@@ -13,7 +12,7 @@ from . import (
     ownership,
     project,
     restore,
-    seed,
+    runtime_inputs,
     worker,
     workload,
 )
@@ -42,17 +41,18 @@ def resolve(supported, complete, access, evidence):
     }.get(evidence, "unknown")
 
 
-def keys(*, scope, system, python, lean, sources, inputs):
+def keys(*, scope, system, tools, python, lean, sources, inputs):
     """A replica's location and the other layers never enter a layer's key."""
     layers = {
         "system": system,
+        "tools": tools,
         "python": python,
         "source": sources,
         "inputs": inputs,
         **{f"lean/{name}": value for name, value in lean.items()},
     }
     return {
-        name: seed.fingerprint(
+        name: runtime_inputs.fingerprint(
             {"schema": 1, "scope": scope, "layer": name, "inputs": payload}
         )
         for name, payload in layers.items()
@@ -61,6 +61,20 @@ def keys(*, scope, system, python, lean, sources, inputs):
 
 def _package_name(name):
     return re.sub("[-_.]+", "-", name).lower()
+
+
+def _git_pin(candidates, url, revision):
+    """Both direct requirements and uv overrides must pin the same locked commit."""
+    if (
+        not isinstance(revision, str)
+        or not re.fullmatch("[0-9a-f]{40}", revision)
+        or not candidates
+        or any(
+            pkg["source"].get("git") != f"{url}?rev={revision}#{revision}"
+            for pkg in candidates
+        )
+    ):
+        raise InvalidRuntime("Git dependency differs from its committed pin")
 
 
 def _requirements(requirements, edges, variants):
@@ -73,11 +87,9 @@ def _requirements(requirements, edges, variants):
         candidates = variants.get(_package_name(match[1]), ())
         if match[2].startswith("@"):
             git = re.fullmatch(r"@\s*git\+(\S+)@([0-9a-f]{40})", match[2].strip())
-            if not git or any(
-                pkg["source"].get("git") != f"{git[1]}?rev={git[2]}#{git[2]}"
-                for pkg in candidates
-            ):
-                raise InvalidRuntime("Git dependency differs from its committed pin")
+            if not git:
+                raise InvalidRuntime("Expected a pinned Git dependency")
+            _git_pin(candidates, git[1], git[2])
         elif pin := re.fullmatch(r"==\s*([\w.+-]+)\s*", match[2]):
             if any(pkg.get("version") != pin[1] for pkg in candidates):
                 raise InvalidRuntime("Locked version differs from project pin")
@@ -126,6 +138,12 @@ def _locked_sources(lock, sibling, metadata):
     variants = {}
     for pkg in packages:
         variants.setdefault(pkg["name"], []).append(pkg)
+    overrides = metadata.get("tool", {}).get("uv", {}).get("sources", {})
+    for name, override in overrides.items():
+        if isinstance(override, dict) and "git" in override:
+            _git_pin(
+                variants.get(_package_name(name)), override["git"], override.get("rev")
+            )
     _requirements(
         project.get("dependencies", []), root.get("dependencies", []), variants
     )
@@ -189,40 +207,46 @@ def _adjacent(sibling, targets):
     return metadata.get("build-system", {}), lean
 
 
+def _recipe(*scripts):
+    """Fingerprint the cloud build inputs. The storage key also pins the image digest."""
+    return {
+        name: hashlib.sha256((project.SCRIPTS / name).read_bytes()).hexdigest()
+        for name in ("cache_builder.Dockerfile", "cache_builder.py", *scripts)
+    }
+
+
 def _lean(tree, toolchain, targets):
     # The Git tree covers lake-manifest.json and the remaining Lean sources.
     if not re.fullmatch("[0-9a-f]{40}", tree) or not re.fullmatch(
         r"leanprover/lean4:v\d+\.\d+\.\d+", toolchain
     ):
         raise InvalidRuntime("Expected a pinned Lean tree and toolchain")
-    script = project.SCRIPTS / "install_lean.sh"
     return {
         "tree": tree,
         "toolchain": toolchain,
         "targets": targets,
         "platform": PLATFORM,
-        "recipe": hashlib.sha256(script.read_bytes()).hexdigest(),
+        "recipe": _recipe("install_lean.sh"),
     }
 
 
 def _components(source, kind):
-    """Use the same frozen Git manifests and target names as the image seed."""
+    """Bind the runtime layers to the frozen checkout and pinned dependencies."""
     files = source.manifests
-    if missing := [key for key in seed.INPUTS if not files.get(key)]:
+    if missing := [key for key in project.MANIFESTS if not files.get(key)]:
         raise InvalidRuntime("Missing committed " + ", ".join(missing))
     if not re.fullmatch("[0-9a-f]{40}", source.revision):
         raise InvalidRuntime("Expected an immutable source revision")
     version = files[".python-version"].decode().strip()
     if not re.fullmatch(r"3\.1[1-4](?:\.\d+)?", version):
         raise InvalidRuntime("Expected one CPython version")
-    root = source.bundle.parent / "source"
-    if seed.MARKER in files:
-        expected = seed.identity(root, source.revision, source.name, files)
-        if not expected or json.loads(files[seed.MARKER]) != expected:
-            raise InvalidRuntime("Project seed does not match the committed manifests")
+    root = source.checkout
+    for name in project.MANIFESTS:
+        if runtime_inputs.git(root, "show", f"{source.revision}:{name}") != files[name]:
+            raise InvalidRuntime(f"Runtime inputs differ from committed {name}")
     metadata = tomllib.loads(files["pyproject.toml"].decode())
     tool = metadata.get("tool", {})
-    vp = tool.get("vp", {})
+    vp = runtime_inputs.identity(metadata)
     sibling = worker.adjacent_viper(source)
     pins = _locked_sources(tomllib.loads(files["uv.lock"].decode()), sibling, metadata)
     sources = {"revision": source.revision, "dependencies": pins}
@@ -234,10 +258,14 @@ def _components(source, kind):
         if build:
             lean["viper-lake"] = build
     if targets := vp.get("lean-targets"):
-        tree = json.loads(files[seed.MARKER])["lean_tree"]
+        tree = (
+            runtime_inputs.git(root, "rev-parse", f"{source.revision}:lean")
+            .decode()
+            .strip()
+        )
         pin = (
-            seed.git(
-                source.bundle.parent / "source",
+            runtime_inputs.git(
+                root,
                 "show",
                 f"{source.revision}:lean/lean-toolchain",
             )
@@ -247,21 +275,15 @@ def _components(source, kind):
         lean["project-lake"] = _lean(tree, pin, targets)
     if len({build["toolchain"] for build in lean.values()}) > 1:
         raise InvalidRuntime("Lean toolchains disagree")
-    recipe, tools = project.recipe_inputs()
-    scripts = project.project_recipe()
+    tools = {"platform": PLATFORM, "recipe": _recipe("cache_tools.py", "install_uv.sh")}
     python = {
-        "bootstrap": {
-            name: hashlib.sha256(scripts[name]).hexdigest()
-            for name in ("seed.py", "project_seed.sh")
-        },
         "lock": hashlib.sha256(files["uv.lock"]).hexdigest(),
         "runtime": version,
         "abi": "cp" + "".join(version.split(".")[:2]),
         "platform": PLATFORM,
         "target": "cuda" if kind == "gpu" else "cpu",
         "build": builds,
-        "recipe": recipe,
-        "uv": hashlib.sha256(tools["install_uv.sh"]).hexdigest(),
+        "recipe": _recipe("install_uv.sh"),
         "selection": {
             "uv": tool.get("uv", {}),
             "groups": metadata.get("dependency-groups", {}),
@@ -271,7 +293,13 @@ def _components(source, kind):
         },
     }
     inputs = workload.input_identity(source)
-    return {"python": python, "lean": lean, "sources": sources, "inputs": inputs}
+    return {
+        "tools": tools,
+        "python": python,
+        "lean": lean,
+        "sources": sources,
+        "inputs": inputs,
+    }
 
 
 def _boot(cloud, req, selection):
@@ -290,7 +318,7 @@ def _boot(cloud, req, selection):
         or not re.fullmatch("[0-9]+", image.get("id", ""))
     ):
         raise InvalidRuntime("Boot image is missing or not ready")
-    if req.kind == "cpu" and selection.get("image_id", image["id"]) != image["id"]:
+    if selection.get("image_id") != image["id"]:
         raise InvalidRuntime("Selected boot image changed")
     if "/family/" in path:
         name = image.get("name", "")
@@ -300,77 +328,49 @@ def _boot(cloud, req, selection):
     return {
         "id": image["id"],
         "path": path,
-        "architecture": image.get("architecture", "X86_64"),
+        "architecture": worker.image_architecture(image),
     }
 
 
 def audience(cloud, source):
     owner = ownership.owner_id(cloud)
     repo = restore.repository_id(source.origin, source.name, "")
-    return seed.fingerprint([cloud.project, owner, repo])
+    return runtime_inputs.fingerprint([cloud.project, owner, repo])
 
 
 def plan(cloud, req, source, selection):
     """Describe image evidence before resolving the actual placement."""
     scope = audience(cloud, source)
     result = {"schema": 1, "scope": scope, "layers": {}}
-    building = selection["match"] == "build"
-    exact = selection["match"] == "exact" and seed.MARKER in source.manifests
-    private = req.nat == "private" or (req.nat == "auto" and (exact or building))
-    supported = not req.machine.startswith(("t2a-", "c4a-", "n4a-", "a4x-", "a4xmax-"))
+    if req.machine.startswith(("t2a-", "c4a-", "n4a-", "a4x-", "a4xmax-")):
+        raise InvalidRuntime("Regional runtime requires Linux x86-64")
     try:
         components = _components(source, req.kind)
-        boot = None if building and req.kind == "cpu" else _boot(cloud, req, selection)
-    except (
-        ValueError,
-        ApiError,
-        OSError,
-        subprocess.SubprocessError,
-        AttributeError,
-        KeyError,
-        TypeError,
-    ) as exc:
-        inaccessible = isinstance(exc, (ApiError, OSError, subprocess.SubprocessError))
-        reason = (
-            "Cannot read launch metadata"
-            if inaccessible
-            else "Cannot verify boot image or committed runtime inputs"
-        )
-        if isinstance(exc, InvalidRuntime):
-            reason = str(exc)
-        if private:
-            raise InvalidRuntime(reason) from exc
-        action = "unknown" if inaccessible else "incomplete"
-        result.update(action=action if supported else "unsupported", reason=reason)
-        return result
-    system = None
-    if boot:
-        supported = supported and boot["architecture"] == "X86_64"
-        if req.kind == "gpu":
-            cuda = re.search(r"/common-(cu[0-9]+)-", boot["path"])
-            supported = supported and cuda is not None
-            if cuda:
-                components["python"]["target"] = cuda[1]
-        system = dict(boot, platform=PLATFORM, recipe=components["python"]["recipe"])
-        result.update(image_id=boot["id"], image=boot["path"])
-    if private and not supported:
+        boot = _boot(cloud, req, selection)
+    except InvalidRuntime:
+        raise
+    except (ApiError, OSError, subprocess.SubprocessError) as exc:
+        raise InvalidRuntime("Cannot read launch metadata") from exc
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
         raise InvalidRuntime(
-            "Private runtime requires Linux x86-64 and a supported image"
-        )
+            "Cannot verify boot image or committed runtime inputs"
+        ) from exc
+    if boot["architecture"] != "X86_64":
+        raise InvalidRuntime("Regional runtime requires Linux x86-64")
+    if req.kind == "gpu":
+        cuda = re.search(r"/common-(cu[0-9]+)-", boot["path"])
+        if not cuda:
+            raise InvalidRuntime("Regional GPU runtime requires a supported CUDA image")
+        components["python"]["target"] = cuda[1]
+    system = dict(boot, platform=PLATFORM)
+    result.update(image_id=boot["id"], image=boot["path"])
     fingerprints = keys(scope=scope, system=system, **components)
     result["lean"] = "required" if components["lean"] else "not applicable"
     for name, key in fingerprints.items():
         evidence = "unknown"
         reason = "Regional manifest not inspected"
         if name == "system":
-            if boot:
-                evidence, reason = "exact", "Selected boot image"
-            else:
-                key = None
-                evidence, reason = (
-                    "missing",
-                    "Boot image ID pending project image build",
-                )
+            evidence, reason = "exact", "Selected boot image"
         elif name == "source":
             reason = "Frozen Git commit, cloud reader unverified"
         elif name == "inputs":
@@ -379,15 +379,7 @@ def plan(cloud, req, source, selection):
                 if components["inputs"]
                 else "No pinned inputs"
             )
-        elif exact:
-            evidence, reason = "exact", "Exact image seed, verify offline on worker"
-        elif building:
-            evidence, reason = "missing", "Project image build required"
-        elif selection["match"] == "compatible":
-            evidence, reason = "stale", "Compatible image requires revalidation"
-        if not supported:
-            reason = "Unsupported architecture or CUDA target"
-        action = resolve(supported, True, evidence != "unknown", evidence)
+        action = resolve(True, True, evidence != "unknown", evidence)
         included = action == "reuse"
         result["layers"][name] = {
             "key": key,
@@ -402,7 +394,7 @@ def plan(cloud, req, source, selection):
     return result
 
 
-def for_region(identity, region, source, work):
+def for_region(identity, region, work):
     """Quote incremental transfers again if admission moved to another region."""
     layers = {key: dict(value) for key, value in identity["layers"].items()}
     if "inputs" in layers and work:
@@ -415,10 +407,5 @@ def for_region(identity, region, source, work):
             expected_bytes=work.input_bytes,
             cost_usd=quote,
             quote_reason=None if quote is not None else "Unknown input transfer rate",
-        )
-    if "source" in layers and source.cached_source and "size" in source.cached_source:
-        layers["source"].update(
-            expected_bytes=source.cached_source["size"],
-            quote_reason="Unknown source transfer rate",
         )
     return dict(identity, region=region, layers=layers)

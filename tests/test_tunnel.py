@@ -5,15 +5,14 @@ import io
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from tests.test_images import FILES, client, seed
-from vp import config, gcp_setup, leases, project, tunnel, worker
+from vp import config, gcp_setup, leases, tunnel, worker
+from vp.capacity_advisor import Request
 from vp.scripts import tunnel_tools
 
 REFERENCE = "projects/secret-project/secrets/research/versions/latest"
@@ -50,7 +49,9 @@ class Tunnel(unittest.TestCase):
 
     def test_partial_machine_defaults_do_not_block_untunneled_launches(self):
         settings = config.Settings(
-            project="secret-project", account="lab@example.org", label="lab",
+            project="secret-project",
+            account="lab@example.org",
+            label="lab",
             machine_tunnels={"cpu": "cpu-secret"},
         )
         self.assertIsNone(settings.machine_tunnel("gpu", None))
@@ -63,11 +64,19 @@ class Tunnel(unittest.TestCase):
         first, second = REFERENCE, REFERENCE.replace("/research/", "/second/")
 
         def page(resource, name):
-            return {"items": {"zones/us-east4-a": {"instances": [
-                {"name": name, "id": "42", "labels": {
-                    "vp-tunnel": worker.tunnel_label(resource)
-                }}
-            ]}}}
+            return {
+                "items": {
+                    "zones/us-east4-a": {
+                        "instances": [
+                            {
+                                "name": name,
+                                "id": "42",
+                                "labels": {"vp-tunnel": worker.tunnel_label(resource)},
+                            }
+                        ]
+                    }
+                }
+            }
 
         occupied = page(first, "vp-gpu-1-2")
         cloud = Mock(call=Mock(side_effect=[occupied, {}]))
@@ -212,7 +221,7 @@ class Tunnel(unittest.TestCase):
         label = worker.tunnel_label(REFERENCE)
         self.assertEqual(label, worker.tunnel_label(REFERENCE.replace("latest", "3")))
         vm = leases.insert_body(
-            project.Request("cpu", "STANDARD", 3600),
+            Request("cpu", "STANDARD", 3600),
             "vp-cpu-1-2",
             "lease",
             "us-east4-a",
@@ -258,91 +267,13 @@ class Tunnel(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.check_tunnel(Mock(call=Mock(return_value=partial)), label)
 
-    def test_optional_image_and_automatic_build_selection(self):
-        primary = seed()
-        source = worker.Source("demo", "main", "rev", "", self.home / "bundle", FILES)
-        _, _, missing = worker.select_image(
-            client(primary), "cpu", "auto", source, with_tunnel=True
-        )
-        self.assertEqual(missing["match"], "build")
-        name, base, files = project.image_spec(
-            Mock(call=Mock(return_value={"id": "42"})), "demo", FILES, with_tunnel=True
-        )
-        self.assertEqual(name, missing["expected"])
-        self.assertNotEqual(primary["name"], name)
-        self.assertNotIn(b"tunnel_id", project.payload(files))
-        self.assertIn("desktop-commander.package-lock.json", files)
-        self.assertEqual(
-            files["check_python.sh"], (project.SCRIPTS / "check_image.sh").read_bytes()
-        )
-        cached = dict(
-            primary,
-            name=name,
-            selfLink="images/" + name,
-            labels=dict(
-                primary["labels"],
-                tunnel="yes",
-                runtime=project.runtime_key(base, files),
-            ),
-        )
-        for requested, expected in [(False, primary), (True, cached)]:
-            link, _, selection = worker.select_image(
-                client(cached, primary), "cpu", "auto", source, with_tunnel=requested
-            )
-            self.assertEqual(link, expected["selfLink"])
-            self.assertEqual(selection["match"], "exact")
-        self.assertEqual(
-            worker.select_image(client(cached), "cpu", "auto", source)[2]["match"],
-            "build",
-        )
-        for checkout, cloud in [
-            (None, Mock(call=Mock(return_value=cached))),
-            (source, client(cached)),
-        ]:
-            with self.subTest(checkout=checkout), self.assertRaises(ValueError):
-                worker.select_image(cloud, "cpu", name, checkout)
-        cached["creationTimestamp"] = "2026-11-01"
-        for requested, expected in [(False, primary), (True, cached)]:
-            cloud = Mock(call=Mock(return_value={"items": [primary, cached]}))
-            link, _, _ = worker.select_image(
-                cloud, "cpu", "demo", with_tunnel=requested
-            )
-            self.assertEqual(link, expected["selfLink"])
-        subprocess.run(["bash", "-n", project.SCRIPTS / "check_tunnel.sh"], check=True)
-
-    def test_image_tunnel_uses_synced_python_for_seed_and_verify(self):
-        # Fail immediately if either path calls the host interpreter.
-        work = self.home.resolve()
-        host = work / "python3"
-        host.write_text("#!/bin/sh\nexit 99\n")
-        host.chmod(0o755)
-        (work / "check_python.sh").write_text("exit 0\n")
-        (work / "tunnel_tools.py").write_text(
-            "import sys\nprint(sys.executable, *sys.argv[1:], sep='\\n')\n"
-        )
-        seed = work / "seed dir"
-        for args, env, action, dest in [
-            (["seed", seed], seed / "check", "install", seed / "tunnel"),
-            ([], work / ".venv", "claim", work / "tunnel"),
-        ]:
-            python = env / "bin/python"
-            python.parent.mkdir(parents=True)
-            python.symlink_to(sys.executable)
-            output = subprocess.check_output(
-                ["bash", project.SCRIPTS / "check_tunnel.sh", *args],
-                cwd=work,
-                env=dict(os.environ, PATH=f"{work}:{os.environ['PATH']}"),
-                text=True,
-            )
-            self.assertEqual(output.splitlines(), [str(python), action, str(dest)])
-
     def test_cached_and_downloaded_setup_wait_for_readiness(self):
         for cached in (True, False):
             with (
                 self.subTest(cached=cached),
                 patch.object(tunnel, "ROOT", Path("/home/dev/tools/vp")),
                 patch.object(tunnel.pwd, "getpwuid", return_value=Mock(pw_name="dev")),
-                patch.object(tunnel_tools, "claim") as claim,
+                patch.object(tunnel, "TOOLS", self.home / ("." if cached else "new")),
                 patch.object(tunnel_tools, "install") as install,
                 patch.object(tunnel_tools, "check") as check,
                 patch.object(tunnel_tools, "probe") as probe,
@@ -358,7 +289,7 @@ class Tunnel(unittest.TestCase):
                     self.enterContext(patch.object(Path, "is_file", return_value=True))
                     probe.side_effect = [subprocess.TimeoutExpired("node", 30), None]
                 tunnel.setup(REFERENCE)
-                self.assertEqual((claim.called, install.called), (cached, not cached))
+                self.assertEqual(install.called, not cached)
                 check.assert_called_once()
                 self.assertEqual(probe.call_count, 1 if cached else 2)
                 self.assertEqual(sleep.call_count, 2)
@@ -366,21 +297,6 @@ class Tunnel(unittest.TestCase):
                     run.call_args.args[0][-4:],
                     ["enable", "--now", "--quiet", tunnel.SERVICE],
                 )
-
-    def test_gpu_tunnel_seed_stays_on_private_cache_disk(self):
-        cache = Path("/mnt/vp-cache/opt/vp-seed/tunnel")
-        with (
-            patch.object(tunnel, "TOOLS", self.home / "terminal"),
-            patch.object(tunnel_tools, "SEED", str(cache)),
-            patch.object(tunnel_tools, "claim") as claim,
-            patch("vp.seed.move_seed") as move,
-            patch.object(tunnel_tools, "check"),
-            patch.object(tunnel_tools, "probe"),
-            patch.object(subprocess, "run", return_value=Mock(returncode=0)),
-        ):
-            tunnel.install_service(self.home / "service", "unit")
-            move.assert_called_once_with(cache, self.home / "terminal", privileged=True, bind=True)
-            claim.assert_not_called()
 
     def test_installer_and_local_probe(self):
         with patch.object(worker.progress, "run_setup") as install:
@@ -396,8 +312,6 @@ class Tunnel(unittest.TestCase):
                     archive,
                     None,
                     cloud=Mock(settings=config.Settings(project="worker-project")),
-                    seed=False,
-                    match="fallback",
                     tunnel=ref,
                 )
                 cmd = install.call_args.args[0][-1]

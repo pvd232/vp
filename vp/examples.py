@@ -63,7 +63,7 @@ EXAMPLES = {
         ),
         ("cpu --plan", "Preview placement and the CPU image choice"),
         (
-            "cpu . --tunnel cpu-tunnel --plan",
+            "cpu --bare --tunnel cpu-tunnel --plan",
             "Check a Secret Manager name before launch",
         ),
         ("cpu --spot --duration 8h", "Launch for up to eight hours"),
@@ -85,7 +85,7 @@ EXAMPLES = {
         ("cpu --zone us-west4-a --plan", "Preview one CPU zone"),
         ("cpu --region us-west4 --plan", "Preview CPU placement in us-west4"),
         (
-            "cpu --nat existing --plan --json",
+            "cpu --bare --nat existing --plan --json",
             "Check for existing NAT and print the plan as JSON",
         ),
     ],
@@ -110,7 +110,7 @@ EXAMPLES = {
         ("gpu --duration 4h --plan", "Preview GPU placement without launching"),
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
         (
-            "gpu . --duration 4h --tunnel gpu-tunnel --plan",
+            "gpu --bare --duration 4h --tunnel gpu-tunnel --plan",
             "Preview a GPU with Desktop Commander",
         ),
         ("gpu --restore --duration 4h", "Resume saved work on a new GPU"),
@@ -124,7 +124,7 @@ EXAMPLES = {
             "Launch an L4 with the pinned CUDA image",
         ),
         (
-            "gpu --duration 1h --nat existing --plan --json",
+            "gpu --bare --duration 1h --nat existing --plan --json",
             "Get a JSON plan requiring existing NAT",
         ),
         ("gpu --duration 2h --region asia-east1", "Limit placement to Taiwan"),
@@ -280,9 +280,6 @@ EXAMPLES = {
     "image": [
         ("image list", "List managed CPU images"),
         ("image list --json", "Get the inventory as JSON"),
-        ("image inspect .", "Explain which image this branch would use"),
-        ("image build . --plan", "Preview a build without creating VMs"),
-        ("image verify .", "Verify a cache on a temporary native CUDA GPU"),
         ("image prune --plan", "Preview older images eligible for deletion"),
     ],
     "image list": [
@@ -290,34 +287,9 @@ EXAMPLES = {
         ("image list --json", "Read the full image inventory as JSON"),
     ],
     "image inspect": [
-        ("image inspect .", "Check compatibility with this checkout"),
-        ("image inspect . --with-tunnel", "Check the Desktop Commander cache"),
-        ("image inspect . --branch main", "Compare against committed main"),
-        (
-            "image inspect . --cuda",
-            "Inspect native CUDA and reusable environment cache",
-        ),
-        ("image inspect . --json", "Read the image choice for this checkout as JSON"),
         (
             f"image inspect {nomenclature.IMAGE_NAME} --json",
             "Get metadata by name from vp image list",
-        ),
-    ],
-    "image build": [
-        ("image build . --plan", "Check if a verified build already exists"),
-        (
-            "image build . --with-tunnel --plan",
-            "Preview a CPU image with Desktop Commander",
-        ),
-        ("image build . --region us-west4", "Build and verify using temporary VMs"),
-        ("image build . --branch main", "Refresh the cache for main"),
-    ],
-    "image verify": [
-        ("image verify . --cpu --branch main", "Verify a committed CPU environment"),
-        ("image verify . --with-tunnel --verbose", "Verify the tool cache and show setup logs"),
-        (
-            "image verify . --region us-west4",
-            "Run the temporary GPU verifier and remove its disks",
         ),
     ],
     "image delete": [

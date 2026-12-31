@@ -7,9 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from tests.test_cache_disk import URL, CacheCloud
 from tests.test_cache_install import descriptor
-from tests.test_vp import GPU, SUBNET, placement
+from tests.test_vp import GPU, SUBNET, Simulated, placement
 from vp import cache_launch, leases, network
 
 FIRST = "asia-east1-a"
@@ -24,23 +23,26 @@ class RuntimeAdmission(unittest.TestCase):
     def setUp(self):
         state = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(leases, "STATE", Path(state)))
-        self.cloud = CacheCloud()
+        self.cloud = Simulated()
         self.cloud.failure = "ZONE_RESOURCE_POOL_EXHAUSTED"
         self.events = []
-        self.request = replace(GPU, nat="private", cache_image=URL, cache_image_id="77")
+        image = "projects/deeplearning-platform-release/global/images/common-cu129-ubuntu-2404-nvidia-580-v20261215"
+        self.request = replace(GPU, nat="private", image=image)
         self.cache = Mock()
         self.cache.policy.bucket = bucket
         self.cache.image = descriptor("source", b"data")["identity"]["image"]
         self.cache.fill.side_effect = self.fill
         source = SimpleNamespace(manifests={}, revision="c" * 40)
         plan = {
-            "image": leases.IMAGES["gpu"],
+            "image": image,
             "image_id": "88",
             "scope": "a" * 64,
-            "layers": {name: {"key": "b" * 64} for name in ("source", "python")},
+            "layers": {
+                name: {"key": "b" * 64} for name in ("source", "python", "tools")
+            },
         }
         self.delivery = cache_launch.Launch(
-            self.cache, source, self.request, {"match": "compatible"}, plan
+            self.cache, source, self.request, {"image_id": "88"}, plan
         )
         self.report = {
             "project": self.cloud.project,
@@ -55,7 +57,7 @@ class RuntimeAdmission(unittest.TestCase):
                 self.events.append(("insert", path.split("/")[2]))
             result = provider(path, method, body, missing=missing)
             if self.cloud.disk:
-                self.cloud.disk["sourceImageId"] = "88"
+                self.cloud.disk.update(sourceImage=image, sourceImageId="88")
             return result
 
         self.cloud.call = observe
@@ -73,6 +75,34 @@ class RuntimeAdmission(unittest.TestCase):
             self.cloud, self.request, self.report, prepare=self.delivery.prepare
         )
 
+    def test_never_accept_a_source_only_manifest(self):
+        plan = dict(self.report["runtime"], layers={"source": {"key": "b" * 64}})
+        with self.assertRaisesRegex(ValueError, "Incomplete regional runtime"):
+            cache_launch.Launch(
+                self.cache, self.delivery.source, self.request, {"match": "exact"}, plan
+            )
+        self.assertFalse(
+            cache_launch.admissible(True, True, True, ["source"], ["source"])
+        )
+        self.assertEqual(self.events, [])
+
+    def test_unknown_layer_cannot_disappear_from_admission(self):
+        plan = self.report["runtime"]
+        plan["layers"]["extra"] = {"key": "b" * 64}
+        with self.assertRaisesRegex(ValueError, "Incomplete regional runtime"):
+            cache_launch.Launch(
+                self.cache, self.delivery.source, self.request, {"image_id": "88"}, plan
+            )
+        self.assertEqual(self.events, [])
+
+    def test_missing_profile_stops_before_allocation(self):
+        with (
+            patch.object(cache_launch, "ROOT", leases.STATE),
+            self.assertRaisesRegex(ValueError, "Missing runtime profile"),
+        ):
+            cache_launch.profile(self.cloud, "a" * 64)
+        self.assertEqual(self.events, [])
+
     def test_stockout_prepares_new_region_before_insertion(self):
         lease = self.admit()
         manifest = self.delivery.admitted(lease)
@@ -81,7 +111,7 @@ class RuntimeAdmission(unittest.TestCase):
             [
                 (step, zone)
                 for zone in (FIRST, NEXT)
-                for step in ("python", "source", "insert")
+                for step in ("python", "source", "tools", "insert")
             ],
         )
         self.assertEqual(lease["zone"], NEXT)
@@ -92,7 +122,7 @@ class RuntimeAdmission(unittest.TestCase):
             self.delivery.admitted(dict(lease, zone=FIRST))
         leases.release(self.cloud, lease["name"])
         self.assertIsNone(self.cloud.vm)
-        self.assertIsNone(self.cloud.cache)
+        self.assertIsNone(self.cloud.disk)
 
     def test_bad_replica_prevents_second_insert(self):
         def stale(*args):
@@ -108,4 +138,4 @@ class RuntimeAdmission(unittest.TestCase):
             [zone for step, zone in self.events if step == "insert"], [FIRST]
         )
         self.assertIsNone(self.cloud.vm)
-        self.assertIsNone(self.cloud.cache)
+        self.assertIsNone(self.cloud.disk)
