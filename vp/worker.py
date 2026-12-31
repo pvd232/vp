@@ -535,6 +535,7 @@ _MODULES = (
     "autosave",
     "buckets",
     "cache_refresh",
+    "cache_storage",
     "capacity_advisor",
     "catalog",
     "cli",

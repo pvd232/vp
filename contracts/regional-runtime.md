@@ -47,7 +47,7 @@ Resolve the principal, project, repository permissions, immutable revisions and 
 
 Scope caches by project, trust boundary and region. Derive the region from actual placement. Share across its zones. Create a private Standard bucket on first use only under an administrator-prepared policy. Verify project ownership, location, allowed readers and writers, public access prevention and uniform access before use. Separate workers with incompatible source permissions. Never serve private source to a broader runtime audience.
 
-Flag proposed IAM and organization policy changes before applying any. Ordinary launches never grant access, alter shared firewalls or weaken policy. If inherited access is insufficient, return an actionable setup error. A pre-created bucket is supported. Workers read immutable inputs. A narrowly scoped builder writes candidates. Only a trusted publisher commits cache metadata. Keep HF credentials with the artifact publisher. Do not reuse a broad Editor identity for project builds.
+Report IAM changes at closeout. Flag organization policy changes before applying them. Ordinary launches never grant access, alter shared firewalls or weaken policy. If inherited access is insufficient, return an actionable setup error. A pre-created bucket is supported. Workers read immutable inputs. A narrowly scoped builder writes candidates. Only a trusted publisher commits cache metadata. Keep HF credentials with the artifact publisher. Do not reuse a broad Editor identity for project builds.
 
 ### RC-03 — Fill once and publish verified bytes
 
