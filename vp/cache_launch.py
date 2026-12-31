@@ -1,5 +1,6 @@
 """Resolve an operator-approved runtime for each actual placement before VM insertion."""
 
+import fcntl
 import json
 import os
 import re
@@ -8,7 +9,15 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import cache_access, cache_fill, cache_storage, progress, runtime, runtime_inputs
+from . import (
+    cache_access,
+    cache_fill,
+    cache_storage,
+    leases,
+    progress,
+    runtime,
+    runtime_inputs,
+)
 from .scripts import cache_install
 
 ROOT = Path.home() / ".config" / "vp" / "runtime"
@@ -199,3 +208,15 @@ class Launch:
             provisioning_seconds=round(time.monotonic() - self.prepared_at, 3),
             worker=ready,
         )
+        # A restart must distinguish this disk from pre-regional project images.
+        path = leases.path_for(self.lease["name"], self.lease["owner"])
+        with path.with_suffix(".lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            current = json.loads(path.read_bytes())
+            if current["status"] != "allocated" or any(
+                current[key] != self.lease[key] for key in ("lease", "id", "disk_id")
+            ):
+                raise RuntimeError("Worker changed during runtime verification")
+            current["runtime_id"] = report["runtime_id"]
+            leases.save(current)
+            self.lease["runtime_id"] = report["runtime_id"]

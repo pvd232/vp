@@ -231,7 +231,7 @@ def _validate(desc):
 
 
 def on_worker(desc, revision):
-    """Replay user changes only after checking the selected dependency trees."""
+    """Replay user changes only after checking dependencies and VIPER settings."""
     _validate(desc)
     repo = Path.cwd()
     with tempfile.TemporaryDirectory() as directory:
@@ -248,12 +248,12 @@ def on_worker(desc, revision):
             archive,
             revision,
             dry_run=True,
-            compare_paths=(*recovery.MANIFESTS, "lean"),
+            compare_paths=(*recovery.MANIFESTS, "lean", "viper.toml"),
         )
         if not info["inputs_unchanged"]:
             raise ValueError(
                 "Save changes runtime inputs. Use vp restore locally, commit and push "
-                "the dependency changes, then launch that revision."
+                "the changed inputs, then launch that revision."
             )
         recovery.apply(repo, archive, revision)
 

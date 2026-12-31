@@ -13,7 +13,7 @@ class Workload:
     Output is public wire bytes before retries. Set egress_destination to
     "north-america" for Premium Tier before credits or supply an effective rate.
     Storage hours are live regional Standard residency,
-    excluding VP's seven days of soft delete. Disk size excludes boot/cache.
+    excluding VP's seven days of soft delete. Disk size excludes the boot disk.
     """
 
     location: str

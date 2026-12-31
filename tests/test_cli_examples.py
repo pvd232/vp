@@ -14,7 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
-from vp import __version__, lifecycle, onboarding, restore, runtime_inputs
+from vp import __version__, leases, lifecycle, onboarding, restore, runtime_inputs
 from vp.cache_launch import Launch as REAL_LAUNCH
 from vp.cloud import ApiError
 from vp.config import Settings
@@ -649,11 +649,14 @@ class ExampleInvocations(unittest.TestCase):
         cache.fill.side_effect = lambda *args: items[args[-1]]
         admission = self.effects["leases.admit"]
         lease = admission.return_value
+        state = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(leases, "STATE", Path(state)))
         lease["network"]["private_google_access"] = True
 
         def allocate(cloud, req, report, *, prepare, check_cancel):
             self.assertEqual(req.nat, "private")
             prepare(lease["zone"])
+            leases.save(lease)
             return lease
 
         def readback(*args, **kwargs):

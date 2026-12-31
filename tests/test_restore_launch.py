@@ -71,6 +71,15 @@ class RestoreLaunch(WorkerCase):
         self.assertIn("changes runtime inputs", result.stderr)
         self.assertFalse((home / "tools/vp/launch-revision").exists())
 
+    def test_reject_changed_viper_prefix_before_replay(self):
+        original = self.config.read_text()
+        self.config.write_text(original + '\nprefix = "other-workspace"\n')
+        home, result = self.launch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("changes runtime inputs", result.stderr)
+        self.assertEqual((home / "projects/demo/viper.toml").read_text(), original)
+        self.assertFalse((home / "tools/vp/launch-revision").exists())
+
     def test_reject_changed_lean_sources(self):
         (self.repo / "lean/Test.lean").write_text("def x := 2\n")
         home, result = self.launch()

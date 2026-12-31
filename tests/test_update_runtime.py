@@ -127,6 +127,37 @@ class UpdateRuntimeTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertEqual(self.updated()["seconds"], 3600)
 
+    def test_restart_refuses_unverified_project_before_network_or_schedule_changes(self):
+        self.vm.update(status="TERMINATED", lastStopTimestamp=at(1600))
+        self.record.update(code_project="example", network={"private_google_access": True})
+        for fields in ({}, {"runtime_id": "invalid"}, {"runtime_id": "a" * 64, "network": {}}):
+            with self.subTest(fields=fields), self.assertRaisesRegex(RuntimeError, "regional runtime"):
+                lc.start(self.cloud, {**self.record, **fields}, self.vm)
+        lc.network.ensure.assert_not_called()
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.updated()["status"], "allocated")
+
+    def test_renew_refuses_unverified_project_before_stopping_it(self):
+        self.record.update(code_project="example", network={"private_google_access": True})
+        leases.save(self.record)
+        with self.assertRaisesRegex(RuntimeError, "regional runtime"):
+            lc.update_runtime(self.cloud, "cpu", 5400, restart=True)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.vm["status"], "RUNNING")
+
+    def test_verified_project_can_restart_privately(self):
+        self.record.update(
+            code_project="example",
+            runtime_id="a" * 64,
+            network={"private_google_access": True},
+        )
+        leases.save(self.record)
+        lc.network.ensure.return_value = self.record["network"]
+        lc.update_runtime(self.cloud, "cpu", 5400, restart=True)
+        lc.network.ensure.assert_called_once_with(self.cloud, "us-west4", "private")
+        self.assertEqual(self.calls[-1][0], "start")
+        self.assertEqual(self.updated()["runtime_id"], self.record["runtime_id"])
+
     def test_running_restarts_with_cumulative_not_reset_budget(self):
         lc.update_runtime(self.cloud, "cpu", 5400, restart=True)
         self.assertEqual(

@@ -22,7 +22,13 @@ EXCLUDE = (
     ".gnupg",
     ".aws",
     ".config",
+    # A recursive upload must never replace a worker's installed runtime links.
     ".venv",
+    ".lake",
+    ".elan",
+    ".vp",
+    "__pycache__",
+    ".viper-fetch.*",
     ".env*",
     ".netrc",
     ".git-credentials",

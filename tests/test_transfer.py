@@ -1,5 +1,7 @@
 """Exercise project-scoped upload, download, and nested save identity."""
 
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +12,15 @@ from vp import deploy_keys, transfer
 
 
 class Transfers(unittest.TestCase):
+    runtime_dirs = (
+        "lean/.lake",
+        ".venv",
+        ".elan",
+        ".vp",
+        "__pycache__",
+        ".viper-fetch.tmp",
+    )
+
     def test_endpoints(self):
         self.assertEqual(
             transfer.endpoint("./data", "gpu:"), ("gpu", ".", Path.cwd() / "data", True)
@@ -29,6 +40,45 @@ class Transfers(unittest.TestCase):
         ]:
             with self.subTest(a=a, b=b), self.assertRaises(ValueError):
                 transfer.endpoint(a, b)
+
+    def test_reject_direct_runtime_transfers(self):
+        for name in self.runtime_dirs:
+            with self.subTest(name=name):
+                path = f"{name}/file"
+                with self.assertRaises(ValueError):
+                    transfer.launch_source(None, f"cpu:{path}")
+                with self.assertRaises(ValueError):
+                    transfer.endpoint("file", f"gpu:{path}")
+                with (
+                    patch("vp.transfer.shutil.which", return_value="rsync"),
+                    self.assertRaises(ValueError),
+                ):
+                    transfer.check(Path(path).absolute(), False)
+
+    @unittest.skipUnless(shutil.which("rsync"), "requires rsync")
+    def test_recursive_transfer_preserves_runtime_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, target = root / "source", root / "worker"
+            cache = root / "verified"
+            cache.mkdir()
+            (target / "lean").mkdir(parents=True)
+            link = target / "lean/.lake"
+            link.symlink_to(cache, target_is_directory=True)
+            for name in self.runtime_dirs:
+                directory = source / name
+                directory.mkdir(parents=True)
+                (directory / "payload").touch()
+            (source / "lean/lake-manifest.json").write_text("{}")
+            subprocess.run(
+                [*transfer.options(), "--", f"{source}/", target],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            self.assertEqual(link.readlink(), cache)
+            self.assertEqual(list(cache.iterdir()), [])
+            self.assertEqual(list(target.rglob("payload")), [])
+            self.assertEqual((target / "lean/lake-manifest.json").read_text(), "{}")
 
     def test_plan_does_not_connect(self):
         with (

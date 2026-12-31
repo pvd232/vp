@@ -1,5 +1,6 @@
 """Observe layer preparation and Compute inserts through a real admission retry."""
 
+import json
 import tempfile
 import unittest
 from dataclasses import replace
@@ -68,7 +69,7 @@ class RuntimeAdmission(unittest.TestCase):
 
     def fill(self, source, request, selection, zone, name):
         self.events.append((name, zone))
-        return dict(descriptor(name, b"data"), bucket=bucket(zone))
+        return dict(descriptor(name, b"data"), bucket=bucket(zone), build="build")
 
     def admit(self):
         return leases.admit(
@@ -123,6 +124,29 @@ class RuntimeAdmission(unittest.TestCase):
         leases.release(self.cloud, lease["name"])
         self.assertIsNone(self.cloud.vm)
         self.assertIsNone(self.cloud.disk)
+
+    def test_only_verified_workers_record_restart_evidence(self):
+        lease = self.admit()
+        manifest = self.delivery.admitted(lease)
+        path = leases.path_for(lease["name"], lease["owner"])
+        self.cache.registry.remember.return_value = "a" * 64
+        self.cache.build_seconds = 0
+        ready = dict(
+            manifest,
+            verified=True,
+            cuda_ready=True,
+            fingerprint=cache_launch.runtime_inputs.fingerprint(manifest),
+            layers={k: v["identity"]["key"] for k, v in manifest["layers"].items()},
+        )
+        with patch("subprocess.check_output") as read:
+            read.return_value = b"{}"
+            host = (lease, ["ssh"], [])
+            with self.assertRaisesRegex(RuntimeError, "did not confirm"):
+                self.delivery.finish(host, self.report["runtime"])
+            self.assertNotIn("runtime_id", json.loads(path.read_bytes()))
+            read.return_value = json.dumps(ready)
+            self.delivery.finish(host, self.report["runtime"])
+            self.assertEqual(json.loads(path.read_bytes())["runtime_id"], "a" * 64)
 
     def test_bad_replica_prevents_second_insert(self):
         def stale(*args):

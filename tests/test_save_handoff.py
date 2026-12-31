@@ -820,7 +820,9 @@ class Regional(unittest.TestCase):
         self.assertEqual(self.read()["handoff"]["empty_save"], "0123456789ab")
 
     def test_stop_invalidates_empty_save_before_restart(self):
+        network.ensure.return_value = {"subnet": GATEWAY["subnet"], "private_google_access": True}
         self.interrupted_empty_release()
+        leases.save({**self.read(), "runtime_id": "a" * 64})
 
         def change(cloud, record, action, body=None):
             if action == "stop":

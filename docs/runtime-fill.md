@@ -81,6 +81,14 @@ fetch credential is a versioned, read-only token limited to the selected
 repository and its approved VIPER dependency. Keep credentials out of the
 image, checkout, build arguments and archive.
 
+If a locked Python package compiles Lean, extend that image with
+[the Lean builder](../tools/lean-builder.Dockerfile). Set the Docker build
+argument `BUILDER` to the pinned base reference and `TOOLCHAIN` to the exact
+release in the dependency's `lean/lean-toolchain`. Build in Cloud Build and
+use the resulting **digest** in the launcher profile. The build checks that
+the unprivileged runner can execute Lake and Lean. This compiler stays on
+the builder. A project's declared Lean artifacts remain a separate layer.
+
 The build service account needs access to that image and the selected secret
 when used. The trusted launcher needs regional build create, get and list
 permissions, permission to use the builder identity, and read and conditional

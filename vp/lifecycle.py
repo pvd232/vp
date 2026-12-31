@@ -772,6 +772,22 @@ def consumed_runtime(vm, record, *, now=None):
     return total
 
 
+def check_restart(record):
+    """Only resume project disks admitted by the regional runtime installer."""
+    if not record.get("code_project"):
+        return
+    runtime_id = record.get("runtime_id")
+    if (
+        not isinstance(runtime_id, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", runtime_id)
+        or (record.get("network") or {}).get("private_google_access") is not True
+    ):
+        raise RuntimeError(
+            "Cannot restart a project worker without verified regional runtime "
+            "admission. Preserve its work and launch a new worker."
+        )
+
+
 def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
     """Rebudget one lease; require explicit permission to interrupt a live VM."""
     if type(seconds) is not int or not 30 <= seconds <= 120 * 86400:
@@ -842,6 +858,7 @@ def update_runtime(cloud, target, seconds, *, plan=False, restart=False):
                     f"vp renew {name} --duration {seconds}s --plan "
                     "and explicitly use --restart to proceed."
                 )
+            check_restart(record)
             # Stop with the existing verified operation, preserving the disk.
             stop(cloud, record, vm)
             vm = checked(cloud, record)
@@ -895,6 +912,7 @@ def start(cloud, rec, vm):
     name = rec["name"]
     region = rec["zone"].rsplit("-", 1)[0]
     if vm["status"] == "TERMINATED":
+        check_restart(rec)
         # Persist the previous run before shortening maxRunDuration so retries
         # after a capacity failure never deduct the same run twice.
         budget = save_stop(rec, vm)

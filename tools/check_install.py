@@ -62,9 +62,18 @@ def check_payload(wheel, archive, destination=None):
             if item.filename.startswith("vp/") and not item.is_dir()
         ]
         retired = {
-            "vp/seed.py", "vp/cache_refresh.py", "vp/image_recipe.py",
-            "vp/scripts/project_seed.sh", "vp/scripts/build_image.sh",
-            "vp/scripts/claim_image.sh", "vp/scripts/sync_environment.sh",
+            "vp/cache_refresh.py",
+            "vp/image_recipe.py",
+            "vp/seed.py",
+            "vp/source_cache.py",
+            "vp/scripts/build_image.sh",
+            "vp/scripts/build_tools.sh",
+            "vp/scripts/check_image.sh",
+            "vp/scripts/check_tunnel.sh",
+            "vp/scripts/claim_cache.sh",
+            "vp/scripts/claim_image.sh",
+            "vp/scripts/project_seed.sh",
+            "vp/scripts/sync_environment.sh",
         }
         require(not retired.intersection(names), "Wheel ships retired provisioning code")
         missing = REQUIRED.difference(names)

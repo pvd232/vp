@@ -66,8 +66,8 @@ key from gateway.pub. Keep the private key on the gateway.
 ```
 
 New SSH checkouts for this profile grant command execution to the gateway.
-For example, run `vp cpu my-project --ssh --nat private` after the project
-image has been verified. Use `--ssh` to override a saved dedicated tunnel.
+For example, run `vp cpu my-project --ssh --nat private` after the regional
+profile has been configured. Use `--ssh` to override a saved dedicated tunnel.
 An explicit worker tunnel keeps its normal internet requirement and skips
 enrollment. No running workers are retrofitted.
 
