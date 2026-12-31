@@ -1,5 +1,6 @@
 """Read-only cost estimates and Spot comparisons using Google's public USD catalog."""
 
+import gzip
 import hashlib
 import json
 import math
@@ -9,6 +10,7 @@ import shutil
 import sys
 import textwrap
 import time
+import zlib
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from html import unescape
@@ -104,7 +106,7 @@ def published_rates(page):
     match = re.search(r"AF_initDataCallback\(\{key: 'ds:0', hash: '[^']+', data:", page)
     if not match:
         raise ValueError("Google pricing table data unavailable")
-    data, _ = json.JSONDecoder().raw_decode(page[match.end() :])
+    data, _ = json.JSONDecoder().raw_decode(page, match.end())
     observed = {}
 
     def visit(node):
@@ -167,10 +169,17 @@ def published_rates(page):
 def provider_table(cloud, url):
     """Fetch the public pricing page without sending cloud credentials."""
     request = UrlRequest(
-        url + "?hl=en&currency=USD", headers={"Accept-Language": "en-US"}
+        url + "?hl=en&currency=USD",
+        headers={"Accept-Language": "en-US", "Accept-Encoding": "gzip"},
     )
     with urlopen(request, context=cloud.context, timeout=45) as response:
-        return published_rates(response.read().decode("utf-8"))
+        data = response.read()
+        if response.headers.get("Content-Encoding") == "gzip":
+            try:
+                data = gzip.decompress(data)
+            except (EOFError, zlib.error) as error:
+                raise ValueError("Incomplete Google pricing page") from error
+        return published_rates(data.decode("utf-8"))
 
 
 def accelerator_key(name):
@@ -394,21 +403,11 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
         for machine in machines
         if "-custom-" not in machine and not machine.startswith("custom-")
     }
-    if any(
-        model == "spot" and (key[0] if isinstance(key, tuple) else key) in predefined
-        for key, _, model in requests
-    ):
-        merge(source(SPOT, lambda: provider_table(cloud, SPOT)))
     # A GPU machine's published total already includes its CPU, RAM, GPU and
     # bundled storage. For attached GPUs, the base machine is priced separately.
     hosts = {
         (key[0] if isinstance(key, tuple) else key, region, model)
         for key, region, model in requests
-    }
-    remaining = {
-        (machine, region, model)
-        for machine, region, model in hosts
-        if machine in predefined and model not in rates.get(machine, {}).get(region, {})
     }
     attached = any(isinstance(key, tuple) for key, _, _ in requests)
     if kind == "gpu" and not attached:
@@ -417,11 +416,31 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
         pages = (PAGES[1], PAGES[0], *PAGES[2:])
     else:
         pages = PAGES
+    first_prices = None
+    if any(model == "spot" and machine in predefined for machine, _, model in hosts):
+        # A comparison needs both public tables. Overlap the downloads while
+        # keeping Spot precedence and the normal fallback search order.
+        if kind and any(model == "standard" for _, _, model in hosts):
+            url = PRICING + pages[0]
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                spot = pool.submit(source, SPOT, lambda: provider_table(cloud, SPOT))
+                first_prices = source(url, lambda: provider_table(cloud, url))
+                merge(spot.result())
+        else:
+            merge(source(SPOT, lambda: provider_table(cloud, SPOT)))
+    remaining = {
+        (machine, region, model)
+        for machine, region, model in hosts
+        if machine in predefined and model not in rates.get(machine, {}).get(region, {})
+    }
     for page in pages:
         if not remaining:
             break
         url = PRICING + page
-        prices = source(url, lambda url=url: provider_table(cloud, url))
+        if first_prices is not None:
+            prices, first_prices = first_prices, None
+        else:
+            prices = source(url, lambda url=url: provider_table(cloud, url))
         merge(prices)
         remaining = {item for item in remaining if item[0] not in prices}
     shared = set(N1_SHARED.values()) | {"e2-" + size for size in E2_CORES}

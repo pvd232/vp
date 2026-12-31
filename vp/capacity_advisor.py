@@ -474,7 +474,7 @@ def plan(cloud, req, *, regions=None, offered=None):
     # search, even when several regions have many eligible zones.
     with (
         ThreadPoolExecutor(max_workers=12) as routes,
-        ThreadPoolExecutor(max_workers=20) as advisor,
+        ThreadPoolExecutor(max_workers=32 if broad else 20) as advisor,
         ThreadPoolExecutor(max_workers=20 if broad else 10) as pool,
     ):
         if broad and req.model != "STANDARD":

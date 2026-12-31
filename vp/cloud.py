@@ -107,7 +107,7 @@ class Cloud:
             def prime():
                 self.connections.prime_compute()
 
-            for _ in range(8):
+            for _ in range(16):
                 Thread(target=prime, daemon=True).start()
         self.refresh()
 

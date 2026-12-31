@@ -1,5 +1,6 @@
 """Public pricing fixtures and read-only comparison checks."""
 
+import gzip
 import json
 import runpy
 import sys
@@ -8,6 +9,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from threading import Barrier
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
@@ -304,6 +306,34 @@ class PricingTests(unittest.TestCase):
                 components,
             )
         )
+
+    def test_public_tables_overlap_and_keep_spot_precedence(self):
+        both = Barrier(2, timeout=3)
+
+        def table(client, url):
+            both.wait()
+            rates = {"spot": 1} if url == pricing.SPOT else {"standard": 3, "spot": 2}
+            return {CPU: {VEGAS: rates}}
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(pricing, "provider_table", side_effect=table) as fetch,
+        ):
+            needed = {(CPU, VEGAS, model) for model in ("spot", "standard")}
+            for _ in range(2):
+                result = pricing.price_list(Mock(), False, needed=needed, disk=False, kind="cpu")
+                self.assertEqual(result["prices"][CPU][VEGAS], {"spot": 1, "standard": 3})
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_public_table_compression_is_optional(self):
+        with patch.object(pricing, "urlopen") as send, patch.object(pricing, "published_rates") as parse:
+            response = send.return_value.__enter__.return_value
+            for encoding, data in [("gzip", gzip.compress(b"page")), ("identity", b"page")]:
+                response.headers = {"Content-Encoding": encoding}
+                response.read.return_value = data
+                pricing.provider_table(Mock(), pricing.SPOT)
+                parse.assert_called_with("page")
 
     def test_source_cache_refresh_and_provider_error(self):
         rates = {CPU: {VEGAS: {"spot": 0.1}}, GPU: {VEGAS: {"spot": 0.4}}}
