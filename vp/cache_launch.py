@@ -7,6 +7,8 @@ import re
 import stat
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import (
@@ -14,6 +16,7 @@ from . import (
     cache_fill,
     cache_storage,
     leases,
+    progress,
     runtime,
     runtime_inputs,
 )
@@ -92,6 +95,24 @@ class Launch:
         self.elapsed = 0.0
         self.prepared_at = None
 
+    @contextmanager
+    def _warming(self):
+        """Overlap the publisher's TLS handshakes with bucket verification."""
+        progress.stage("Checking regional runtime")
+        connections = self.cache.objects.cloud.connections
+        # Each layer has one manifest and one archive metadata read.
+        count = 2 * len(self.layers)
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            sockets = [pool.submit(connections.prime_storage) for _ in range(count)]
+            yield
+            for task in sockets:
+                task.result()
+
+    @contextmanager
+    def reading(self, zone):
+        with self._warming(), self.cache.registry.reading(zone) as reader:
+            yield reader
+
     def _resolve(self, zone, *, preview, reader=None):
         layers = self.cache.resolve(
             self.source,
@@ -101,6 +122,7 @@ class Launch:
             self.layers,
             preview=preview,
             reader=reader,
+            plan=self.plan,
         )
         if not preview and layers.keys() != self.layers:
             raise ValueError("Incomplete regional runtime")
@@ -117,7 +139,8 @@ class Launch:
         return layers
 
     def preview(self, zone, report):
-        found = self._resolve(zone, preview=True)
+        with self._warming():
+            found = self._resolve(zone, preview=True)
         for name in self.layers:
             row = report["layers"][name]
             if name in found:

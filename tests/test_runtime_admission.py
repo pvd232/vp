@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -68,7 +69,8 @@ class RuntimeAdmission(unittest.TestCase):
         self.assertEqual(policy, "private")
         return {"subnet": SUBNET, "private_google_access": True, "create": False}
 
-    def resolve(self, source, request, selection, zone, layers, *, preview, reader):
+    def resolve(self, source, request, selection, zone, layers, *, preview, reader, plan):
+        self.assertIs(plan, self.delivery.plan)
         return {
             name: self.fill(source, request, selection, zone, name)
             for name in sorted(layers)
@@ -182,6 +184,57 @@ class RuntimeAdmission(unittest.TestCase):
 
 
 class ManifestChecks(unittest.TestCase):
+    def test_git_preflight_applies_once_to_the_exact_checkout(self):
+        fixture = test_cache_fill.FillTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        cache, source = fixture.cache, fixture.source
+        (fixture.project.repo / "job.py").write_text("print(42)")
+        changed = replace(fixture.project.commit(), origin=source.origin)
+        args = fixture.project.request, {"image_id": "123"}, NEXT, {"source"}
+
+        for checkout in (
+            source,
+            replace(source, branch="other"),
+            replace(source, origin="git@github.com:lab/demo.git"),
+            changed,
+        ):
+            with self.subTest(checkout=checkout):
+                fixture.remote.return_value = (source.revision, "")
+                cache.verify_revision(source)
+                fixture.remote.return_value = (None, "offline")
+                if checkout == source:
+                    self.assertEqual(cache.resolve(source, *args, preview=True), {})
+                with self.assertRaisesRegex(ValueError, "Cannot verify the project commit"):
+                    cache.resolve(checkout, *args, preview=True)
+
+    def test_preview_overlaps_both_bucket_checks_and_git_without_writes(self):
+        fixture = test_cache_fill.FillTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        checks = Barrier(3, timeout=5)
+
+        def inspect(cloud, policy, zone, scope, *, create=False):
+            self.assertFalse(create)
+            checks.wait()
+            return fixture.ensure(cloud, policy, zone, scope)
+
+        with (
+            patch("vp.cache_storage.ensure", inspect),
+            patch("vp.cache_fill._remote", side_effect=lambda source: checks.wait()),
+            patch.object(fixture.store, "write", side_effect=AssertionError),
+        ):
+            found = fixture.cache.resolve(
+                fixture.source,
+                fixture.project.request,
+                {"image_id": "123"},
+                NEXT,
+                {"python", "source", "tools"},
+                preview=True,
+            )
+        self.assertEqual(found, {})
+        fixture.builds.submit.assert_not_called()
+
     def test_share_bucket_checks_but_verify_every_object_on_each_launch(self):
         fixture = test_cache_fill.FillTests()
         fixture.setUp()
@@ -196,7 +249,7 @@ class ManifestChecks(unittest.TestCase):
         ):
             for preview in (True, False):
                 self.assertEqual(cache.resolve(*args, preview=preview), entries)
-                self.assertEqual(
+                self.assertCountEqual(
                     [call.args[2] for call in ensure.call_args_list],
                     [cache.directory_zone, NEXT],
                 )
@@ -209,7 +262,7 @@ class ManifestChecks(unittest.TestCase):
                 self.assertEqual([c.args[2] for c in ensure.call_args_list], [NEXT])
                 ensure.reset_mock()
                 cache.resolve(*args, preview=False, reader=reader)
-                self.assertEqual(
+                self.assertCountEqual(
                     [c.args[2] for c in ensure.call_args_list],
                     [cache.directory_zone, NEXT],
                 )

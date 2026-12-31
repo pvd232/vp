@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
@@ -1405,7 +1406,13 @@ def launch(args, cloud, directory):
             )
         req = replace(req, workload=estimate)
     req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
-    report = placement(cloud, req)
+    if cache:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            revision = pool.submit(cache.verify_revision, source)
+            report = placement(cloud, req)
+            revision.result()
+    else:
+        report = placement(cloud, req)
     if source and not args.plan and report["ranked"] and name == buckets.default(cloud):
         buckets.ensure(cloud, name)
     label = None
@@ -1515,7 +1522,7 @@ def launch(args, cloud, directory):
         admission = {}
         if delivery:
             reader = readers.enter_context(
-                cache.registry.reading(report["ranked"][0]["zone"])
+                delivery.reading(report["ranked"][0]["zone"])
             )
             admission["prepare"] = partial(delivery.prepare, reader=reader)
         with setup_lease(cloud, req, report, **admission) as lease:

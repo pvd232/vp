@@ -12,7 +12,7 @@ from . import cache_storage, git_access, progress, runtime, runtime_inputs
 from .cache_build import Builds
 from .cache_objects import Conflict, Objects
 from .cache_recipe import recipe
-from .cache_retention import Registry
+from .cache_retention import Registry, _inspect_target
 from .cloud import ApiError
 
 LEASE_SECONDS = 180
@@ -98,8 +98,15 @@ class Cache:
         self.image = image
         self.github_secret = github_secret
         self.build_seconds = 0.0
+        self._verified = None
         self.directory = Objects(launcher)
         self.objects = Objects(publisher)
+
+    def verify_revision(self, source):
+        """Check the frozen checkout while placement is being priced."""
+        self._verified = None
+        _remote(source)
+        self._verified = (source.origin, source.branch, source.revision)
 
     @property
     def registry(self):
@@ -127,37 +134,54 @@ class Cache:
         return operation.lookup() if home else None
 
     def resolve(
-        self, source, request, selection, zone, layers, *, preview, reader=None
+        self, source, request, selection, zone, layers, *, preview, reader=None, plan=None
     ):
         """Read one placement in parallel. Finish all checks before any writes."""
         progress.stage("Checking regional runtime")
-        plan = runtime.plan(self.launcher, request, source, selection)
+        # The CLI already froze these identities before selecting a region.
+        # Reusing the plan also keeps a moving image family pinned on retries.
+        if plan is None:
+            plan = runtime.plan(self.launcher, request, source, selection)
+        elif (
+            plan["scope"] != runtime.audience(self.launcher, source)
+            or plan["revision"] != source.revision
+            or plan["kind"] != request.kind
+            or plan["image_id"] != selection["image_id"]
+            or plan["image"] != request.image
+        ):
+            raise ValueError("Launch runtime does not match the selected source or image")
         operations = {
             name: self._prepare(plan, source, zone, name, None)
             for name in sorted(layers)
         }
         scope = plan["scope"]
         directory = reader.take(self) if not preview and reader is not None else None
-        target = self.policy.bucket(zone)
         home = self.policy.bucket(self.directory_zone)
-        confirmation = None
-        if directory == (scope, home):
-            if home != target:
-                target, confirmation = reader.take_target(self, zone)
-        else:
-            home = cache_storage.ensure(
-                self.launcher, self.policy, self.directory_zone, scope
-            )
-            target = home if home == target else None
-
+        checked = directory == (scope, home)
         with ThreadPoolExecutor(max_workers=len(LAYERS) + 2) as pool:
-            remote = (
-                pool.submit(_remote, source) if operations.keys() - {"tools"} else None
-            )
-            if home and not target:
-                target = pool.submit(
-                    cache_storage.ensure, self.launcher, self.policy, zone, scope
+            # Consume this launch's preflight once. A retry in another
+            # region or a direct cache call must verify the revision again.
+            verified, self._verified = self._verified, None
+            remote = None
+            if operations.keys() - {"tools"} and verified != (
+                source.origin, source.branch, source.revision
+            ):
+                remote = pool.submit(_remote, source)
+            # Previews have no registry reader. Start the same read-only target
+            # audit alongside the directory check, without registering a lease.
+            target = confirmation = None
+            if self.policy.bucket(zone) != home:
+                if checked:
+                    target, confirmation = reader.take_target(self, zone)
+                if target is None:
+                    target = Future()
+                    confirmation = pool.submit(_inspect_target, self, zone, scope, target)
+            if not checked:
+                home = cache_storage.ensure(
+                    self.launcher, self.policy, self.directory_zone, scope
                 )
+            if target is None:
+                target = home
             reads = {
                 name: pool.submit(operation.lookup, target)
                 for name, operation in operations.items()

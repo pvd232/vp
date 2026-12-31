@@ -9,7 +9,7 @@ from email.message import Message
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
-from vp.cache_objects import Conflict, Objects
+from vp.cache_objects import Conflict, Objects, _crc32c
 from vp.cloud import ApiError
 
 BUCKET = "vp-runtime-" + "a" * 40
@@ -20,6 +20,18 @@ CONTROL = f"control/{KEY}.json"
 CANDIDATE = f"candidate/{TOKEN}.tar.zst"
 MANIFEST = f"committed/{KEY}/{TOKEN}.json"
 PAYLOAD = f"committed/{KEY}/{TOKEN}.tar.zst"
+
+
+def media(data=b"{}", generation="17"):
+    response = io.BytesIO(data)
+    response.status = 200
+    headers = response.headers = Message()
+    headers["Content-Length"] = str(len(data))
+    headers["x-goog-generation"] = generation
+    md5 = hashlib.md5(data, usedforsecurity=False).digest()
+    headers["x-goog-hash"] = "md5=" + base64.b64encode(md5).decode()
+    headers["x-goog-hash"] = "crc32c=" + _crc32c(data)
+    return response
 
 
 def metadata(name, bucket=BUCKET):
@@ -100,23 +112,32 @@ class CacheObjectsTest(unittest.TestCase):
                 self.objects.read_pinned(BUCKET, MANIFEST, "17")
 
     def test_only_a_missing_object_is_a_miss(self):
-        self.cloud.call.side_effect = [
-            ApiError(404, "missing"),
-            ApiError(403, "denied"),
+        self.open.side_effect = [
+            urllib.error.HTTPError("url", 404, "missing", None, None),
+            urllib.error.HTTPError("url", 403, "denied", None, None),
             TimeoutError(),
-            None,
         ]
         self.assertEqual(self.objects.read(BUCKET, CONTROL), (None, "0"))
-        self.cloud.call.assert_called_once_with(
-            f"https://storage.googleapis.com/storage/v1/b/{BUCKET}/o/control%2F{KEY}.json",
-        )
-        with self.assertRaises(ApiError):
+        with self.assertRaises(ApiError) as denied:
             self.objects.read(BUCKET, CONTROL)
+        self.assertEqual(denied.exception.status, 403)
         with self.assertRaises(TimeoutError):
             self.objects.read(BUCKET, CONTROL)
-        with self.assertRaisesRegex(ValueError, "metadata"):
+        self.cloud.refresh.assert_not_called()
+
+    def test_control_reads_refresh_an_expired_token_once(self):
+        self.cloud.refresh.side_effect = lambda: setattr(self.cloud, "token", "new")
+        expired = urllib.error.HTTPError("url", 401, "expired", None, None)
+        self.open.side_effect = [expired, media()]
+        self.assertEqual(self.objects.read(BUCKET, CONTROL), ({}, "17"))
+        self.cloud.refresh.assert_called_once()
+        self.assertEqual(
+            self.open.call_args.args[0].get_header("Authorization"), "Bearer new"
+        )
+        self.open.side_effect = expired
+        with self.assertRaises(ApiError):
             self.objects.read(BUCKET, CONTROL)
-        self.open.assert_not_called()
+        self.assertEqual(self.open.call_count, 4)
 
     def test_read_pins_version_and_limits_bytes(self):
         self.cloud.call.return_value = metadata(MANIFEST)
@@ -134,28 +155,46 @@ class CacheObjectsTest(unittest.TestCase):
 
     def test_invalid_control_records_fail_even_with_matching_checksum(self):
         for data in (b"[]", b'{"expires": NaN}', b'{"owner": "a", "owner": "b"}'):
-            digest = hashlib.md5(data, usedforsecurity=False).digest()
-            self.cloud.call.return_value = metadata(CONTROL) | {
-                "size": str(len(data)),
-                "md5Hash": base64.b64encode(digest).decode(),
-            }
-            self.open.return_value = io.BytesIO(data)
+            self.open.return_value = media(data)
             with self.assertRaises(ValueError):
                 self.objects.read(BUCKET, CONTROL)
 
-    def test_lease_changed_between_stat_and_read(self):
-        self.cloud.call.side_effect = [
-            metadata(CONTROL),
-            metadata(CONTROL) | {"generation": "18"},
-        ]
-        self.open.side_effect = [
-            urllib.error.HTTPError("url", 412, "changed", None, None),
-            io.BytesIO(b"{}"),
-        ]
-        self.assertEqual(self.objects.read(BUCKET, CONTROL), ({}, "18"))
-        self.assertTrue(
-            self.open.call_args.args[0].full_url.endswith("ifGenerationMatch=18")
+    def test_control_body_and_cas_generation_share_one_read(self):
+        self.open.return_value = media(generation="18")
+        value, generation = self.objects.read(BUCKET, CONTROL)
+        self.cloud.call.assert_not_called()
+        self.open.assert_called_once()
+        request = self.open.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            f"https://storage.googleapis.com/storage/v1/b/{BUCKET}/o/control%2F{KEY}.json?alt=media",
         )
+        self.assertEqual((value, generation), ({}, "18"))
+        self.cloud.call.side_effect = ApiError(412, "changed")
+        with self.assertRaises(Conflict):
+            self.objects.write(BUCKET, CONTROL, value, generation)
+        self.assertIn("ifGenerationMatch=18", self.cloud.call.call_args.args[0])
+
+    def test_reject_partial_or_ambiguous_control_reads(self):
+        partial = media()
+        partial.status = 206
+        duplicate = media()
+        duplicate.headers["x-goog-generation"] = "17"
+        missing = media()
+        del missing.headers["x-goog-generation"]
+        invalid = media()
+        del invalid.headers["x-goog-hash"]
+        for response in (
+            partial,
+            duplicate,
+            missing,
+            invalid,
+            media(generation="0"),
+            media(b"x" * 65537),
+        ):
+            self.open.return_value = response
+            with self.assertRaises(ValueError):
+                self.objects.read(BUCKET, CONTROL)
 
     def test_reject_payloads_oversized_records_and_bad_paths_before_download(self):
         for name in [
@@ -176,9 +215,9 @@ class CacheObjectsTest(unittest.TestCase):
             {"contentEncoding": "gzip"},
             {"bucket": REGIONAL},
         ]:
-            self.cloud.call.return_value = metadata(CONTROL) | change
+            self.cloud.call.return_value = metadata(MANIFEST) | change
             with self.assertRaises(ValueError):
-                self.objects.read(BUCKET, CONTROL)
+                self.objects.read(BUCKET, MANIFEST)
         self.open.assert_not_called()
 
     def test_compare_and_swap_and_publish_once(self):

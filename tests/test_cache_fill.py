@@ -161,6 +161,18 @@ class FillTests(unittest.TestCase):
             )
         self.builds.submit.assert_not_called()
 
+    def test_reuse_only_the_original_plan_for_the_pinned_checkout_and_image(self):
+        selection = {"image_id": "123"}
+        req = self.project.request
+        plan = runtime.plan(self.cloud, req, self.source, selection)
+        req = replace(req, image=plan["image"])
+        args = self.source, req, selection, ZONE, {"source"}
+        with patch("vp.runtime.plan", side_effect=AssertionError):
+            self.assertEqual(self.cache.resolve(*args, preview=True, plan=plan), {})
+            for field in ("scope", "kind", "revision", "image", "image_id"):
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, "Launch runtime"):
+                    self.cache.resolve(*args, preview=True, plan={**plan, field: "changed"})
+
     def test_parallel_hits_share_one_project_pin_and_check_each_manifest(self):
         layers = {"python", "source", "tools"}
         expected = {name: self.fill(layer=name) for name in layers}

@@ -3,6 +3,9 @@
 import http.client
 import io
 import json
+import os
+import selectors
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -28,8 +31,76 @@ def _opener(context=None):
     )
 
 
+def _start(family, addr, source):
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.setblocking(False)
+        if source:
+            sock.bind(source)
+        try:
+            sock.connect(addr)
+        except BlockingIOError:
+            pass
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def _dial(address, timeout, source_address=None):
+    """Race TCP addresses before TLS. Only the winner can carry credentials."""
+    host, port = address
+    answers = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    candidates = iter(
+        dict.fromkeys((family, addr) for family, _, _, _, addr in answers)
+    )
+    candidate = next(candidates, None)
+    deadline = time.monotonic() + min(timeout, 3.0)
+    next_attempt = 0.0
+    failure = OSError("No usable address for " + host)
+    pending = set()
+    with selectors.DefaultSelector() as poll:
+        try:
+            while pending or candidate:
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError("TCP connection timed out for " + host)
+                if candidate and (not pending or now >= next_attempt):
+                    family, addr = candidate
+                    candidate = next(candidates, None)
+                    try:
+                        sock = _start(family, addr, source_address)
+                    except OSError as error:
+                        failure = error
+                        next_attempt = 0.0
+                        continue
+                    pending.add(sock)
+                    poll.register(sock, selectors.EVENT_WRITE)
+                    # Give the preferred address a head start. Avoid a burst
+                    # of connections when a whole region has high latency.
+                    next_attempt = now + (0.06 if len(pending) == 1 else 0.35)
+                wake = min(next_attempt, deadline) if candidate else deadline
+                for key, _ in poll.select(max(0, wake - time.monotonic())):
+                    sock = key.fileobj
+                    poll.unregister(sock)
+                    code = sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+                    if code:
+                        failure = OSError(code, os.strerror(code))
+                        sock.close()
+                        pending.remove(sock)
+                        next_attempt = 0.0
+                        continue
+                    sock.settimeout(timeout)
+                    pending.remove(sock)
+                    return sock
+            raise failure
+        finally:
+            for sock in pending:
+                sock.close()
+
+
 class Connections:
-    """Keep at most eight idle TLS connections per cache API and identity."""
+    """Keep at most sixteen idle TLS connections per cache API and identity."""
 
     hosts = frozenset(
         {
@@ -62,6 +133,36 @@ class Connections:
                 connection.close()
         return None
 
+    def _new(self, host):
+        connection = http.client.HTTPSConnection(host, context=self.context, timeout=30)
+        # Keep HTTPSConnection responsible for TLS, SNI and certificate checks.
+        connection._create_connection = _dial
+        return connection
+
+    def _return(self, host, connection):
+        with self.lock:
+            if len(self.idle[host]) < 16:
+                self.idle[host].append((time.monotonic(), connection))
+                return
+        connection.close()
+
+    def prime_storage(self):
+        """Prepare a TLS connection without sending credentials or HTTP requests."""
+        if self.proxy:
+            return
+        host = "storage.googleapis.com"
+        connection = self._new(host)
+        try:
+            connection.timeout = 1.5
+            connection.connect()
+            connection.timeout = 30
+            connection.sock.settimeout(30)
+        except OSError:
+            # Only the actual API call decides whether the launch can proceed.
+            connection.close()
+            return
+        self._return(host, connection)
+
     @contextmanager
     def open(self, request, *, direct=False):
         """Lease one socket exclusively. No redirects or replay of writes."""
@@ -82,9 +183,7 @@ class Connections:
             while True:
                 reused = connection is not None
                 if not reused:
-                    connection = http.client.HTTPSConnection(
-                        host, context=self.context, timeout=30
-                    )
+                    connection = self._new(host)
                 try:
                     connection.request(
                         method,
@@ -116,10 +215,8 @@ class Connections:
                 yield response
                 if not response.isclosed() or response.will_close:
                     return
-            with self.lock:
-                if len(self.idle[host]) < 8:
-                    self.idle[host].append((time.monotonic(), connection))
-                    connection = None
+            self._return(host, connection)
+            connection = None
         finally:
             if connection is not None:
                 connection.close()

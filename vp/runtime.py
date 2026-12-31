@@ -363,7 +363,9 @@ def plan(cloud, req, source, selection):
             raise InvalidRuntime("Regional GPU runtime requires a supported CUDA image")
         components["python"]["target"] = cuda[1]
     system = dict(boot, platform=PLATFORM)
-    result.update(image_id=boot["id"], image=boot["path"])
+    result.update(
+        image_id=boot["id"], image=boot["path"], revision=source.revision, kind=req.kind
+    )
     fingerprints = keys(scope=scope, system=system, **components)
     result["lean"] = "required" if components["lean"] else "not applicable"
     for name, key in fingerprints.items():

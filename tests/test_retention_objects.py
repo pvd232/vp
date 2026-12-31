@@ -2,13 +2,13 @@
 
 import base64
 import hashlib
-import io
 import json
 import unittest
 import urllib.error
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 
+from tests.test_cache_objects import media
 from vp.cache_objects import Conflict, Objects
 from vp.cloud import ApiError
 
@@ -174,7 +174,7 @@ class RetentionObjectsTest(unittest.TestCase):
             query = parse_qs(urlsplit(self.cloud.call.call_args.args[0]).query)
             self.assertEqual(query["ifGenerationMatch"], [generation])
             self.assertEqual(query["name"], [name])
-            opener.return_value.open.return_value = io.BytesIO(data)
+            opener.return_value.open.return_value = media(data)
             self.assertEqual(self.objects.read(BUCKET, name), (value, "17"))
         opener.return_value.open.side_effect = urllib.error.HTTPError(
             "url", 412, "changed", None, None

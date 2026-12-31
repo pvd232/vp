@@ -1,13 +1,17 @@
 """Offline connection reuse, credential isolation and replay boundaries."""
 
+import errno
 import io
+import selectors
+import socket
 import unittest
 from http.client import RemoteDisconnected
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
-from vp.cache_transport import Connections
+from vp.cache_transport import Connections, _dial
 
 URL = "https://storage.googleapis.com/storage/v1/b/example"
 
@@ -17,6 +21,91 @@ def reply(status=200):
     response.isclosed.return_value = True
     response.read.return_value = b"response"
     return response
+
+
+class DialTest(unittest.TestCase):
+    address = ("storage.googleapis.com", 443)
+
+    def setUp(self):
+        self.elapsed = 0
+        clock = self.enterContext(patch("vp.cache_transport.time"))
+        clock.monotonic.side_effect = lambda: self.elapsed
+        self.first, self.second = MagicMock(), MagicMock()
+        for sock in (self.first, self.second):
+            sock.connect.side_effect = BlockingIOError
+            sock.getsockopt.return_value = 0
+        answers = [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))
+            for ip in ("192.0.2.1", "192.0.2.2")
+        ]
+        self.enterContext(patch("socket.getaddrinfo", return_value=answers))
+        self.enterContext(patch("socket.socket", side_effect=[self.first, self.second]))
+        selector = self.enterContext(patch("selectors.DefaultSelector"))
+        self.poll = selector.return_value.__enter__.return_value
+        self.poll.select.side_effect = self.wait
+
+    def wait(self, timeout):
+        """A stalled address consumes the requested wait without real sleeps."""
+        self.elapsed += timeout
+        if self.elapsed > 30:
+            self.fail("Dial exceeded its deadline")
+        return []
+
+    def writable(self, sock):
+        self.poll.register.assert_any_call(sock, selectors.EVENT_WRITE)
+        return [(SimpleNamespace(fileobj=sock), selectors.EVENT_WRITE)]
+
+    def test_blackholed_address_never_receives_the_post(self):
+        def select(timeout):
+            if self.second.connect.called:
+                return self.writable(self.second)
+            return self.wait(timeout)
+
+        self.poll.select.side_effect = select
+        context = MagicMock()
+        tls = context.wrap_socket.return_value
+        tls.makefile.return_value = io.BytesIO(b"HTTP/1.1 204 No Content\r\n\r\n")
+        pool = Connections(context)
+        self.addCleanup(pool.close)
+        with pool.open(Request(URL, method="POST"), direct=True) as response:
+            self.assertEqual(response.status, 204)
+        self.assertGreater(self.elapsed, 0)
+        self.assertLess(self.elapsed, 0.5)
+        self.first.connect.assert_called_once_with(("192.0.2.1", 443))
+        self.second.connect.assert_called_once_with(("192.0.2.2", 443))
+        self.first.close.assert_called_once()
+        self.first.sendall.assert_not_called()
+        self.second.settimeout.assert_called_once_with(30)
+        context.wrap_socket.assert_called_once_with(
+            self.second, server_hostname=self.address[0]
+        )
+        tls.sendall.assert_called_once()
+        self.assertIn(b"POST /storage/v1/b/example ", tls.sendall.call_args.args[0])
+
+    def test_writable_socket_with_error_is_rejected(self):
+        self.first.getsockopt.return_value = errno.ECONNREFUSED
+        self.poll.select.side_effect = lambda _: self.writable(
+            self.second if self.second.connect.called else self.first
+        )
+        self.assertIs(_dial(self.address, 30), self.second)
+        self.first.getsockopt.assert_called_once_with(
+            socket.SOL_SOCKET, socket.SO_ERROR
+        )
+        self.first.close.assert_called_once()
+
+    def test_immediate_failure_advances_without_waiting(self):
+        self.first.connect.side_effect = OSError(errno.ENETUNREACH, "unreachable")
+        self.poll.select.side_effect = lambda _: self.writable(self.second)
+        self.assertIs(_dial(self.address, 30), self.second)
+        self.first.close.assert_called_once()
+        self.poll.select.assert_called_once()
+
+    def test_unreachable_addresses_share_one_deadline(self):
+        with self.assertRaises(TimeoutError):
+            _dial(self.address, 1)
+        self.assertAlmostEqual(self.elapsed, 1)
+        self.first.close.assert_called_once()
+        self.second.close.assert_called_once()
 
 
 class TransportTest(unittest.TestCase):
@@ -32,6 +121,23 @@ class TransportTest(unittest.TestCase):
         request = Request(url, method=method, headers={"Authorization": token})
         with self.pool.open(request) as response:
             return response.read()
+
+    def test_preconnect_sends_nothing_and_only_serves_its_own_pool(self):
+        self.pool.prime_storage()
+        self.connection.connect.assert_called_once()
+        self.connection.request.assert_not_called()
+        self.connection.sock.settimeout.assert_called_once_with(30)
+        self.read()
+        self.assertEqual(self.connect.call_count, 1)
+        self.assertEqual(self.connection.request.call_count, 1)
+
+    def test_preconnect_failure_never_replaces_the_real_request(self):
+        self.connection.connect.side_effect = TimeoutError
+        self.pool.prime_storage()
+        self.connection.close.assert_called_once()
+        self.read()
+        self.assertEqual(self.connect.call_count, 2)
+        self.connection.request.assert_called_once()
 
     def test_reuse_is_exclusive_and_never_reuses_credentials(self):
         self.read()

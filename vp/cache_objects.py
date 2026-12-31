@@ -78,13 +78,20 @@ def _check_record(info, data):
         raise ValueError("Cache record size or checksum mismatch")
 
 
-def _crc32c(data):
+def _crc_byte(crc):
     # Castagnoli polynomial, reflected for least-significant-bit first.
+    for _ in range(8):
+        crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+    return crc
+
+
+_CRC32C = tuple(_crc_byte(i) for i in range(256))
+
+
+def _crc32c(data):
     crc = 0xFFFFFFFF
     for byte in data:
-        crc ^= byte
-        for _ in range(8):
-            crc = (crc >> 1) ^ (0x82F63B78 if crc & 1 else 0)
+        crc = (crc >> 8) ^ _CRC32C[(crc ^ byte) & 255]
     return base64.b64encode((crc ^ 0xFFFFFFFF).to_bytes(4, "big")).decode()
 
 
@@ -98,6 +105,30 @@ def _decode_record(data, generation):
     ):
         raise ValueError("Invalid cache record encoding")
     return value, generation
+
+
+def _verified_json(response, limit, expected):
+    headers = response.headers
+    generation = headers.get("x-goog-generation")
+    if (
+        response.status != 200
+        or not _positive(generation)
+        or headers.get_all("x-goog-generation") != [generation]
+        or (expected is not None and generation != expected)
+        or headers.get_all("Content-Encoding", ["identity"]) != ["identity"]
+    ):
+        raise ValueError("Invalid cache record generation or encoding")
+    data = response.read(limit + 1)
+    if len(data) > limit or headers.get_all("Content-Length") != [str(len(data))]:
+        raise ValueError("Invalid cache record size")
+    hashes = [
+        item.strip()
+        for line in headers.get_all("x-goog-hash", [])
+        for item in line.split(",")
+    ]
+    if sorted(hashes) != ["crc32c=" + _crc32c(data), "md5=" + _md5(data)]:
+        raise ValueError("Invalid cache record checksum")
+    return _decode_record(data, generation)
 
 
 class Objects:
@@ -168,28 +199,25 @@ class Objects:
         return _check(info, bucket, name)
 
     def read(self, bucket, name):
-        """Fetch small JSON only. A disappearing generation is never a cache miss."""
+        """Read mutable state and its CAS generation from the same response."""
         if not re.fullmatch(_RECORD, name):
             raise ValueError("Only cache records may be downloaded")
-        for attempt in range(3):
-            try:
-                return self._read_record(bucket, name)
-            except urllib.error.HTTPError as exc:
-                exc.close()
-                if exc.code != 412 or not re.fullmatch(_MUTABLE, name):
-                    raise ApiError(exc.code, exc.reason) from exc
-                if attempt == 2:
-                    raise Conflict(f"Cache record changed: {name}") from exc
+        if re.fullmatch(_MUTABLE, name):
+            return self._verified_record(bucket, name, None)
 
-    def _read_record(self, bucket, name):
+        # An immutable object disappearing after discovery is never a cache miss.
         info = self.stat(bucket, name)
         if info is None:
             return None, "0"
         limit = _limit(name)
         if int(info["size"]) > limit:
             raise ValueError("Oversized cache record")
-        with self._media(bucket, name, info["generation"]) as response:
-            data = response.read(limit + 1)
+        try:
+            with self._media(bucket, name, info["generation"]) as response:
+                data = response.read(limit + 1)
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            raise ApiError(exc.code, exc.reason) from exc
         _check_record(info, data)
         return _decode_record(data, info["generation"])
 
@@ -197,34 +225,26 @@ class Objects:
         """Read committed JSON with the directory's generation as a precondition."""
         if not re.fullmatch(_COMMITTED + r"[.]json", name) or not _positive(generation):
             raise ValueError("Expected a generation-pinned committed manifest")
-        try:
-            with self._media(bucket, name, generation) as response:
-                headers = response.headers
-                if (
-                    response.status != 200
-                    or headers.get_all("x-goog-generation") != [generation]
-                    or headers.get_all("Content-Encoding", ["identity"]) != ["identity"]
-                ):
-                    raise ValueError("Unexpected manifest generation or encoding")
-                data = response.read(_limit(name) + 1)
-                if len(data) > _limit(name) or headers.get_all("Content-Length") != [
-                    str(len(data))
-                ]:
-                    raise ValueError("Invalid manifest size")
-                hashes = [
-                    item.strip()
-                    for line in headers.get_all("x-goog-hash", [])
-                    for item in line.split(",")
-                ]
-                if sorted(hashes) != ["crc32c=" + _crc32c(data), "md5=" + _md5(data)]:
-                    raise ValueError("Invalid manifest checksum")
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            raise ApiError(exc.code, exc.reason) from exc
-        return _decode_record(data, generation)
+        return self._verified_record(bucket, name, generation)
+
+    def _verified_record(self, bucket, name, expected):
+        for attempt in range(2):
+            try:
+                with self._media(bucket, name, expected) as response:
+                    return _verified_json(response, _limit(name), expected)
+            except urllib.error.HTTPError as exc:
+                exc.close()
+                if exc.code == 404 and expected is None:
+                    return None, "0"
+                if exc.code == 401 and not attempt:
+                    self.cloud.refresh()
+                    continue
+                raise ApiError(exc.code, exc.reason) from exc
 
     def _media(self, bucket, name, generation):
-        url = _url(bucket, name) + f"?alt=media&ifGenerationMatch={generation}"
+        url = _url(bucket, name) + "?alt=media"
+        if generation is not None:
+            url += f"&ifGenerationMatch={generation}"
         request = urllib.request.Request(
             url, headers={"Authorization": "Bearer " + self.cloud.token}
         )
