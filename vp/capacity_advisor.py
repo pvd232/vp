@@ -3,6 +3,7 @@
 import math
 import re
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from urllib.parse import urlencode
@@ -420,10 +421,16 @@ def plan(cloud, req, *, regions=None, offered=None):
             options["routes"] = routes
         if broad and req.model == "SPOT":
             options["advisor"] = advisor
-        tasks = {r: pool.submit(regional, cloud, req, r, **options) for r in regions}
-        for region, task in tasks.items():
+        order = regions
+        if broad and offered:
+            # Start regions with more zonal requests first. Collect in the
+            # original order to preserve region preferences and diagnostics.
+            counts = Counter(zone.rsplit("-", 1)[0] for zone in offered)
+            order = sorted(regions, key=counts.__getitem__, reverse=True)
+        tasks = {r: pool.submit(regional, cloud, req, r, **options) for r in order}
+        for region in regions:
             try:
-                choices.extend(task.result())
+                choices.extend(tasks[region].result())
             except (ApiError, ValueError, OSError) as exc:
                 if isinstance(exc, ApiError) and (req.region or req.zone or exc.status in (401, 403)):
                     raise
