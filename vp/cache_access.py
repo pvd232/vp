@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from urllib.parse import quote, urlencode
 
+from . import cache_storage, project
 from .cache_storage import AREAS, OPERATIONS, REQUIRED, ROLES
 from .cloud import Cloud
 from .project import STORAGE
@@ -146,7 +147,11 @@ def _inventory(cloud, bucket):
     return seen
 
 
-def _snapshot(cloud, policy, bucket, pool):
+def _snapshot(cloud, policy, spec, pool, *, initial=False):
+    """Read independent evidence together, before and after all access probes."""
+    bucket = spec["name"]
+    url = STORAGE + "/" + bucket
+
     def version(area):
         result = cloud.call(_folder(bucket, area) + _POLICY)
         actual = set()
@@ -158,10 +163,39 @@ def _snapshot(cloud, policy, bucket, pool):
             raise ValueError(f"Check runtime managed folder access on {area}/")
         return result["etag"]
 
+    project_iam = pool.submit(_project, cloud, policy, pool)
+    metadata = pool.submit(cloud.call, url, missing=initial)
+    binding = pool.submit(cloud.call, url + _POLICY)
+    number = pool.submit(project.project_number, cloud)
     inventory = pool.submit(_inventory, cloud, bucket)
     versions = pool.map(version, AREAS)
-    _project(cloud, policy, pool)
-    return inventory.result(), tuple(versions)
+    owner = number.result()
+    cache_storage.reviewed_parent(cloud, policy, owner)
+    info = metadata.result()
+    if initial and info is None:
+        return None
+    scope_matches, private = cache_storage.verify_bucket(info, owner, spec)
+    iam = binding.result()
+    # GCS sometimes omits an empty bindings field. Only accept a response
+    # tied to the requested bucket in that case.
+    if "bindings" not in iam and (
+        iam.get("kind") != "storage#policy"
+        or iam.get("resourceId") != f"projects/_/buckets/{bucket}"
+    ):
+        raise ValueError("Missing runtime bucket policy evidence")
+    allowed = iam.get("bindings", []) == []
+    if not iam.get("etag") or not allowed:
+        raise ValueError("Expected an empty managed bucket policy")
+    if not info.get("metageneration"):
+        raise ValueError("Missing runtime bucket metadata generation")
+    project_iam.result()
+    versions = (
+        info["metageneration"],
+        iam["etag"],
+        inventory.result(),
+        tuple(versions),
+    )
+    return versions, (scope_matches, private, allowed)
 
 
 def _permissions(client, resource, requested):
@@ -195,28 +229,41 @@ def _probe(client, bucket, area):
     return {p.removeprefix("storage.objects.") for p in permissions}
 
 
-def observed(cloud, policy, bucket):
+def ensure(cloud, policy, spec, *, create):
     """Batch independent requests within each phase. Never reuse old evidence."""
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        before = _snapshot(cloud, policy, bucket, pool)
+    bucket = spec["name"]
+    # One launcher probe and all combinations of principals and resources.
+    with ThreadPoolExecutor(max_workers=1 + len(ROLES) * (1 + len(AREAS))) as pool:
+        before = _snapshot(cloud, policy, spec, pool, initial=True)
+        if before is None:
+            if create:
+                raise ValueError(
+                    "Ask an administrator to prepare the managed runtime folders"
+                )
+            return None
         control = pool.submit(
             _permissions, cloud, _folder(bucket, "control"), _PERMISSIONS
         )
         clients = {
             role: pool.submit(Principal, cloud, getattr(policy, role)) for role in ROLES
         }
-        if control.result() != _PERMISSIONS:
-            raise ValueError("Launcher cannot manage runtime control records")
         probes = {
             (role, area): pool.submit(_probe, client.result(), bucket, area)
             for role, client in clients.items()
             for area in (None, *AREAS)
         }
+        if control.result() != _PERMISSIONS:
+            raise ValueError("Launcher cannot manage runtime control records")
         grants = {
             (role, area, operation)
             for (role, area), probe in probes.items()
             for operation in probe.result()
         }
-        if before != _snapshot(cloud, policy, bucket, pool):
+        _, boundary = before
+        if not cache_storage.authorize(*boundary, grants):
+            raise ValueError(
+                f"Ask an administrator to check runtime access on gs://{bucket}"
+            )
+        if before != _snapshot(cloud, policy, spec, pool):
             raise ValueError("Managed folders changed during verification")
-        return grants
+        return bucket

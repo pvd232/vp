@@ -122,6 +122,70 @@ class FillTests(unittest.TestCase):
             **options,
         )
 
+    def test_parallel_hits_share_one_project_pin_and_check_each_manifest(self):
+        layers = {"python", "source", "tools"}
+        expected = {name: self.fill(layer=name) for name in layers}
+        barrier = threading.Barrier(len(layers), timeout=5)
+        read = self.store.read
+
+        def together(bucket, name):
+            if name.startswith("committed/"):
+                barrier.wait()
+            return read(bucket, name)
+
+        with (
+            patch.object(self.store, "read", together),
+            patch("vp.cache_fill._remote") as remote,
+            patch("vp.runtime.plan", wraps=runtime.plan) as plan,
+        ):
+            result = self.cache.resolve(
+                self.source,
+                self.project.request,
+                {"image_id": "123"},
+                ZONE,
+                layers,
+                preview=False,
+            )
+        self.assertEqual(result, expected)
+        remote.assert_called_once_with(self.source)
+        plan.assert_called_once()
+
+    def test_denied_regional_audit_stops_an_empty_cache(self):
+        zone = "us-west4-a"
+        with (
+            patch(
+                "vp.cache_storage.ensure",
+                side_effect=[self.policy.bucket(ZONE), PermissionError("revoked")],
+            ),
+            self.assertRaisesRegex(PermissionError, "revoked"),
+        ):
+            self.cache.resolve(
+                self.source,
+                self.project.request,
+                {"image_id": "123"},
+                zone,
+                {"python", "tools"},
+                preview=False,
+            )
+        self.assertFalse(self.store.records)
+        self.builds.submit.assert_not_called()
+
+    def test_corrupt_hit_blocks_sibling_miss_before_writes(self):
+        hit = self.fill(layer="tools")
+        self.store.payloads[hit["bucket"], hit["object"]]["generation"] = "44"
+        before = deepcopy(self.store.records)
+        with self.assertRaisesRegex(ValueError, "receipt"):
+            self.cache.resolve(
+                self.source,
+                self.project.request,
+                {"image_id": "123"},
+                ZONE,
+                {"python", "tools"},
+                preview=False,
+            )
+        self.assertEqual(self.store.records, before)
+        self.builds.submit.assert_called_once()
+
     def test_hits_and_regional_rewrite(self):
         self.assertIsNone(self.fill(read=True))
         self.assertFalse(self.store.records)

@@ -5,6 +5,7 @@ import json
 import re
 import time
 import uuid
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 
 from . import cache_storage, git_access, progress, runtime, runtime_inputs
@@ -107,59 +108,92 @@ class Cache:
     def fill(
         self, source, request, selection, zone, layer, *, pinned=None, timeout=3600
     ):
-        operation = self._prepare(source, request, selection, zone, layer, pinned)
+        plan = runtime.plan(self.launcher, request, source, selection)
+        operation = self._prepare(plan, source, zone, layer, pinned)
+        if layer != "tools":
+            _remote(source)
         with self.registry.reading():
             return operation.run(timeout)
 
     def lookup(self, source, request, selection, zone, layer, *, pinned=None):
         """Read only. A verified regional miss is distinct from denied access."""
-        operation = self._prepare(source, request, selection, zone, layer, pinned)
-        return operation.lookup()
+        plan = runtime.plan(self.launcher, request, source, selection)
+        operation = self._prepare(plan, source, zone, layer, pinned)
+        if layer != "tools":
+            _remote(source)
+        home = cache_storage.ensure(
+            self.launcher, self.policy, self.directory_zone, plan["scope"]
+        )
+        return operation.lookup() if home else None
 
     def resolve(
         self, source, request, selection, zone, layers, *, preview, reader=None
     ):
-        """Share bucket checks only across consecutive hits in this placement.
+        """Read one placement in parallel. Finish all checks before any writes."""
+        progress.stage("Checking regional runtime")
+        plan = runtime.plan(self.launcher, request, source, selection)
+        operations = {
+            name: self._prepare(plan, source, zone, name, None)
+            for name in sorted(layers)
+        }
+        scope = plan["scope"]
+        directory = reader.take(self) if not preview and reader is not None else None
+        target = self.policy.bucket(zone)
+        home = self.policy.bucket(self.directory_zone)
+        if directory == (scope, home):
+            if home != target:
+                target = reader.take_target(self, zone)
+        else:
+            home = cache_storage.ensure(
+                self.launcher, self.policy, self.directory_zone, scope
+            )
+            target = home if home == target else None
 
-        The launcher holds one registry reader through worker verification.
-        Standalone fill still acquires its own reader.
-        """
-        checked = set()
-        if not preview and reader is not None:
-            directory = reader.take(self)
-            if directory is not None:
-                checked.add(directory)
-        found = {}
-        for layer in sorted(layers):
-            progress.stage(f"Checking regional {layer}")
-            operation = self._prepare(source, request, selection, zone, layer, None)
-            try:
-                entry = operation.lookup(checked)
-            except Conflict:
-                if preview:
-                    raise
-                entry = None
-            if entry is None:
-                checked.clear()
-                if preview:
+        with ThreadPoolExecutor(max_workers=len(LAYERS) + 2) as pool:
+            remote = (
+                pool.submit(_remote, source) if operations.keys() - {"tools"} else None
+            )
+            if home and not target:
+                target = pool.submit(
+                    cache_storage.ensure, self.launcher, self.policy, zone, scope
+                )
+            reads = {
+                name: pool.submit(operation.lookup, target)
+                for name, operation in operations.items()
+                if home
+            }
+            if remote:
+                remote.result()
+            # A miss in every directory row would otherwise hide audit errors.
+            if isinstance(target, Future):
+                target.result()
+            found = {}
+            for name, read in reads.items():
+                try:
+                    entry = read.result()
+                except Conflict:
+                    if preview:
+                        raise
                     continue
-                progress.stage(f"Filling regional {layer}")
-                entry = operation.run(3600)
-            found[layer] = entry
+                if entry is not None:
+                    found[name] = entry
+
+        if not preview:
+            for name, operation in operations.items():
+                if name not in found:
+                    progress.stage(f"Filling regional {name}")
+                    found[name] = operation.run(3600)
         return found
 
-    def _prepare(self, source, request, selection, zone, layer, pinned):
-        """Recompute the key using RC-01. Never accept a caller-provided digest as the key."""
+    def _prepare(self, plan, source, zone, layer, pinned):
+        """Derive each identity from the same freshly verified project plan."""
         if layer not in LAYERS:
             raise ValueError("Unsupported regional runtime layer")
-        plan = runtime.plan(self.launcher, request, source, selection)
         item = plan["layers"].get(layer)
         if not item or item["action"] in {"unsupported", "incomplete"}:
             raise ValueError("Cannot fill an incomplete or unsupported runtime")
         if pinned is not None and not re.fullmatch("[0-9a-f]{64}", pinned):
             raise ValueError("Expected a pinned SHA-256 digest")
-        if layer != "tools":
-            _remote(source)
         # Tool image and recipe revisions are part of the storage format. Keep
         # the logical key in the receipt for comparison with the launch plan.
         identity = {
@@ -197,21 +231,11 @@ class _Fill:
             raise ValueError("A registered runtime bucket is missing")
         return name
 
-    def lookup(self, checked=None):
-        if checked is None:
-            checked = set()
-        scope = self.identity["scope"]
-        home = (scope, self.home)
-        if home not in checked:
-            if not cache_storage.ensure(
-                self.cache.launcher, self.cache.policy, self.cache.directory_zone, scope
-            ):
-                return None
-            checked.add(home)
+    def lookup(self, target=None):
         row, _ = self._read()
         if self.target not in row["replicas"]:
             return None
-        return self._replica(row, self.target, checked)
+        return self._replica(row, self.target, target)
 
     def _read(self):
         row, version = self.cache.directory.read(self.home, self.path)
@@ -233,12 +257,12 @@ class _Fill:
         zone = row["replicas"][bucket]["zone"]
         if self.cache.policy.bucket(zone) != bucket:
             raise ValueError("Runtime replica outside approved scope")
-        key = (self.identity["scope"], bucket)
-        if checked is None or key not in checked:
-            if self._bucket(zone) != bucket:
-                raise ValueError("Runtime replica outside approved scope")
-            if checked is not None:
-                checked.add(key)
+        if checked is None:
+            checked = self._bucket(zone)
+        elif isinstance(checked, Future):
+            checked = checked.result()
+        if checked != bucket:
+            raise ValueError("Runtime replica outside approved scope")
         return verified_replica(self.cache, row, bucket)
 
     def _save(self, row, version):

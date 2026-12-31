@@ -1,6 +1,7 @@
 """Exercise the runtime registry with generation-checked objects and a fixed clock."""
 
 import unittest
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 from tests.test_cache_fill import Store
@@ -73,6 +74,25 @@ class RetentionCase(unittest.TestCase):
     def ensure(self, cloud, policy, zone, scope, *, create=False):
         self.assertEqual(scope, policy.scope)
         return policy.bucket(zone)
+
+    def test_reader_checks_predicted_region_concurrently_and_only_once(self):
+        together = Barrier(2)
+        zone = "us-central1-a"
+
+        def check(*args, **kwargs):
+            together.wait(timeout=5)
+            return self.ensure(*args, **kwargs)
+
+        with patch("vp.cache_storage.ensure", check), self.registry.reading(zone) as reader:
+            self.assertEqual(reader.take(self.cache), (POLICY.scope, self.bucket))
+            self.assertEqual(reader.take_target(self.cache, zone).result(), POLICY.bucket(zone))
+            self.assertIsNone(reader.take_target(self.cache, zone))
+
+    def test_predicted_region_cannot_authorize_another_placement(self):
+        zone = "us-central1-a"
+        with self.registry.reading(zone) as reader:
+            self.assertIsNone(reader.take_target(self.cache, "us-west1-b"))
+            self.assertIsNone(reader.take_target(self.cache, zone))
 
     def call(self, path, *, missing=False):
         if "/instances/" in path:

@@ -2,6 +2,7 @@
 
 import unittest
 from dataclasses import replace
+from threading import Barrier
 from unittest.mock import patch
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -258,6 +259,42 @@ class ManagedAccess(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "administer"):
                 self.ensure()
             del self.cloud.grants[(POLICY.worker, area)]
+
+    def test_metadata_and_policy_reads_overlap_in_both_snapshots(self):
+        pair = Barrier(2, timeout=3)
+        call = self.cloud.call
+
+        def overlap(path, *args, **kwargs):
+            if path in {URL, URL + "/iam?optionsRequestedPolicyVersion=3"}:
+                pair.wait()
+            return call(path, *args, **kwargs)
+
+        with patch.object(self.cloud, "call", side_effect=overlap):
+            self.assertEqual(self.ensure(), NAME)
+
+    def test_probes_run_in_parallel_before_closing_snapshot(self):
+        batch = Barrier(12, timeout=3)
+
+        def overlap(*args, **kwargs):
+            batch.wait()
+            return self.cloud.check(*args, **kwargs)
+
+        self.probe.side_effect = overlap
+        self.assertEqual(self.ensure(), NAME)
+
+    def test_bucket_changes_during_permission_probes_fail_closed(self):
+        for field, key in (("bucket", "etag"), ("info", "metageneration")):
+
+            def drift(*args, field=field, key=key, **kwargs):
+                getattr(self.cloud, field)[key] = "changed"
+                return self.cloud.check(*args, **kwargs)
+
+            self.probe.side_effect = drift
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ValueError, "changed"),
+            ):
+                self.ensure()
 
     def test_folder_policy_drift(self):
         def drift(*args, **kwargs):

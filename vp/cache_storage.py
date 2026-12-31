@@ -181,8 +181,6 @@ def _lookup(cloud, policy, url, spec, create, parent):
     info = cloud.call(url, missing=True)
     if info is not None or not create:
         return info
-    if policy.managed_folders:
-        raise ValueError("Ask an administrator to prepare the managed runtime folders")
     if not policy.allow_project_defaults or not _effective(
         cloud, policy.inherited, cloud.account, parent, "storage.buckets.create"
     ):
@@ -197,18 +195,41 @@ def _lookup(cloud, policy, url, spec, create, parent):
     return cloud.call(url)
 
 
-def ensure(cloud, policy, zone, scope, *, create=False):
-    """Return a verified bucket or None for an absent bucket in a read-only plan."""
-    validate(cloud, policy, scope)
-    name = policy.bucket(zone)
-    region = zone.rsplit("-", 1)[0]
-    number = project.project_number(cloud)
+def reviewed_parent(cloud, policy, number):
     project_resource = "//cloudresourcemanager.googleapis.com/projects/"
     parents = {
         project_resource + key for key in (cloud.project, number)
     } & policy.inherited.keys()
     if len(parents) != 1:
         raise ValueError("Missing administrator review of project access")
+    return parents.pop()
+
+
+def verify_bucket(info, number, spec):
+    name = spec["name"]
+    scope_matches = (
+        info.get("name") == name
+        and str(info.get("projectNumber")) == number
+        and info.get("location", "").lower() == spec["location"]
+        and info.get("storageClass") == "STANDARD"
+        and spec["labels"].items() <= info.get("labels", {}).items()
+        and not info.get("lifecycle", {}).get("rule")
+    )
+    iam = info.get("iamConfiguration", {})
+    private = (
+        iam.get("uniformBucketLevelAccess", {}).get("enabled") is True
+        and iam.get("publicAccessPrevention") == "enforced"
+    )
+    if not scope_matches or not private:
+        raise ValueError(f"Unsafe or mismatched regional runtime bucket gs://{name}")
+    return scope_matches, private
+
+
+def ensure(cloud, policy, zone, scope, *, create=False):
+    """Return a verified bucket or None for an absent bucket in a read-only plan."""
+    validate(cloud, policy, scope)
+    name = policy.bucket(zone)
+    region = zone.rsplit("-", 1)[0]
     url = f"{project.STORAGE}/{name}"
     spec = {
         "name": name,
@@ -221,49 +242,22 @@ def ensure(cloud, policy, zone, scope, *, create=False):
         },
     }
     try:
-        info = _lookup(cloud, policy, url, spec, create, parents.pop())
-        if info is None and not create:
-            return None
-        scope_matches = (
-            info.get("name") == name
-            and str(info.get("projectNumber")) == number
-            and info.get("location", "").lower() == region
-            and info.get("storageClass") == "STANDARD"
-            and spec["labels"].items() <= info.get("labels", {}).items()
-            and not info.get("lifecycle", {}).get("rule")
-        )
-        iam = info.get("iamConfiguration", {})
-        private = (
-            iam.get("uniformBucketLevelAccess", {}).get("enabled") is True
-            and iam.get("publicAccessPrevention") == "enforced"
-        )
-        if not scope_matches or not private:
-            raise ValueError(
-                f"Unsafe or mismatched regional runtime bucket gs://{name}"
-            )
-        policy_url = url + "/iam?optionsRequestedPolicyVersion=3"
-        binding = cloud.call(policy_url)
-        # GCS omits an empty bindings array. Require the complete, resource-bound
-        # response in that case, and only for the managed-folder policy.
-        if (
-            policy.managed_folders
-            and "bindings" not in binding
-            and binding.get("kind") == "storage#policy"
-            and binding.get("resourceId") == f"projects/_/buckets/{name}"
-        ):
-            binding = {**binding, "bindings": []}
-        if not binding.get("etag") or not isinstance(binding.get("bindings"), list):
-            raise ValueError("Missing runtime bucket policy evidence")
         if policy.managed_folders:
             from . import cache_access
 
-            allowed = not binding["bindings"]
-            observed = cache_access.observed(cloud, policy, name) if allowed else set()
-        else:
-            allowed = _bindings_allowed(policy, name, binding["bindings"])
-            observed = (
-                _observed(cloud, policy, name, binding["etag"]) if allowed else set()
-            )
+            return cache_access.ensure(cloud, policy, spec, create=create)
+        number = project.project_number(cloud)
+        parent = reviewed_parent(cloud, policy, number)
+        info = _lookup(cloud, policy, url, spec, create, parent)
+        if info is None and not create:
+            return None
+        scope_matches, private = verify_bucket(info, number, spec)
+        policy_url = url + "/iam?optionsRequestedPolicyVersion=3"
+        binding = cloud.call(policy_url)
+        if not binding.get("etag") or not isinstance(binding.get("bindings"), list):
+            raise ValueError("Missing runtime bucket policy evidence")
+        allowed = _bindings_allowed(policy, name, binding["bindings"])
+        observed = _observed(cloud, policy, name, binding["etag"]) if allowed else set()
         if not authorize(scope_matches, private, allowed, observed):
             raise ValueError(
                 f"Ask an administrator to check runtime access on gs://{name}"

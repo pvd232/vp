@@ -1507,7 +1507,9 @@ def launch(args, cloud, directory):
     with ExitStack() as readers, project.multiplex() as control_path:
         admission = {}
         if delivery:
-            reader = readers.enter_context(cache.registry.reading())
+            reader = readers.enter_context(
+                cache.registry.reading(report["ranked"][0]["zone"])
+            )
             admission["prepare"] = partial(delivery.prepare, reader=reader)
         with setup_lease(cloud, req, report, **admission) as lease:
             name, zone = lease["name"], lease["zone"]

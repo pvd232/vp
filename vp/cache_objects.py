@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote, urlencode
 
-from .cache_transport import _opener
+from .cache_transport import Connections, _opener
 from .cloud import ApiError
 from .environment import CACHE_PREFIX
 from .project import STORAGE
@@ -170,7 +170,12 @@ class Objects:
         request = urllib.request.Request(
             url, headers={"Authorization": "Bearer " + self.cloud.token}
         )
-        with _opener(self.cloud.context).open(request, timeout=30) as response:
+        connections = getattr(self.cloud, "connections", None)
+        if isinstance(connections, Connections):
+            transport = connections.open(request, direct=True)
+        else:
+            transport = _opener(self.cloud.context).open(request, timeout=30)
+        with transport as response:
             data = response.read(limit + 1)
         _check_record(info, data)
         value = json.loads(data)

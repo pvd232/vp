@@ -7,10 +7,12 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import weakref
 from pathlib import Path
 from urllib.parse import urlencode
 
 from . import config, progress
+from .cache_transport import Connections
 
 TROUBLESHOOT = "https://policytroubleshooter.googleapis.com/v3/iam:troubleshoot"
 
@@ -93,6 +95,8 @@ class Cloud:
             if cert.exists() and not os.environ.get("SSL_CERT_FILE")
             else None
         )
+        self.connections = Connections(self.context)
+        weakref.finalize(self, self.connections.close)
         self.refresh()
 
     def refresh(self):
@@ -137,9 +141,11 @@ class Cloud:
             ):
                 request.add_header("X-Goog-User-Project", self.project)
             try:
-                with urllib.request.urlopen(
-                    request, context=self.context, timeout=30
-                ) as response:
+                if request.host in Connections.hosts:
+                    transport = self.connections.open(request)
+                else:
+                    transport = urllib.request.urlopen(request, context=self.context, timeout=30)
+                with transport as response:
                     if response.status == 204:
                         return None
                     return json.load(response)

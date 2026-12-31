@@ -5,6 +5,7 @@ import math
 import re
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 from . import cache_storage, project, runtime_inputs
@@ -29,7 +30,8 @@ def collect(complete, owned, same_generation, protected, retired_at, now):
 class _Reader:
     """One directory check belongs to one active reader and one placement."""
 
-    def __init__(self, cache, scope, directory):
+    def __init__(self, cache, scope, directory, target):
+        self.target = target
         self.cache = cache
         self.directory = (scope, directory)
 
@@ -40,8 +42,17 @@ class _Reader:
         self.directory = None
         return directory
 
+    def take_target(self, cache, zone):
+        if cache is not self.cache:
+            raise ValueError("Reader belongs to another runtime cache")
+        target, self.target = self.target, None
+        if target and target[0] == cache.policy.bucket(zone):
+            return target[1]
+        return None
+
     def close(self):
         self.directory = None
+        self.target = None
 
 
 class Registry:
@@ -97,17 +108,29 @@ class Registry:
         raise Conflict("Runtime references kept changing")
 
     @contextmanager
-    def reading(self):
+    def reading(self, zone=None):
         """A crashed reader blocks collection until an operator confirms it is gone."""
-        directory = self.ensure(self.cache.directory_zone, create=True)
-        token = uuid.uuid4().hex
-        self.update(lambda state: state["readers"].append(token))
-        reader = _Reader(self.cache, self.scope, directory)
-        try:
-            yield reader
-        finally:
-            reader.close()
-            self.update(lambda state: state["readers"].remove(token))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            target = None
+            if zone and self.cache.policy.bucket(zone) != self.home:
+                # Only inspect the predicted region. Allocation may use another.
+                check = pool.submit(
+                    cache_storage.ensure,
+                    self.cache.launcher,
+                    self.cache.policy,
+                    zone,
+                    self.scope,
+                )
+                target = (self.cache.policy.bucket(zone), check)
+            directory = self.ensure(self.cache.directory_zone, create=True)
+            token = uuid.uuid4().hex
+            self.update(lambda state: state["readers"].append(token))
+            reader = _Reader(self.cache, self.scope, directory, target)
+            try:
+                yield reader
+            finally:
+                reader.close()
+                self.update(lambda state: state["readers"].remove(token))
 
     def remember(self, manifest, boot, lease):
         """Called only after SSH verified the entire worker receipt. Never promotes."""
