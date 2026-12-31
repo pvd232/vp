@@ -81,3 +81,104 @@ fixture commits. The CPU script checks the Lean link and the sum of integers
 through ten. The GPU script checks the L4 model, computes Pearson correlation
 on CUDA tensors and synchronizes the device. Each script writes one small
 synthetic result. No experiment checkpoints or study scores are involved.
+
+## Live evidence
+
+VP implementation `344b48399e3b7b5e877742b4de7cec4244a79fee` ran from
+wheel SHA-256 `20a0fd42603acd49437f25bd69b02cb8a26d363f77816ea7e261f03c1d830e52`.
+Cloud Build used builder digest
+`sha256:f3d7b83da313b65ab804670862e19841e067bd552e2c83b8df4812c8f1c4cec4`.
+VIPER requested Python 3.13 and RICO pinned 3.13.15. Both plans used
+private one-hour Spot workers in Taiwan. The tested images were Ubuntu 24.04
+on e2-standard-4 and the CUDA 12.9 Ubuntu 24.04 driver 580 image on
+g2-standard-4. A dedicated publisher subnet was missing in Taiwan. We
+created a dual-stack subnet there on the existing gateway network with
+Private Google Access. No worker used external IPs or a Cloud NAT gateway.
+
+Three reviewers checked the launch paths, images and worker recovery.
+Follow-up tests cover the restart, recursive transfer and restore gaps
+they identified. All 875 VP tests passed, along with Ruff, Pyrefly,
+73 installed help pages, nested packaging and the Lean decision replays.
+RICO still reports baseline Ruff and Pyrefly errors in active code
+(212 and 380) and archived code (645 and 668). Neither tool flagged the
+new fixture. These counts are separate from the VP tests.
+
+The cold CPU recovery exercise terminated the detached observer after
+release. The four-second process-exit assertion failed. A subsequent
+process check found no matching observer. A manual release retry resumed
+operation `a2dc90b6ba1b42449e862be54a0f3683` and the final receipt
+retained that ID. This exercises observer loss. The publisher's internal
+failed-job queue is covered separately by simulated retry tests.
+
+Times are seconds. Preparation includes build wait. Provision includes
+extraction and verification. Save and delete are elapsed times to the first
+corresponding CLI progress event. HF confirmation is elapsed time through
+client exit. Separate exact seal and provider deletion timestamps were
+unavailable. Compute estimates use the interval between first create and
+delete progress events at the plan's hourly Spot rate ($0.093096 CPU,
+$0.48916 L4). They exclude publisher, disks, storage, transfer and builds.
+These estimates are not invoices.
+
+### Warm launch latency
+
+The warm GPU log reported Python at 36 seconds, source at 447 and tools at
+468. The 411-second interval includes admission work. RC-03 checks the
+directory and replica buckets. RC-04 repeats access verification per layer,
+including managed folder snapshots and permission probes. The warm path
+reads a manifest and archive metadata. The worker later streams the archive.
+During the delay, separate IPv4 and IPv6 probes took about 6.1 seconds each
+to connect to Cloud Storage. No per-call trace was collected, so the
+contribution of each check remains unknown. Do not infer a Python build or
+archive download duration from this label.
+
+The next performance test should time directory access, regional access,
+manifest validation and archive metadata separately. Measure shared checks
+once per launch and bucket with an explicit policy-change test before
+changing the verification scope. Do not persist authorization results across
+launches.
+
+### Run receipts
+
+| Run | Zone | Queue | Preparation | Build wait | Provision | Extract | Verify | Save start | Delete start | HF confirmed | Est. compute |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| CPU cold | asia-east1-a | 0 | 887.2 | 677.2 | 110.5 | 20.4 | 6.5 | 1062 | 1113 | 1453 | $0.0047 |
+| CPU warm | asia-east1-b | 0 | 96.2 | 0.0 | 113.0 | 21.7 | 6.1 | 262 | 330 | 604 | $0.0050 |
+| GPU cold | asia-east1-b | 0 | 1265.2 | 1113.2 | 202.1 | 52.3 | 57.3 | 1612 | 1664 | 1944 | $0.0366 |
+| GPU warm | asia-east1-a | 0 | 453.0 | 0.0 | 207.5 | 53.2 | 58.1 | 718 | 766 | 1073 | $0.0368 |
+
+| Run | Worker | Publication operation | Immutable result |
+|---|---|---|---|
+| CPU cold | `vp-cpu-1798700390-140865529811582` | `a2dc90b6ba1b42449e862be54a0f3683` | [`9765f480e40b76e7ca15853fffae64018452157a`](https://huggingface.co/datasets/pvd232/viper-public-canary/resolve/9765f480e40b76e7ca15853fffae64018452157a/files/benchmarks/rc07/cpu/cold.json) |
+| CPU warm | `vp-cpu-1798701515-269056106469282` | `78814f2ea5fd48ec8ac56955a4925387` | [`eef087efdec4114b50dcd04baaae1231e9cfbec8`](https://huggingface.co/datasets/pvd232/viper-public-canary/resolve/eef087efdec4114b50dcd04baaae1231e9cfbec8/files/benchmarks/rc07/cpu/warm.json) |
+| GPU cold | `vp-gpu-1798700413-112720619149847` | `871c8166db53466097b10e710d40a51b` | [`ee667b0b654afbb2844d3bc98c8e6534662443fc`](https://huggingface.co/datasets/pvd232/viper-public-canary/resolve/ee667b0b654afbb2844d3bc98c8e6534662443fc/files/benchmarks/rc07/gpu/cold.json) |
+| GPU warm | `vp-gpu-1798702070-453703804192` | `7c6643f5aef3438f9befdfd5cf317149` | [`bf44c179110544d29ec897b8f1c38e3db1255cc6`](https://huggingface.co/datasets/pvd232/viper-public-canary/resolve/bf44c179110544d29ec897b8f1c38e3db1255cc6/files/benchmarks/rc07/gpu/warm.json) |
+
+### CPU runtime
+
+`dc2a239e53edf3beb34bf35a746dc383b2cff5b51cb53d27ef7810d53deeef8a`
+
+| Layer | Bytes | Generation | SHA-256 | Origin build |
+|---|---:|---|---|---|
+| tools | 33784813 | `1798701270654636` | `fa0c99c35fa3b63ef42e13db4f58291e187d12058db1859aad5cebfc789b05a0` | `b702c478-2c8f-40f4-9178-e972d60e81ac` |
+| python | 69681818 | `1798700916881769` | `560674de7ac991f6e1708b327d4f83cb582d3242fd1aa4aee21326c11b16b467` | `2137eacc-8fc7-4b02-bcd3-0f96be6e5947` |
+| source | 16208094 | `1798701089143320` | `10813e78dd27395a6e7f632d51679f6dfa3c7a9e17976f999974e18f4da81853` | `a425e34b-d5f1-4b4a-94fe-ff478592f365` |
+| lean/project-lake | 867739719 | `1798700716277684` | `97b6e5532c78003c7a7dcd3020a8a1d9925345fe19fa800bc139d942fdccfd5a` | `baa01b10-59d9-4a2a-b737-c35c79257053` |
+
+### GPU runtime
+
+`f6c788ce6cc18b7f7a08897e706005907f5d638d17fe5218455f5068cc35575f`
+
+| Layer | Bytes | Generation | SHA-256 | Origin build |
+|---|---:|---|---|---|
+| tools | 33784813 | `1798701733183293` | `fa0c99c35fa3b63ef42e13db4f58291e187d12058db1859aad5cebfc789b05a0` | `bcb5eefb-3d5f-4117-b742-8022abaae258` |
+| python | 3242693870 | `1798701247829383` | `379ea4fb0b9cf634b9a2ad34d01626258e3d3cecabb5df5750ac24714ec6e432` | `48f79167-d805-437e-ba0b-ad4b3b455ca7` |
+| source | 399461432 | `1798701552026915` | `cb788f811067ad80a8e24124fe2b924937820224ac925f8f5510b74b61dbea64` | `9fe967c1-0214-4884-9bc4-a8c6ebca93c6` |
+
+The warm runs used new disks in a second zone, no local extraction, identical
+runtime IDs, origin builds, object generations and hashes, and zero build wait.
+All four workers had private interfaces and were accessed through the MCP
+gateway over IAP using a separate enrollment probe. Each save recorded zero
+Git changes and one new VIPER pointer. The launcher independently compared
+the pinned result bytes and checked worker, publisher and boot disk absence
+before deleting only the corresponding staging objects and detached test
+workspace. The regional caches and independent user resources remain.
