@@ -29,7 +29,7 @@ vp --version
 
 Open a trusted GitHub checkout with a pushed branch and committed `.python-version`, `pyproject.toml` and `uv.lock`. Review the project and its dependencies because their build scripts can run in Cloud Build. Have your administrator set up the [regional runtime profile](runtime-admission.md#operator-setup) for this repository, principal and Google Cloud project.
 
-If you only want an SSH test, run `vp cpu --bare --ssh --nat private --plan` outside Git after sign-in. For a project launch, continue in the checkout.
+For a checkout-free preview after sign-in, run `vp cpu --bare --ssh --nat private --plan` from any directory. For a project launch, continue in the checkout.
 
 ```sh
 git status
@@ -81,9 +81,11 @@ Interactive `vp init` prepares worker access, enables required services and conf
 
 ## 3. Preview the worker
 
+Project launches default to private SSH even if you saved a tunnel or gateway for bare workers. This walkthrough opens an interactive worker. [Submitted jobs](runtime-submission.md) use `--run` and require a separate IPv6 publisher.
+
 ```sh
 vp doctor
-vp cpu --standard --duration 30m --plan
+vp cpu --ssh --nat private --standard --duration 30m --plan
 ```
 
 **Continue when you see `Ranked zones` and the right project, branch and commit.** Commit and push any edits you want to send, then repeat the preview. If the branch is missing, return to your checkout.
@@ -125,7 +127,7 @@ If the check reports an unverified worker, send the worker identity and [bucket 
 **The next command starts billable compute.** This example uses a standard CPU with a 30-minute limit.
 
 ```sh
-vp cpu --standard --duration 30m
+vp cpu --ssh --nat private --standard --duration 30m
 ```
 
 When you see **CPU worker**, keep the **VM name** (the full `vp-cpu-…` value) and deadline. Copy the SSH command printed by VP. Its shortcut includes your account name and project ID.

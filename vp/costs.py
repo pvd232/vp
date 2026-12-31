@@ -26,6 +26,7 @@ class Workload:
     storage_hours: float | None = None
     egress_usd_per_gib: float | None = None
     publisher_nat: bool = False
+    publisher_ipv6: bool = False
 
     def __post_init__(self):
         if not isinstance(self.location, str) or type(self.handoff) is not bool:
@@ -46,8 +47,14 @@ class Workload:
             )
         if type(self.publisher_nat) is not bool:
             raise ValueError("Expected boolean publisher_nat")
+        if type(self.publisher_ipv6) is not bool or (
+            self.publisher_ipv6 and self.publisher_nat
+        ):
+            raise ValueError("Expected a single publisher route")
         if (
-            self.publisher_seconds is not None or self.publisher_nat
+            self.publisher_seconds is not None
+            or self.publisher_nat
+            or self.publisher_ipv6
         ) and not self.handoff:
             raise ValueError("Publisher settings require a handoff")
         for value in (self.storage_hours, self.egress_usd_per_gib):
@@ -228,13 +235,16 @@ def estimate(req, row, disk_rate, publisher_rate=None):
     if work.handoff:
         # Private Google Access skips gateway discovery. In that case we
         # cannot tell whether a NAT publisher needs an additional address.
-        new_ip = not work.publisher_nat or network["create"]
+        new_ip = not work.publisher_ipv6 and (
+            not work.publisher_nat or network["create"]
+        )
+        unknown_ip = work.publisher_nat and private and not new_ip
         if work.publisher_seconds is None:
             publisher = None
             missing.append("publisher_seconds")
             if work.publisher_nat:
                 missing.append("publisher_nat_hours")
-            if new_ip or private:
+            if new_ip or unknown_ip:
                 missing.append("publisher_ip")
         elif work.publisher_seconds:
             publisher_hours = work.publisher_seconds / 3600
@@ -242,7 +252,7 @@ def estimate(req, row, disk_rate, publisher_rate=None):
                 nat += 0.0014 * publisher_hours
             if new_ip:
                 ip += 0.005 * publisher_hours
-            elif private:
+            elif unknown_ip:
                 missing.append("publisher_ip")
             publisher = (
                 publisher_rate * max(60, work.publisher_seconds) / 3600

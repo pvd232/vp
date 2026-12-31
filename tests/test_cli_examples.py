@@ -684,7 +684,7 @@ class ExampleInvocations(unittest.TestCase):
 
     def submitted_launch(self):
         self.enterContext(
-            patch("vp.regional.load", return_value={"repository": "lab/data"})
+            patch("vp.regional.load", return_value={"repository": "lab/data", "disk_gib": 100})
         )
         self.enterContext(patch("vp.regional.check_project"))
         return self.regional_launch(
@@ -700,6 +700,9 @@ class ExampleInvocations(unittest.TestCase):
         )
 
     def test_submission_waits_for_readback(self):
+        self.source.manifests["pyproject.toml"] += (
+            b'\n[tool.vp.cost]\nlocation="US"\ninput_bytes=123\n'
+        )
         proof = {"publication": {"commit": "c" * 40}}
         with (
             patch("vp.submission.execute") as execute,
@@ -707,6 +710,8 @@ class ExampleInvocations(unittest.TestCase):
             patch("vp.receipt.emit", side_effect=AssertionError),
         ):
             result = self.submitted_launch()
+        request = self.effects["pricing.placement"].call_args.args[1]
+        self.assertTrue(request.workload.publisher_ipv6)
         # launch_json appends --json, which also belongs to the script here.
         self.assertEqual(
             execute.call_args.args[2], ["train.py", "--account", "literal", "--json"]
@@ -799,6 +804,25 @@ class ExampleInvocations(unittest.TestCase):
             ):
                 self.launch_json(kind, ".")
         self.effects["leases.admit"].assert_not_called()
+
+    def test_saved_bare_network_settings_do_not_override_private_projects(self):
+        self.effects["config.resolve"].return_value = replace(
+            self.settings,
+            nat="existing",
+            machine_tunnels={"cpu": "cpu-secret", "gpu": "gpu-secret"},
+        )
+        for kind in ("cpu", "gpu"):
+            for project in ((".",), (), ("--restore",)):
+                with self.subTest(kind=kind, project=project):
+                    report = self.launch_json(kind, *project, "--plan")
+                    request = self.effects["pricing.placement"].call_args.args[1]
+                    self.assertEqual(request.nat, "private")
+                    self.assertNotIn("tunnel", report)
+        self.effects["gcp_setup.check_tunnel_secret"].assert_not_called()
+        self.launch_json("cpu", "--bare", "--plan")
+        request = self.effects["pricing.placement"].call_args.args[1]
+        self.assertEqual(request.nat, "existing")
+        self.effects["gcp_setup.check_tunnel_secret"].assert_called_once()
 
     def test_bare_network_defaults_and_location_overrides(self):
         """Keep pinned placements intact while allowing a forced NAT policy."""

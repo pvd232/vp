@@ -6,7 +6,7 @@ This is an alpha preview for macOS and Linux. Start with a private development p
 
 ## Quick start
 
-Projectless SSH workers default to `--nat auto` unless the profile requires an existing gateway. Try `vp gpu --bare --ssh --plan` or `vp cpu --ssh --plan` outside Git. VP uses Private Google Access where enabled, otherwise it reuses a managed gateway or creates a temporary one. Automatic ranking adds the [hourly cost of a new NAT IP](https://cloud.google.com/nat/pricing) ($0.005) to compute before weighting availability and latency. It excludes traffic and per-VM gateway charges. USD/h and Cost show compute alone.
+Projectless SSH workers default to `--nat auto` unless the profile requires an existing gateway. Try `vp gpu --bare --ssh --plan` or `vp cpu --bare --ssh --plan` from any directory. VP uses Private Google Access where enabled, otherwise it reuses a managed gateway or creates a temporary one. Automatic ranking adds the [hourly cost of a new NAT IP](https://cloud.google.com/nat/pricing) ($0.005) to compute before weighting availability and latency. It excludes traffic and per-VM gateway charges. USD/h and Cost show compute alone.
 
 Use `vp gpu --bare --ssh --nat private --plan` to require Private Google Access without creating a gateway. This checks the live default subnet and leaves its settings untouched. It does not isolate workers from an existing gateway. Auto previews cache subnet settings by account, project and region for seven days. Use `--refresh` to refresh subnet settings and prices. VP rechecks the selected subnet before creating the VM.
 
@@ -20,10 +20,10 @@ Run this in a configured GitHub checkout. If you already have an active Google C
 
 ```sh
 vp init
-vp cpu --standard --duration 30m --plan
+vp cpu --ssh --nat private --standard --duration 30m --plan
 ```
 
-Check the project, branch and commit. The preview reads the selected revision and skips packaging. When you see **Ranked zones**, remove `--plan` to start billable compute.
+Check the project, branch and commit. The preview reads the selected revision and skips packaging. Project launches default to private SSH even if you saved a tunnel or gateway for bare workers. When you see **Ranked zones**, remove `--plan` to start billable compute.
 
 `vp cpu --plan` and `vp gpu --plan` keep each ranked offer on one line, even in narrow terminals. Pipe the output to `less -S` to scroll horizontally. A dash (—) marks an unavailable value. **Latency** shows SSH round-trip time, with `~` for estimates. **USD/h** is the hourly compute rate. **Cost** estimates the known charges for the requested runtime (four hours by default). Without a workload declaration it shows compute only.
 
@@ -43,14 +43,16 @@ publisher_seconds = 180
 
 Only location and input size are required. To derive the size from Git, replace `input_bytes` with `input_manifest = "inputs.json"`, `bucket = "my-bucket"` and `input_paths = ["replicas.*.files.checkpoint"]`. Each dotted path selects JSON objects containing a GCS `remote_path` and integer `bytes`. A star expands one level of object keys. VP reads the pinned manifest (up to 8 MiB), counts each URI once and assumes one cold read. It never downloads those objects for pricing. Restores and SCP launches skip this assumption.
 
-VP adds priced transfers, disks, regional storage, gateway and address charges to compute before weighting by obtainability and bounded latency. Missing regional prices lower priority. `--plan --json` lists each zone’s `cost_usd`, component estimates and missing inputs in `cost_breakdown`. Estimates exclude retries, credits, API requests, unmeasured tunnel traffic and undeclared usage. Public output means expected wire bytes. Give an effective `egress_usd_per_gib` instead of the North America scenario for other routes. The regional handoff adds seven days of soft-deleted storage and prefers a separate publisher IPv4 address. Where organization policy denies external addresses, the publisher uses Cloud NAT and VP includes its processing charges for declared output. Publisher duration applies only with handoff enabled.
+VP adds priced transfers, disks, regional storage, gateway and address charges to compute before weighting by obtainability and bounded latency. Missing regional prices lower priority. `--plan --json` lists each zone’s `cost_usd`, component estimates and missing inputs in `cost_breakdown`. Estimates exclude retries, credits, API requests, unmeasured tunnel traffic and undeclared usage. Public output means expected wire bytes. Give an effective `egress_usd_per_gib` instead of the North America scenario for other routes. A regional handoff adds seven days of soft-deleted storage. Publisher duration applies only with handoff enabled.
+
+The publisher runs separately from the worker. [Submitted CPU and GPU jobs](docs/runtime-submission.md) use outbound IPv6 with no Cloud NAT fallback. An [interactive GPU handoff](docs/recovery.md#publisher-networking) prefers an external IPv4 address and can use Cloud NAT when policy denies that address.
 
 CPU and GPU previews and `vp spot` show the [regional location](https://cloud.google.com/compute/docs/regions-zones) next to each placement. Miles measure straight-line distance between approximate city centers. Zones in one region share a location.
 
 The heading names the reference city. On a laptop this is the representative city for the system time zone, which can be far from your actual location. Use `TZ=America/Chicago vp cpu --plan` to choose a different time zone for a preview. On a VP worker the reference is its own region. If either endpoint is unknown, **Distance** shows a dash. JSON includes `distance_origin` and the available `city` and `distance_miles` fields on ranked rows.
 
 ```sh
-vp cpu --standard --duration 30m
+vp cpu --ssh --nat private --standard --duration 30m
 ```
 
 Run `exit` to disconnect, then `vp release cpu` on the launching computer to retire the worker. To preserve changes, [configure recovery before launch](#pick-up-where-you-left-off).
@@ -64,7 +66,7 @@ Run `vp gpu --spot --gpu nvidia-rtx-pro-6000 --plan` to preview a compatible mac
 - Explicit hardware flags override project hardware defaults. Use `--machine` alone for a specific bundled machine. Use `--region` or `--zone` to constrain placement. Google Cloud determines quota and live capacity.
 
 ```sh
-vp gpu --spot --duration 4h
+vp gpu --ssh --nat private --spot --duration 4h
 ```
 
 Use the SSH command printed at launch. Each running worker receives its own verified SSH shortcut, such as `ssh gpu-work-research-lab` and `ssh gpu-work-research-lab-2`. Refreshing a different worker preserves the existing running workers’ shortcuts. A fresh inventory removes expired routes for the selected account and project. The short aliases `ssh cpu` and `ssh gpu` follow account and project switches made through VP. After an external gcloud switch, refresh an existing worker with `vp ssh cpu` or `vp ssh gpu`. To connect from another computer, run `vp ssh cpu` or `vp ssh gpu` there. For multiple matching workers, supply the full `VM_NAME` shown by `vp status`. The launch receipt labels this identifier **VM name**.

@@ -18,8 +18,8 @@ Replace the example ID with one from your list. The default is the latest save f
 
 ## Regional GPU handoff
 
-For a fresh GPU checkout with a committed VIPER GCS destination, preview
-`vp gpu --handoff ~/.config/vp/handoff.json --plan`. Remove the plan flag to launch.
+For an interactive GPU checkout with a committed VIPER GCS destination, preview
+`vp gpu --ssh --nat private --handoff ~/.config/vp/handoff.json --plan`. Remove the plan flag to launch.
 Keep this private JSON file outside Git and set its permissions to 600.
 
 ```json
@@ -76,7 +76,14 @@ impersonate the CPU or modify its image and VM. Never put a token in this file.
 ### Publisher networking
 
 Reserve the JSON `service_account` exclusively for continuation publishers.
-For new handoff leases, only this CPU requests an ephemeral external IPv4 address
+
+**Submitted jobs.** CPU and GPU [submissions](runtime-submission.md) with
+`--run` use an isolated dual-stack `vp-gateway` subnet in the worker region.
+The publisher uses Private Google Access and outbound IPv6. VP rejects a missing
+subnet or Cloud NAT on that gateway network in the selected region. There is
+no IPv4 fallback.
+
+**Interactive GPU handoff.** Without `--run`, the publisher CPU requests an ephemeral external IPv4 address
 for outbound HTTPS. The address can change on restart. GPU, tunnel and
 ordinary CPU networking stay unchanged. Existing leases without
 `handoff.publisher_network` keep their Cloud NAT policy. New leases prefer
@@ -86,7 +93,7 @@ addresses, VP plans `cloud-nat` instead. A specific instance refusal under
 with a fresh request ID. This retains NAT processing fees. Timeouts and unrelated
 errors never authorize that change. VP does not modify organization policies.
 
-Before inserting or restarting a publisher, VP checks the project’s default
+Before inserting or restarting an interactive handoff publisher, VP checks the project’s default
 VPC for `vp-publisher-deny-ingress-<SA_ID>`. Use the part of the email before
 `@` for `<SA_ID>`. For the example above the name is
 `vp-publisher-deny-ingress-vp-continuation`. The enabled rule must have

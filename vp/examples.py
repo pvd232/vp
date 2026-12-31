@@ -49,8 +49,8 @@ EXAMPLES = {
     ],
     "cpu": [
         (
-            "cpu . --nat private --handoff hf --plan --run job.py",
-            "Preview a private submission with verified publication",
+            "cpu . --nat private --handoff ~/hf --plan --run job.py",
+            "Preview a submission with a private JSON file outside Git",
         ),
         ("cpu --scp README.md --ssh --plan", "Preview a minimal CPU upload"),
         ("cpu", "Launch from this checkout or start bare outside Git"),
@@ -64,7 +64,7 @@ EXAMPLES = {
         ("cpu --plan", "Preview placement and the CPU image choice"),
         (
             "cpu --bare --tunnel cpu-tunnel --plan",
-            "Check a Secret Manager name before launch",
+            "Preview a bare CPU with a direct tunnel",
         ),
         ("cpu --spot --duration 8h", "Launch for up to eight hours"),
         ("cpu --json", "Launch and print the worker receipt as JSON"),
@@ -91,8 +91,8 @@ EXAMPLES = {
     ],
     "gpu": [
         (
-            "gpu . --nat private --handoff hf --plan --run job.py",
-            "Preview a private submission with verified publication",
+            "gpu . --nat private --handoff ~/hf --plan --run job.py",
+            "Preview a submission with a private JSON file outside Git",
         ),
         ("gpu . --no-handoff --plan", "Preview without the saved regional handoff"),
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
@@ -111,7 +111,7 @@ EXAMPLES = {
         ("gpu --spot --duration 4h", "Launch a Spot L4 from this checkout"),
         (
             "gpu --bare --duration 4h --tunnel gpu-tunnel --plan",
-            "Preview a GPU with Desktop Commander",
+            "Preview a bare GPU with a direct tunnel",
         ),
         ("gpu --restore --duration 4h", "Resume saved work on a new GPU"),
         ("gpu --duration 1h --json", "Launch and print the GPU receipt as JSON"),
@@ -249,7 +249,7 @@ EXAMPLES = {
     "release": [
         ("save gpu --plan", "Preview the save before release"),
         ("release gpu", "Save, then delete the GPU and boot disk"),
-        (f"release {nomenclature.VM_NAME}", "Release one worker by full name"),
+        (f"release {nomenclature.VM_NAME}", "Release by full VM name or retry pending publication after deletion"),
         (
             f"release {nomenclature.VM_NAME} --discard",
             "Delete the VM and discard pending workspace changes",
@@ -348,7 +348,7 @@ for group, rows in {
         ),
     ],
     "cache": [
-        ("cache list SCOPE", "List runtimes for a configured scope"),
+        ("cache list SCOPE", "Use the filename in ~/.config/vp/runtime/ without the .json suffix"),
         ("cache promote SCOPE RUNTIME --profile gpu", "Make this runtime current for gpu"),
         ("cache pin SCOPE RUNTIME", "Keep this runtime indefinitely"),
         ("cache unpin SCOPE RUNTIME", "Remove the ordinary pin"),

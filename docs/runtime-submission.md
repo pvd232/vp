@@ -5,6 +5,10 @@ release the worker. Without it, a launch stays interactive. Both CPU and
 GPU submissions need a [regional profile](runtime-admission.md), a committed
 GCS workspace, and a [private handoff file](recovery.md) outside the checkout.
 The environment must install VIPER with its GCS and Hugging Face clients.
+Pass `--nat private` and an explicit `--handoff` path on every submission,
+even with a saved GPU default.
+Submitted workers use IAP directly and skip automatic [MCP gateway
+enrollment](gateway.md#install-and-enroll).
 
 **Check the destination before submitting.** A handoff can publish every
 eligible VIPER snapshot in the workspace to the configured public dataset.
@@ -53,7 +57,11 @@ observer running. A missing proof, failed job or lost observer is pending
 until verified. Inspect the lease and adjacent `.cpu.log` in
 `~/.local/state/vp/leases/<owner>/`. After checking the cause, run
 `vp release FULL_WORKER_NAME` from the original launcher with the same
-account. Use the original VM name even after it has gone. A manual
+account. Use the original VM name even after it has gone. A role such as
+`gpu` could select a different worker. Do not use `--discard` for recovery.
+A successful retry command can mean the observer has resumed. Confirm the
+original operation ID and publication receipt in the lease before treating
+the result as published. A manual
 retry resets failed VIPER jobs once per request and keeps completed copies.
 Retry limits still apply. Repeating a successful release reuses its receipt.
 

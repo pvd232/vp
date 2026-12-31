@@ -352,7 +352,7 @@ def _parse_command(argv):
             allow_abbrev=False,
         )
         p.set_defaults(runtime=None, profile=None, recovery=False, region=None, apply=False)
-        p.add_argument("scope", type=cache_id, help="Configured scope ID (64 hex digits)")
+        p.add_argument("scope", type=cache_id, help="64 hex digits from ~/.config/vp/runtime/SCOPE.json, without .json")
         if action in ("promote", "pin", "unpin"):
             p.add_argument("runtime", type=cache_id, help="Runtime ID from vp cache list")
         if action == "promote":
@@ -542,7 +542,7 @@ def _parse_command(argv):
         )
         p.add_argument(
             "--run", nargs=argparse.REMAINDER, metavar="SCRIPT",
-            help="Run a project Python script with literal arguments, seal and publish. Put last.",
+            help="Run and publish a project script. Requires --nat private and explicit --handoff JSON. Put last.",
         )
         if kind == "cpu":
             p.add_argument("--handoff", type=Path, metavar="JSON", help="Publisher settings for --run")
@@ -570,7 +570,7 @@ def _parse_command(argv):
             metavar="SECRET_NAME",
             nargs="?",
             const=True,
-            help="Use the configured tunnel, or specify a Secret Manager secret; launches when a project is supplied",
+            help="Direct tunnel for bare workers only. Use --ssh for projects.",
         )
         source = p.add_mutually_exclusive_group()
         source.add_argument(
@@ -602,7 +602,7 @@ def _parse_command(argv):
         p.add_argument(
             "--nat",
             choices=("auto", "private", "ephemeral", "existing"),
-            help="Bare and verified offline project SSH workers use Private Google Access when available (auto). Use private to require it, ephemeral for managed internet access or existing to require a gateway.",
+            help="Projects require Private Google Access (auto or private). Bare workers also accept ephemeral for managed internet access or existing to require a gateway.",
         )
         p.add_argument(
             "--refresh",
@@ -840,10 +840,11 @@ def _parse_command(argv):
             description=help_text + ". Run on the launch computer.",
         )
         if action == "release":
+            p.description += " Use the full VM name to resume pending publication after deletion."
             p.add_argument(
                 "--discard", dest="no_save",
                 action="store_true",
-                help="Delete even if the project has not been saved",
+                help="Skip saving and delete the worker",
             )
         p.add_argument("target", help=nomenclature.TARGET_HELP)
     sections = [
@@ -1092,7 +1093,7 @@ def dispatch(cli, args):
             or (
                 launching
                 and not args.no_tunnel
-                and (args.tunnel or settings.machine_tunnels.get(args.kind))
+                and args.tunnel
                 and not args.plan
             )
         )
@@ -1173,8 +1174,10 @@ def _run_configured(cli, args, settings, repo, launching):
             args.project = str(repo)
         if args.branch and not args.project:
             cli.error("--branch requires a project")
+        if args.project and args.tunnel is not None:
+            raise ValueError("Regional workers use IAP. Use --ssh and the MCP gateway.")
         tunnels = (
-            () if args.no_tunnel
+            () if args.project or args.no_tunnel
             else settings.machine_tunnel_candidates(args.kind, args.tunnel)
         )
         args.tunnel = tunnels[0] if tunnels else None
@@ -1191,7 +1194,10 @@ def _run_configured(cli, args, settings, repo, launching):
         if args.tunnel and args.nat == "private":
             cli.error("Tunnels require internet access. Use --ssh with --nat private.")
         if args.nat is None:
-            args.nat = "existing" if settings.nat == "existing" else "auto"
+            if args.project:
+                args.nat = "private"
+            else:
+                args.nat = "existing" if settings.nat == "existing" else "auto"
         if args.tunnel and args.nat == "auto":
             args.automatic_tunnel_nat = True
             args.nat = "ephemeral"
@@ -1323,8 +1329,6 @@ def launch(args, cloud, directory):
         upload_source = transfer.launch_source(cloud, upload)
     if cloud.account == cloud.service_account and not args.plan:
         iap.verify(cloud)
-    if args.tunnel and args.project:
-        raise ValueError("Regional workers use IAP. Use --ssh and the MCP gateway.")
     if args.tunnel and (args.plan or cloud.account != cloud.service_account):
         gcp_setup.check_tunnel_secret(cloud, args.tunnel)
     req = Request(
@@ -1395,8 +1399,10 @@ def launch(args, cloud, directory):
     route = "ipv6" if submitted else regional.publisher_network(cloud) if handoff else None
     if source and not upload and not saved:
         estimate = workload.resolve(source, handoff)
-        if estimate and route == "cloud-nat":
-            estimate = replace(estimate, publisher_nat=True)
+        if estimate and route:
+            estimate = replace(
+                estimate, publisher_nat=route == "cloud-nat", publisher_ipv6=route == "ipv6"
+            )
         req = replace(req, workload=estimate)
     req = worker.size_workspace_disk(cloud, req, source, minimal=bool(upload))
     report = placement(cloud, req)

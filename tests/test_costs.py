@@ -44,6 +44,7 @@ class Costs(unittest.TestCase):
             {"workspace_disk_gib": 0},
             {"publisher_seconds": -1},
             {"publisher_nat": 1},
+            {"publisher_ipv6": True, "publisher_nat": True},
         ):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 replace(Workload("US", 0, handoff=True), **options)
@@ -92,6 +93,21 @@ class Costs(unittest.TestCase):
         self.assertEqual(private["nat"], 0)
         self.assertEqual(private["ip"], 0.0025)
         self.assertEqual(private["egress"], parts["egress"])
+
+    def test_ipv6_submission_has_no_publisher_address_charge(self):
+        network = {"create": False, "private_google_access": True}
+        work = Workload(
+            "US", GIB, GIB, True, publisher_ipv6=True, egress_usd_per_gib=0.12
+        )
+        for seconds in (None, 1800):
+            parts = self.quote(
+                replace(work, publisher_seconds=seconds), network=network
+            )
+            self.assertEqual(parts["ip"], 0)
+            self.assertEqual(parts["nat"], 0)
+            self.assertNotIn("publisher_ip", parts["missing"])
+            self.assertEqual(parts["egress"], 0.12)
+            self.assertEqual(parts["publisher"], None if seconds is None else 0.04)
 
     def test_publisher_nat_new_shared_and_private_worker(self):
         work = Workload(

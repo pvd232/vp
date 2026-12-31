@@ -65,11 +65,14 @@ key from gateway.pub. Keep the private key on the gateway.
 }
 ```
 
-New SSH checkouts for this profile grant command execution to the gateway.
+Interactive project launches over SSH enroll the gateway for this profile.
 For example, run `vp cpu my-project --ssh --nat private` after the regional
-profile has been configured. Use `--ssh` to override a saved dedicated tunnel.
-An explicit worker tunnel keeps its normal internet requirement and skips
-enrollment. No running workers are retrofitted.
+profile has been configured.
+Submitted jobs (`--run`) use IAP directly and skip automatic gateway
+enrollment. For live access through MCP, launch an interactive project
+and run the workload from that session. Direct tunnels require a bare
+worker and internet access. They skip gateway enrollment. VP does not
+retrofit running workers.
 
 In the gateway terminal run `~/.local/bin/vp-worker cpu 'hostname -s'` or
 substitute gpu or the full VP identifier. An ambiguous role fails. First SSH
