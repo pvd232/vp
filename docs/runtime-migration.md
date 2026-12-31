@@ -290,3 +290,53 @@ that no reader remained.
 This test covers one silent TCP address with healthy alternatives. DNS
 delays, an unresponsive service after connection, and a regional outage
 can still delay or prevent admission. VP never treats a timeout as a cache miss.
+
+## RC-10 launch previews
+
+The launcher previously used the full launch checkout for a preview. The default
+forecast now reads committed project and cost metadata, checks the boot image,
+and ranks eligible placements. The GitHub branch advertisement determines
+which objects can be read locally. If that commit is absent, VP requests a
+filtered, single-revision fetch in temporary storage. VP skips the working tree
+scan and dependency lock for forecasts. It never uses forecast entries to
+authorize a launch. Use `--plan --refresh` for full regional verification.
+
+### Mac verification on December 31, 2026
+
+Timed installed VP at 257070e from outside a repository. Each measurement
+includes the Git wrapper, CLI startup, authentication when needed, Git source
+resolution, placement, pricing, JSON output and exit. The Taiwan commands
+used the local VIPER checkout and GitHub RICO URL on `test/rc-07` with
+`--zone asia-east1-a --nat private --ssh --spot --duration 1h --json --plan`.
+Shapes were e2-standard-4 and g2-standard-4. The broad commands were
+`vp cpu --plan --json` and `vp gpu --plan --json`. A miss means no matching
+two-minute report. The hourly price and broad inventory caches were populated.
+Numbers in parentheses give forecast cache status and scored zones over
+ranked zones. All ranked zones had compute quotes.
+
+| Search | Elapsed seconds in invocation order |
+|---|---|
+| VIPER CPU, Taiwan | 4.465 (miss, 1/1), 0.981 (hit, 1/1), 1.139 (hit, 1/1), 1.654 (hit, 1/1) |
+| RICO L4, Taiwan | 4.649 (miss, 1/1), 2.020 (hit, 1/1), 1.672 (hit, 1/1), 2.107 (hit, 1/1) |
+| CPU, US | 4.626 (miss, 25/28), 4.583 (miss, 25/28), 4.461 (miss, 26/28) |
+| GPU, worldwide | 5.517 (miss, 41/42), 3.486 (miss, 42/42), 0.549 (hit, 42/42) |
+
+At ad10ab8 VP schedules regions with more zones first. The following
+runs changed the lease to eight hours for all four searches, forcing
+separate forecast keys. These are independent invocations in order.
+
+| Search | Elapsed seconds in invocation order |
+|---|---|
+| VIPER CPU, Taiwan | 3.419 (miss, 1/1), 1.286 (hit, 1/1), 1.131 (hit, 1/1) |
+| RICO L4, Taiwan | 4.699 (miss, 1/1), 1.928 (hit, 1/1), 1.602 (hit, 1/1) |
+| CPU, US | 5.781 (miss, 25/28), 4.032 (miss, 25/28), 4.461 (miss, 26/28) |
+| GPU, worldwide | 4.788 (miss, 40/42), 4.462 (miss, 40/42), 4.803 (miss, 41/42) |
+
+These results do not establish a five-second upper bound. Authentication,
+a GitHub probe, a first-time fetch, cold catalogs and mandatory network
+checks can still take longer. In development a CPU plan took 29.361 seconds
+before removal of the working tree scan. The timing did not isolate that delay.
+A two-second socket timeout applies to optional capacity queries in the
+ordinary forecast. Missing capacity stays unknown and partial reports cannot
+populate the two-minute cache. Use `--refresh` for full checks. No benchmark
+allocated a worker or changed cloud resources.
