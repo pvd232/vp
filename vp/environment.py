@@ -37,10 +37,15 @@ def _manifest(repo, revision, name):
         return {}
 
 
+CACHE_PREFIX = "vp-runtime-"
+
+
 def valid_bucket_name(name):
     """Accept the single-component GCS bucket names used in VIPER destinations."""
-    return isinstance(name, str) and bool(
-        re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]", name)
+    return (
+        isinstance(name, str)
+        and not re.fullmatch(CACHE_PREFIX + r"[0-9a-f]{40}", name)
+        and bool(re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,61}[a-z0-9]", name))
     )
 
 

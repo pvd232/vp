@@ -65,3 +65,4 @@ jobs:
           checker=lean/.lake/build/bin/releaseCheck
           digest=$(sha256sum "$checker" | cut -d ' ' -f 1)
           python -B tools/check_release.py "$checker" --sha256 "$digest"
+          python -B tools/check_storage.py
