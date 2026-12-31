@@ -134,7 +134,10 @@ class SubmittedSave(WorkerCase):
         target.mkdir(parents=True)
         link = self.repo / "lean/.lake"
         link.parent.mkdir(exist_ok=True)
+        policy = Path(__file__).resolve().parents[1] / ".gitignore"
+        (self.repo / ".git/info/exclude").write_text(policy.read_text())
         link.symlink_to(target)
+        self.assertNotIn("lean/.lake", recovery.untracked(self.repo))
         with patch.object(Path, "home", return_value=home):
             self.assertEqual(recovery.new_sources(self.repo, {})[1], 1)
             (home / ".vp/runtime-ready.json").write_text(json.dumps({
@@ -144,3 +147,13 @@ class SubmittedSave(WorkerCase):
             link.unlink()
             link.symlink_to(home)
             self.assertEqual(recovery.new_sources(self.repo, {})[1], 1)
+            link.unlink()
+            link.touch()
+            self.assertEqual(recovery.new_sources(self.repo, {})[1], 1)
+            link.unlink()
+            link.mkdir()
+            self.assertEqual(recovery.new_sources(self.repo, {})[1], 0)
+            link.rmdir()
+            link.touch()
+            git(self.repo, "add", "-f", "lean/.lake")
+            self.assertEqual(recovery.new_sources(self.repo, {})[1], 0)

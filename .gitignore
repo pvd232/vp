@@ -1,8 +1,10 @@
 __pycache__/
-*.pyc
-.venv/
+*.py[cod]
+.venv
 .DS_Store
 .ruff_cache/
 dist/
 build/
 *.egg-info/
+.pytest_cache/
+/lean/.lake

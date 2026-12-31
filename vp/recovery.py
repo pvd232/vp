@@ -177,7 +177,7 @@ def _read_source(repo, name, budget):
 
 
 def _regional_lake(repo):
-    """Git's .lake/ ignore rule covers directories but misses our cache symlink."""
+    """Recognize only the project cache link installed by a verified launch."""
     link = repo / "lean/.lake"
     home = Path.home()
     target = home / ".vp/current/lean/project-lake/source/lean/.lake"
@@ -201,6 +201,13 @@ def new_sources(repo, hashes):
     budget = LIMIT
     try:
         names = untracked(repo) - hashes.keys()
+        # A link-safe ignore rule also hides a replaced or broken link. Check
+        # the reserved path independently, even when Git reports a clean tree.
+        lake = repo / "lean/.lake"
+        if (lake.is_symlink() or (lake.exists() and not lake.is_dir())) and not _git(
+            repo, "ls-files", "--", "lean/.lake"
+        ):
+            names.add("lean/.lake")
     except (OSError, ValueError, subprocess.SubprocessError):
         return files, None
     skipped = 0
