@@ -354,10 +354,13 @@ class Tunnel(unittest.TestCase):
                     subprocess, "run", return_value=Mock(returncode=int(not cached))
                 ) as run,
             ):
+                if not cached:
+                    self.enterContext(patch.object(Path, "is_file", return_value=True))
+                    probe.side_effect = [subprocess.TimeoutExpired("node", 30), None]
                 tunnel.setup(REFERENCE)
                 self.assertEqual((claim.called, install.called), (cached, not cached))
                 check.assert_called_once()
-                probe.assert_called_once()
+                self.assertEqual(probe.call_count, 1 if cached else 2)
                 self.assertEqual(sleep.call_count, 2)
                 self.assertEqual(
                     run.call_args.args[0][-4:],

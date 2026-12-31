@@ -28,6 +28,7 @@ from vp import (
     catalog,
     config,
     deploy_keys,
+    enrollment,
     gcp_setup,
     git_access,
     iap,
@@ -1519,66 +1520,69 @@ def launch(args, cloud, directory):
         if hasattr(args, "profile_override")
         else ""
     )
-    with setup_lease(cloud, req, report) as lease, project.multiplex() as control_path:
-        name, zone = lease["name"], lease["zone"]
-        # A stockout or a live subnet recheck can change the transport.
-        actual = bool(source and lease.get("network", {}).get("private_google_access"))
-        if actual != private:
-            selected, archive = package(source, actual)
-        source = selected
-        direct = accounts.sdk_prefix() + (
-            f"gcloud compute ssh {name} --tunnel-through-iap --project={cloud.project} "
-            f"--zone={zone} --account={cloud.account}"
-        )
-        if lease.get("network", {}).get("private_google_access"):
-            direct += " -- -a"
-        if not args.json:
-            print(
-                f"Lease {path_for(name, lease['owner'])}\nRetire early with vp release {name}{suffix}",
-                file=sys.stderr,
+    with project.multiplex() as control_path:
+        with setup_lease(cloud, req, report) as lease:
+            name, zone = lease["name"], lease["zone"]
+            # A stockout or a live subnet recheck can change the transport.
+            actual = bool(source and lease.get("network", {}).get("private_google_access"))
+            if actual != private:
+                selected, archive = package(source, actual)
+            source = selected
+            direct = accounts.sdk_prefix() + (
+                f"gcloud compute ssh {name} --tunnel-through-iap --project={cloud.project} "
+                f"--zone={zone} --account={cloud.account}"
             )
-        if label:
-            worker.check_tunnel(cloud, label, lease=lease)
-        host = lifecycle.connection(cloud, lease, control_path=control_path)
-        if inherited:
-            deploy_keys.inherit(host, lease, inherited)
+            if lease.get("network", {}).get("private_google_access"):
+                direct += " -- -a"
+            if not args.json:
+                print(
+                    f"Lease {path_for(name, lease['owner'])}\nRetire early with vp release {name}{suffix}",
+                    file=sys.stderr,
+                )
+            if label:
+                worker.check_tunnel(cloud, label, lease=lease)
+            host = lifecycle.connection(cloud, lease, control_path=control_path)
+            if inherited:
+                deploy_keys.inherit(host, lease, inherited)
 
-        def authorize_checkout():
-            deploy_keys.reap(cloud, lease)
-            deploy_keys.provision(host, lease, source.origin)
+            def authorize_checkout():
+                deploy_keys.reap(cloud, lease)
+                deploy_keys.provision(host, lease, source.origin)
 
-        # Only a private fetch depends on the grant. Public and bundled
-        # installs still overlap authorization, with the same lease rollback.
-        with ThreadPoolExecutor(max_workers=1) as access:
-            grant = (
-                access.submit(authorize_checkout)
-                if not actual and not inherited and source and git_access._github_slug(source.origin)
-                else None
-            )
-            if grant and source.fetch_url and source.fetch_url.startswith("git@"):
-                grant.result()
-                grant = None
-            messages = worker.install(
-                host,
-                archive,
-                source,
-                cloud=cloud,
-                seed=bool(req.cache_image)
-                or args.kind == "cpu"
-                and bool(revision or image and "/projects/" + cloud.project + "/" in image),
-                match=match,
-                verbose=args.verbose,
-                tunnel=args.tunnel,
-                bare_bucket=details["bucket"] if not source else None,
-                **({"minimal": True} if upload else {}),
-            )
-            if grant:
-                grant.result()
-        if args.tunnel:
-            details["tunnel"] = "ready"
-        if messages:
-            details["setup"] = messages
-        receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
+            # Only a private fetch depends on the grant. Public and bundled
+            # installs still overlap authorization, with the same lease rollback.
+            with ThreadPoolExecutor(max_workers=1) as access:
+                grant = (
+                    access.submit(authorize_checkout)
+                    if not actual and not inherited and source and git_access._github_slug(source.origin)
+                    else None
+                )
+                if grant and source.fetch_url and source.fetch_url.startswith("git@"):
+                    grant.result()
+                    grant = None
+                messages = worker.install(
+                    host,
+                    archive,
+                    source,
+                    cloud=cloud,
+                    seed=bool(req.cache_image)
+                    or args.kind == "cpu"
+                    and bool(revision or image and "/projects/" + cloud.project + "/" in image),
+                    match=match,
+                    verbose=args.verbose,
+                    tunnel=args.tunnel,
+                    bare_bucket=details["bucket"] if not source else None,
+                    **({"minimal": True} if upload else {}),
+                )
+                if grant:
+                    grant.result()
+            if args.tunnel:
+                details["tunnel"] = "ready"
+            if messages:
+                details["setup"] = messages
+            receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
+        if not args.tunnel:
+            enrollment.try_enroll(cloud, host, args)
     ssh_config.schedule_rtt(cloud, lease)
     short = args.kind
     try:

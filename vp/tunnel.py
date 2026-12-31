@@ -168,7 +168,15 @@ def install_service(path, service):
         else:
             tools.install(TOOLS)
     tools.check(TOOLS)
-    tools.probe(tools.command(TOOLS))
+    # On a shared-core VM the first Node startup can exhaust the probe
+    # timeout while the installation is still competing for disk and CPU.
+    command = tools.command(TOOLS)
+    try:
+        tools.probe(command)
+    except subprocess.TimeoutExpired:
+        if not (ROOT / ".gateway-id").is_file():
+            raise
+        tools.probe(command)
     subprocess.run(
         ["sudo", "-n", "tee", str(path)],
         input=service,
