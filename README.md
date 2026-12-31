@@ -402,7 +402,7 @@ Run the following from a clean checkout with Python 3.11 or newer, Git, Bash, uv
 python3 -B -m unittest discover -s tests
 python3 -B tools/check_cli_nomenclature.py --check
 ruff check VP tests tools
-pyrefly check VP tools
+uvx pyrefly@1.5.3 check vp tools
 uv build
 python3 -B tools/check_install.py dist/*.whl
 ```

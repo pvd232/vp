@@ -19,7 +19,7 @@ This checklist covers phases 1 through 4. Each row is one decision against the s
 Run from the checkout with Python, Git, Bash, Ruff and Pyrefly on the path.
 
 ```sh
-pyrefly check --no-progress-bar vp
+uvx pyrefly@1.5.3 check --no-progress-bar vp
 python3 -B -m unittest discover -s tests -v
 ruff check --select D100 vp
 ruff check vp tests tools
