@@ -37,6 +37,7 @@ source-include = [
     "tools/check_fill.py",
     "tools/check_admission.py",
     "tools/check_retention.py",
+    "tools/check_handoff.py",
     "tools/check_worker.py",
     "tools/check_runtime.py",
     "tools/check_live_cli.py",

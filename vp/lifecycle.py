@@ -12,6 +12,7 @@ import uuid
 
 from . import (
     accounts,
+    handoff,
     leases,
     metadata,
     network,
@@ -983,6 +984,7 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None, handoff=False)
     if record is None and not mode and not dry_run:
         record = local(cloud, vm)
     private = ((record or {}).get("network") or {}).get("private_google_access")
+    submitted = (record or {}).get("handoff", {}).get("submitted") is True
     if (
         record
         and not mode
@@ -1007,6 +1009,9 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None, handoff=False)
             )
             + ' bash "$HOME/tools/vp/vp/scripts/regional.sh" seal '
         )
+        if submitted:
+            # Set this inside the seal's private mount namespace, after sudo.
+            prefix += "/usr/bin/env VP_SUBMITTED=1 "
     command = (
         f'test "$(hostname -s)" = {name} && '
         f'exec {prefix}/usr/bin/python3 -IB "$HOME/tools/vp/vp/cli.py" save{action} --instance-id {ident}'
@@ -1037,6 +1042,8 @@ def save_one(cloud, vm, *, dry_run=False, mode=None, record=None, handoff=False)
         raise RuntimeError(f"Unexpected save response from {name}")
     if not mode and not dry_run and message.startswith("saved · "):
         if " · GitHub pending " in message:
+            if submitted:
+                raise RuntimeError("Submitted recovery cannot use the launcher for GitHub")
             from . import publisher
 
             save_id = message.split(" · ")[1]
@@ -1146,7 +1153,12 @@ def save_before_release(cloud, record, name):
     leases.check_lease(record, name, project=cloud.project, owner=owner)
     vm, disk = leases.resources(cloud, "/zones/" + record["zone"], name)
     stage = record.get("handoff")
+    submitted = stage and stage.get("submitted") is True
+    if submitted and "empty_save" in stage:
+        raise RuntimeError("An empty save cannot release a submitted worker")
     if stage and stage.get("operation"):
+        if submitted and not handoff.admitted(stage):
+            raise RuntimeError("Missing submitted recovery ID")
         if not stage.get("detached"):
             regional.check_isolation(cloud, stage)
         return False  # Resume only the already admitted infrastructure transfer.
@@ -1191,7 +1203,18 @@ def save_before_release(cloud, record, name):
             raise RuntimeError("The worker did not find the expected launch project")
         if stage:
             admitted = re.search(r" · handoff ([a-f0-9]{32})\Z", result)
-            if result.startswith("saved · ") and admitted:
+            if submitted:
+                saved = re.fullmatch(
+                    r"saved · ([0-9a-f]{12}) · .+ · gs://[a-z0-9_-]{3,63} · GCS only · "
+                    r"VIPER complete · .+ · handoff ([0-9a-f]{32})",
+                    result,
+                )
+                if not saved:
+                    raise RuntimeError("Missing submitted recovery or VIPER handoff receipt")
+                stage.update(save_id=saved[1], operation=saved[2])
+                if not handoff.admitted(stage):
+                    raise RuntimeError("Invalid submitted handoff")
+            elif result.startswith("saved · ") and admitted:
                 stage["operation"] = admitted[1]
             elif (
                 re.fullmatch(r"saved · [0-9a-f]{12} · .+", result)
@@ -1262,6 +1285,11 @@ def manage(cloud, action, target, *, no_save=False):
             check_children(name, inventory(cloud))
             stage = None if no_save else record.get("handoff")
             if stage and not stage.get("empty_save"):
+                if stage.get("submitted") and stage.get("cpu_exit") == 1:
+                    # Explicit retry reuses the original disk and VIPER operation.
+                    stage["retry"] = uuid.uuid4().hex
+                    del stage["cpu_exit"]
+                    leases.save(record)
                 regional.transfer(cloud, record)
             if reconcile_only:
                 released = leases.release(cloud, name, require_absent=True)

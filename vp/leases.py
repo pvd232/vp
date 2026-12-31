@@ -571,7 +571,7 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
     }
     if "handoff" in report:
         if (
-            req.kind != "gpu"
+            (req.kind != "gpu" and not (req.kind == "cpu" and report.get("submitted")))
             or req.test_image
             or req.build_source
             or not re.fullmatch(
@@ -581,6 +581,10 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
             raise ValueError("Regional handoff requires a GPU project")
         record["handoff"] = regional.settings(cloud, report["handoff"])
         record["handoff"]["gpu_account"] = cloud.service_account
+        if report.get("submitted"):
+            if req.nat != "private" or report.get("publisher_network") != "ipv6":
+                raise ValueError("Submitted workers require private networking and IPv6 publication")
+            record["handoff"]["submitted"] = True
         if "publisher_network" in report:
             record["handoff"]["publisher_network"] = report["publisher_network"]
     if req.test_image:
@@ -678,6 +682,8 @@ def admit(cloud, req, report, *, check_cancel=None, prepare=None):
         record.update(zone=zone, status="requesting", network=gateway)
         if "handoff" in record:
             regional.plan(record, zone)
+            if record["handoff"].get("submitted"):
+                regional._publisher_firewall(cloud, record["handoff"])
             if cloud.call(f"{scope}/disks/{name}-work", missing=True):
                 raise RuntimeError("Unexpected existing workspace disk")
         save(record)

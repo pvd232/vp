@@ -56,6 +56,9 @@ if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
     printf 'VIPER_STAGING_BUCKET=%s\n' "$VIPER_STAGING_BUCKET" | sudo -n tee -a /etc/environment >/dev/null
     bash "$scripts/regional.sh" mount
     printf '%s\n' "$VP_STAGE_BUCKET" "$VP_STAGE_REPOSITORY" > "$infra/launch-stage"
+    if [[ ${VP_STAGE_SUBMITTED:-0} == 1 ]]; then
+        printf '%s\n' "$VP_STAGE_BUCKET" > "$infra/launch-submitted"
+    fi
 fi
 if [[ $model == SPOT ]]; then
     # The watcher runs as the login user under the VM's attached identity.
@@ -228,6 +231,12 @@ if [[ ${VP_RUNTIME:-} == exact ]]; then
     /usr/bin/python3 -IB "$scripts/cache_install.py" ready "$infra/runtime.json"
 fi
 if [[ -n ${VP_STAGE_BUCKET:-} ]]; then
+    if [[ ${VP_STAGE_SUBMITTED:-0} == 1 ]]; then
+        "$workspace/.venv/bin/python" -IBc 'import huggingface_hub, google.cloud.storage' || {
+            echo "Submitted VIPER work requires the locked gcs and hf extras" >&2
+            exit 1
+        }
+    fi
     bash "$scripts/regional.sh" prepare "$workspace"
 fi
 fi

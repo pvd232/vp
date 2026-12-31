@@ -559,6 +559,7 @@ _MODULES = (
     "git_access",
     "git_sync",
     "gpus",
+    "handoff",
     "iap",
     "image_recipe",
     "images",
@@ -585,6 +586,7 @@ _MODULES = (
     "runtime",
     "seed",
     "source_cache",
+    "submission",
     "ssh_config",
     "peers",
     "transfer",
@@ -817,6 +819,7 @@ def install(
         resources = {
             "VP_STAGE_BUCKET": stage["bucket"],
             "VP_STAGE_REPOSITORY": stage["repository"],
+            "VP_STAGE_SUBMITTED": "1" if stage.get("submitted") else "0",
             "VP_STAGE_CPU": f"projects/{project_id}/serviceAccounts/{quote(cpu)}",
             "VP_STAGE_SECRET": stage["token_secret"].rsplit("/versions/", 1)[0],
         }

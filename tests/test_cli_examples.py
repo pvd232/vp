@@ -9,7 +9,7 @@ import signal
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -538,7 +538,7 @@ class ExampleInvocations(unittest.TestCase):
             self.cloud.call.assert_called_once_with(
                 "/global/images/" + VALUES["IMAGE_NAME"], "DELETE"
             )
-        elif command == "gpu" and "--handoff" in words:
+        elif command == "gpu" and "--handoff" in words and "--run" not in words:
             self.cloud.call.assert_called_once_with(
                 f"https://cloudresourcemanager.googleapis.com/v1/projects/{self.cloud.project}"
                 ":getEffectiveOrgPolicy",
@@ -601,7 +601,7 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
-    def regional_launch(self, *, stale=False, release_error=False):
+    def regional_launch(self, *extra, stale=False, release_error=False):
         from tests.test_cache_install import descriptor
 
         item = dict(descriptor("source", b"bundle"), build="build-id")
@@ -657,7 +657,37 @@ class ExampleInvocations(unittest.TestCase):
             patch("vp.cache_refresh.schedule", side_effect=AssertionError),
             patch("vp.cache_launch.subprocess.check_output", side_effect=readback),
         ):
-            return self.launch_json("cpu", ".", "--ssh")
+            return self.launch_json("cpu", ".", "--ssh", *extra)
+
+    def submitted_launch(self):
+        self.enterContext(patch("vp.regional.load", return_value={"repository": "lab/data"}))
+        self.enterContext(patch("vp.regional.check_project"))
+        return self.regional_launch(
+            "--json", "--nat", "private", "--handoff", "publisher.json",
+            "--run", "train.py", "--account", "literal",
+        )
+
+    def test_submission_waits_for_readback(self):
+        proof = {"publication": {"commit": "c" * 40}}
+        with (
+            patch("vp.submission.execute") as execute,
+            patch("vp.submission.wait", return_value=proof) as wait,
+            patch("vp.receipt.emit", side_effect=AssertionError),
+        ):
+            result = self.submitted_launch()
+        # launch_json appends --json, which also belongs to the script here.
+        self.assertEqual(execute.call_args.args[2], ["train.py", "--account", "literal", "--json"])
+        self.effects["lifecycle.manage"].assert_called_once_with(
+            self.cloud, "release", VALUES["VM_NAME"]
+        )
+        wait.assert_called_once()
+        self.assertEqual(result["publication"], proof["publication"])
+
+    def test_failed_submission_does_not_release_or_rollback(self):
+        with patch("vp.submission.execute", side_effect=RuntimeError("failed")), self.assertRaises(SystemExit):
+            self.submitted_launch()
+        self.effects["lifecycle.manage"].assert_not_called()
+        self.effects["leases.release"].assert_not_called()
 
     def test_regional_worker_receipt(self):
         result = self.regional_launch()
@@ -1935,8 +1965,24 @@ source={{git="{url}?rev={pin}#{pin}"}}
                 )
             else:
                 self.effects["worker.prepare"].return_value = self.source
+            image = nullcontext()
+            plan = nullcontext()
+            if "--run" in words:
+                link = "projects/test/global/images/demo"
+                selection = {
+                    "match": "exact", "cache_capable": True, "image_id": "1",
+                    "link": link, "image": link, "reason": "Verified image",
+                }
+                plan = patch("vp.runtime.plan", return_value={"layers": {}, "action": "reuse", "reason": "test"})
+                if words[0] == "gpu":
+                    selection.update(cache_image=link, cache_image_id="2", cache_disk_gib=40)
+                image = patch("vp.worker.select_image", return_value=(link, REVISION, selection))
             with (
                 self.subTest(command=command),
+                image,
+                plan,
+                patch("vp.cache_launch.configured", return_value=True if "--run" in words else None),
+                patch("vp.cache_launch.Launch"),
                 patch("vp.regional.manage", side_effect=lambda *_: print("{}")) as manage,
                 patch("vp.regional.load", return_value={"disk_gib": 120, "repository": "lab/results"}) as handoff,
                 patch("vp.regional.check_isolation") as isolation,

@@ -19,7 +19,7 @@ if [[ ${1:-} != private ]]; then
 fi
 exec 9>/run/vp-continuation.lock
 flock -n 9 || exit 0
-# Guest attributes carry process output only, never artifact evidence.
+# Guest attributes carry bounded status, never payload bytes.
 # Startup failure is retryable even if it occurs before Python starts.
 result=$(mktemp)
 # shellcheck disable=SC2329 # Invoked by the EXIT trap even on startup failures.
@@ -85,10 +85,80 @@ if not callable(getattr(_offload_worker, "regional_pass", None)):
     raise SystemExit("Missing regional worker")
 '
 status=0
-"${run[@]}" VIPER_STAGING_BUCKET="$VIPER_STAGING_BUCKET" \
+publisher=("${run[@]}" VIPER_STAGING_BUCKET="$VIPER_STAGING_BUCKET" \
     VIPER_HF_REPOSITORY="$VIPER_HF_REPOSITORY" VIPER_HF_TOKEN_SECRET="$VIPER_HF_TOKEN_SECRET" \
-    HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_TELEMETRY=1 \
-    "$runtime" -Im viper.execution._offload_worker "$root" --regional "$VP_OPERATION" >"$result" || status=$?
+    HF_HUB_DISABLE_XET=1 HF_HUB_DISABLE_TELEMETRY=1 "$runtime" -I)
+if [[ ${VP_SUBMITTED:-0} == 1 && -n ${VP_RETRY:-} ]]; then
+    [[ $VP_RETRY =~ ^[0-9a-f]{32}$ ]] || exit 75
+    "${publisher[@]}" - "$root" "$VP_OPERATION" "$VP_RETRY" <<'RETRY'
+import os
+import sys
+from pathlib import Path
+
+from viper import _offload
+
+root, operation, request = sys.argv[1:]
+path = Path(root) / ".viper/publications" / operation / "operation.json"
+marker = _offload.publication_member_path(path, "retry-" + request, write=True)
+# One manual request can reset failed jobs once, even across CPU replacements.
+try:
+    with marker.open("xb") as file:
+        os.fsync(file.fileno())
+except FileExistsError:
+    sys.exit(0)
+directory = os.open(marker.parent, os.O_DIRECTORY)
+try:
+    os.fsync(directory)
+finally:
+    os.close(directory)
+if _offload.read_publication_status(path).status == "failed":
+    # This isolated process exits immediately. Only the trusted regional
+    # runner below may drain the queue, never a worker spawned in the checkout.
+    _offload.start_publication_worker = lambda root: None
+    _offload.retry_publication(path)
+RETRY
+fi
+"${publisher[@]}" -m viper.execution._offload_worker "$root" --regional "$VP_OPERATION" >"$result" || status=$?
+if [[ ${VP_SUBMITTED:-0} == 1 && $status == 0 ]]; then
+    # A resumed job can have a saved proof. Read the pinned Hub bytes again
+    # with a fresh VIPER client before reporting publication to the launcher.
+    "${publisher[@]}" - "$root" "$VP_OPERATION" >"$result" <<'VERIFY'
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+from viper import _offload
+from viper.cloud import ViperCloud
+
+root = Path(sys.argv[1])
+ident = sys.argv[2]
+path = root / ".viper/publications" / ident / "operation.json"
+operation = _offload.load_operation(path)
+if operation.status != "succeeded" or not operation.published or not operation.cleaned:
+    raise ValueError("VIPER publication is incomplete")
+target, = operation.targets
+repository = os.environ["VIPER_HF_REPOSITORY"]
+if target.repository.repository != repository or target.repository.repo_type != "dataset":
+    raise ValueError("Unexpected publication target")
+copies = _offload.completed_copies(path, operation)
+if not copies or len(copies) != len(operation.jobs):
+    raise ValueError("Missing verified copies")
+cloud = ViperCloud.for_target(root, target)
+cloud.provider.configure_offload()
+proof = hashlib.sha256()
+for copy in copies:
+    cloud.verify_copy(copy)
+    proof.update(f"{copy.published.commit} {copy.expected.revision}\n".encode())
+
+# All per-job proofs remain in the workspace. The digest binds the ordered
+# commit/manifest pairs without scaling the guest attribute with job count.
+print(json.dumps(dict(operation=ident, repository=repository, copies=len(copies),
+                      commit=copies[0].published.commit, manifest=copies[0].expected.revision,
+                      proof=proof.hexdigest()), sort_keys=True))
+VERIFY
+fi
 sync -f "$mountpoint"
 umount "$home/projects"
 umount "$mountpoint"

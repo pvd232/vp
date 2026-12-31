@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlencode
 
-from . import network
+from . import handoff, network
 from .cloud import TROUBLESHOOT, ApiError, error_message
 from .ownership import attribute
 
@@ -596,12 +596,24 @@ def _unmount(cloud, record):
         f'test "$(hostname -s)" = {record["name"]} && '
         'exec bash "$HOME/tools/vp/vp/scripts/regional.sh" unmount'
     )
-    subprocess.run(
-        [*ssh, "--command=" + cmd, *flags],
-        check=True,
-        timeout=120,
-        stdin=subprocess.DEVNULL,
-    )
+    # A VIPER drainer may still hold a read handle just after sealing.
+    # Repeat only a busy unmount. The script rechecks disk identity each time.
+    for attempt in range(4):
+        result = subprocess.run(
+            [*ssh, "--command=" + cmd, *flags],
+            timeout=120,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+        )
+        if result.returncode == 0:
+            return
+        if not record["handoff"].get("submitted") or "target is busy" not in result.stderr:
+            result.check_returncode()
+        if attempt == 3:
+            raise RuntimeError(f"Workspace still busy. Retry vp release {record['name']}")
+        time.sleep(10)
 
 
 def transfer(cloud, record):
@@ -609,6 +621,8 @@ def transfer(cloud, record):
     from . import leases
 
     stage = record["handoff"]
+    if stage.get("submitted") and not handoff.admitted(stage):
+        raise RuntimeError("Missing submitted recovery evidence")
     if not re.fullmatch("[0-9a-f]{32}", stage.get("operation", "")):
         raise RuntimeError("Missing durable Viper handoff")
     verify_bucket(cloud, record)
@@ -660,6 +674,8 @@ def transfer(cloud, record):
             raise RuntimeError("Missing workspace transfer evidence")
         stage["detached"] = True
         leases.save(record)
+    if stage.get("submitted") and record["status"] != "released":
+        return 30  # Start publication only after the compute release is confirmed.
     return _request_cpu(cloud, record, disk, resumed=resumed)
 
 
@@ -737,7 +753,13 @@ def _cpu_body(record, subnet):
         owner=record["owner"],
     )
     body.pop("tags", None)
-    if "publisher_network" in stage:
+    if stage.get("publisher_network") == "ipv6":
+        body["networkInterfaces"][0].update(
+            network=_resource(record, "/global/networks/vp-gateway"),
+            stackType="IPV4_IPV6",
+            ipv6AccessConfigs=[{"type": "DIRECT_IPV6", "networkTier": "PREMIUM"}],
+        )
+    elif "publisher_network" in stage:
         nic = body["networkInterfaces"][0]
         nic.update(network=_resource(record, DEFAULT_VPC), stackType="IPV4_ONLY")
         if _direct(stage):
@@ -758,6 +780,8 @@ def _cpu_body(record, subnet):
     values = {
         "VP_PROJECT": record["code_project"],
         "VP_OPERATION": stage["operation"],
+        "VP_RETRY": stage.get("retry", ""),
+        "VP_SUBMITTED": "1" if stage.get("submitted") else "0",
         "VIPER_HF_REPOSITORY": stage["repository"],
         "VIPER_HF_TOKEN_SECRET": stage["token_secret"],
         "VIPER_STAGING_BUCKET": stage["bucket"],
@@ -971,7 +995,8 @@ def _request_cpu(cloud, record, disk, *, resumed):
 
 
 def _direct(stage):
-    if stage.get("publisher_network", "cloud-nat") == "cloud-nat":
+    """Only the external IPv4 route can fall back to Cloud NAT."""
+    if stage.get("publisher_network", "cloud-nat") in ("cloud-nat", "ipv6"):
         return False
     if stage["publisher_network"] != PUBLISHER_NETWORK:
         raise ValueError("Unknown continuation network")
@@ -986,6 +1011,21 @@ def _publisher_subnet(record):
 
 def _check_interface(record, nic):
     configs = nic.get("accessConfigs", [])
+    stage = record["handoff"]
+    if stage.get("publisher_network") == "ipv6":
+        subnet = f"/regions/{stage['region']}/subnetworks/vp-gateway"
+        v6 = nic.get("ipv6AccessConfigs", [])
+        if (
+            configs
+            or nic.get("stackType") != "IPV4_IPV6"
+            or _canonical(nic.get("network", "")) != _resource(record, "/global/networks/vp-gateway")
+            or _canonical(nic.get("subnetwork", "")) != _resource(record, subnet)
+            or len(v6) != 1
+            or v6[0].get("type") != "DIRECT_IPV6"
+            or v6[0].get("networkTier") != "PREMIUM"
+        ):
+            raise RuntimeError("Continuation IPv6 interface changed")
+        return
     if nic.get("ipv6AccessConfigs") or nic.get("stackType", "IPV4_ONLY") != "IPV4_ONLY":
         raise RuntimeError("Unexpected continuation IPv6 configuration")
     if "publisher_network" in record["handoff"] and (
@@ -1031,13 +1071,56 @@ def _check_policies(effective):
 
 
 def _publisher_firewall(cloud, stage):
-    """Only create a missing rule. Always read back the actual project resource."""
+    """Inspect the isolated gateway network or enforce the default VPC deny."""
     account = stage["service_account"]
     if (
         not _publisher_account(cloud, account)
         or stage["gpu_account"] != cloud.service_account
     ):
         raise ValueError("Expected a dedicated publisher service account")
+    if stage.get("publisher_network") == "ipv6":
+        gateway = f"vp-gateway@{cloud.project}.iam.gserviceaccount.com"
+        if gateway in (account, cloud.service_account):
+            raise ValueError("Expected a separate gateway identity")
+        region = stage["region"]
+        vpc = "/global/networks/vp-gateway"
+        network_id = f"projects/{cloud.project}{vpc}"
+        path = f"/regions/{region}/subnetworks/vp-gateway"
+        subnet = cloud.call(path)
+        if (
+            _canonical(subnet.get("selfLink", "")) != f"projects/{cloud.project}{path}"
+            or _canonical(subnet.get("network", "")) != network_id
+            or subnet.get("privateIpGoogleAccess") is not True
+            or subnet.get("stackType") != "IPV4_IPV6"
+            or subnet.get("ipv6AccessType") != "EXTERNAL"
+        ):
+            raise ValueError("Expected a dual-stack gateway subnet with Private Google Access")
+        query = ""
+        while True:
+            page = cloud.call(f"/regions/{region}/routers" + query)
+            if page.get("unreachables") or any(
+                router.get("nats") and _canonical(router["network"]) == network_id
+                for router in page.get("items", [])
+            ):
+                raise ValueError("Cannot verify a NAT-free gateway network")
+            if not page.get("nextPageToken"):
+                break
+            query = "?" + urlencode({"pageToken": page["nextPageToken"]})
+        query = urlencode({"network": "https://www.googleapis.com/compute/v1/" + network_id})
+        for endpoint in (
+            vpc + "/getEffectiveFirewalls",
+            f"/regions/{region}/firewallPolicies/getEffectiveFirewalls?{query}",
+        ):
+            effective = cloud.call(endpoint)
+            _check_policies(effective)
+            for rule in effective.get("firewalls", []):
+                if rule.get("disabled") is True or rule.get("direction") == "EGRESS":
+                    continue
+                if rule.get("allowed") and (
+                    rule.get("targetServiceAccounts") != [gateway] or rule.get("targetTags")
+                ):
+                    raise ValueError("Gateway firewall may allow publisher ingress")
+        return
     name = "vp-publisher-deny-ingress-" + account.split("@")[0]
     path = "/global/firewalls/" + name
     network_id = f"projects/{cloud.project}{DEFAULT_VPC}"
@@ -1099,6 +1182,10 @@ def _publisher_firewall(cloud, stage):
 
 def _gateway(cloud, record):
     stage = record["handoff"]
+    if stage.get("publisher_network") == "ipv6":
+        _publisher_firewall(cloud, stage)
+        path = f"/regions/{stage['region']}/subnetworks/vp-gateway"
+        return {"subnet": _resource(record, path)}
     if "publisher_network" in stage:
         direct = _direct(stage)
         path = f"/regions/{stage['region']}/subnetworks/default"
@@ -1113,6 +1200,19 @@ def _gateway(cloud, record):
     # Private Google Access alone cannot reach the Hub.
     policy = "existing" if record["nat"] == "existing" else "ephemeral"
     return network.ensure(cloud, record["handoff"]["region"], policy)
+
+
+def _publication_receipt(stage, lines):
+    """Accept only the trusted continuation's complete, operation-bound report."""
+    if len(lines) != 2:
+        return None
+    try:
+        receipt = json.loads(lines[1])
+    except (ValueError, RecursionError):
+        return None
+    if not handoff.valid_receipt(stage, receipt) or json.dumps(receipt, sort_keys=True) != lines[1]:
+        return None
+    return receipt
 
 
 def _stopped(cloud, record, vm):
@@ -1134,6 +1234,15 @@ def _stopped(cloud, record, vm):
     code = lines[0] if lines else ""
     if "terminal_exit" in stage:
         code = str(stage["terminal_exit"])
+    elif code == "0" and stage.get("submitted"):
+        receipt = _publication_receipt(stage, lines)
+        if receipt is None:
+            print(
+                "Missing publication receipt. Retrying VIPER verification.", flush=True
+            )
+            code = ""
+        else:
+            stage["receipt"] = receipt
     if code in ("0", "1"):
         # Stop only this bounded VM. The workspace is never a deletion target.
         stage["terminal_exit"] = int(code)

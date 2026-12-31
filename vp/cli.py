@@ -51,6 +51,7 @@ from vp import (
     seed,
     source_cache,
     ssh_config,
+    submission,
     telemetry,
     transfer,
     worker,
@@ -177,8 +178,12 @@ def show_plan(report, *, github=None):
             )
         )
         if route := report.get("publisher_network"):
-            rows.append(("Publisher", "Cloud NAT · external IP denied by policy"
-                         if route == "cloud-nat" else "Ephemeral IPv4 · ingress denied"))
+            routes = {
+                "cloud-nat": "Cloud NAT · external IP denied by policy",
+                "ipv6": "IPv6 · isolated gateway network",
+                "external-ipv4": "Ephemeral IPv4 · ingress denied",
+            }
+            rows.append(("Publisher", routes[route]))
     if inputs := report.get("workload"):
         size = inputs["input_bytes"] / 2**30
         rows.append(("Cold input", f"{size:.3f} GiB from {inputs['location']}"))
@@ -278,7 +283,15 @@ def parse_cli(argv):
         return _parse_command(argv)
     common = argparse.ArgumentParser(prog="vp", add_help=False, allow_abbrev=False)
     common.add_argument("--account", metavar="NAME", action="append")
-    options, words = common.parse_known_args(argv)
+    # Everything following --run belongs to the script, including --account.
+    split = next(
+        (i for i, word in enumerate(argv) if word.partition("=")[0] == "--run"),
+        len(argv),
+    )
+    if split < len(argv) and argv[split].startswith("--run="):
+        argv = [*argv[:split], "--run", argv[split][6:], *argv[split + 1:]]
+    options, words = common.parse_known_args(argv[:split])
+    words.extend(argv[split:])
     if not options.account:
         return _parse_command(words)
     if len(options.account) != 1 or not re.fullmatch(
@@ -532,6 +545,12 @@ def _parse_command(argv):
             metavar="PATH",
             help="Upload only this data, skip VIPER hydration and configured inputs, then connect over SSH",
         )
+        p.add_argument(
+            "--run", nargs=argparse.REMAINDER, metavar="SCRIPT",
+            help="Run a project Python script with literal arguments, seal and publish. Put last.",
+        )
+        if kind == "cpu":
+            p.add_argument("--handoff", type=Path, metavar="JSON", help="Publisher settings for --run")
         if kind == "gpu":
             handoff_options = p.add_mutually_exclusive_group()
             handoff_options.add_argument(
@@ -953,11 +972,17 @@ def dispatch(cli, args):
             cli.error("Specify the project and image once each")
         args.project = args.project or args.project_arg
         args.image = args.image or args.image_arg
+        if args.run is not None:
+            submission.validate(args.run)
+            if not args.handoff or not args.project or args.nat != "private":
+                cli.error("--run requires a project, --nat private and explicit --handoff")
+        elif args.kind == "cpu" and args.handoff:
+            cli.error("CPU --handoff requires --run")
         if getattr(args, "handoff", None) and (
             args.bare or args.scp or args.restore is not None
         ):
             cli.error(
-                "--handoff requires a fresh GPU project without --bare, --scp or --restore"
+                "--handoff requires a fresh project without --bare, --scp or --restore"
             )
         if args.bare and (args.project or args.branch):
             cli.error("--bare excludes a project and branch")
@@ -1423,7 +1448,10 @@ def launch(args, cloud, directory):
             raise ValueError("Private project saves require an internet-connected launch computer")
         if req.nat == "auto":
             req = replace(req, nat="ephemeral")
-    route = regional.publisher_network(cloud) if handoff else None
+    submitted = getattr(args, "run", None) is not None
+    if submitted and not cache:
+        raise ValueError("--run requires a configured regional runtime")
+    route = "ipv6" if submitted else regional.publisher_network(cloud) if handoff else None
     if source and not upload and not saved:
         estimate = workload.resolve(source, handoff)
         if estimate and route == "cloud-nat":
@@ -1504,6 +1532,8 @@ def launch(args, cloud, directory):
         if handoff:
             report["handoff"] = handoff
             report["publisher_network"] = route
+            if submitted:
+                report["submitted"] = True
         if req.cache_image:
             details.update(cache_image=req.cache_image, cache_disk_gib=req.cache_disk_gib)
         if upload:
@@ -1689,7 +1719,15 @@ def launch(args, cloud, directory):
                     # The verified lease now protects its layers. A failed
                     # handoff must still roll back before success is emitted.
                     readers.close()
-            receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
+            if not submitted:
+                receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
+        if submitted:
+            submission.execute(host, source.name, args.run)
+            with redirect_stdout(sys.stderr):
+                lifecycle.manage(cloud, "release", name)
+            result = submission.wait(path_for(name, lease["owner"]), lease["lease"])
+            print(json.dumps(dict(name=name, runtime=details["runtime"], **result), indent=2))
+            return
         if not args.tunnel:
             enrollment.try_enroll(cloud, host, args)
     ssh_config.schedule_rtt(cloud, lease)

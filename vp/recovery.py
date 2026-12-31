@@ -176,6 +176,25 @@ def _read_source(repo, name, budget):
     return data, bool(info.st_mode & stat.S_IXUSR)
 
 
+def _regional_lake(repo):
+    """Git's .lake/ ignore rule covers directories but misses our cache symlink."""
+    link = repo / "lean/.lake"
+    home = Path.home()
+    target = home / ".vp/current/lean/project-lake/source/lean/.lake"
+    if not link.is_symlink() or link.readlink() != target or not target.is_dir():
+        return False
+    try:
+        ready = json.loads((home / ".vp/runtime-ready.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return (
+        isinstance(ready, dict)
+        and ready.get("verified") is True
+        and isinstance(ready.get("layers"), dict)
+        and "lean/project-lake" in ready["layers"]
+    )
+
+
 def new_sources(repo, hashes):
     """Keep untracked source separate from the user's index and VIPER state."""
     files = {}
@@ -186,6 +205,8 @@ def new_sources(repo, hashes):
         return files, None
     skipped = 0
     for name in sorted(names):
+        if name == "lean/.lake" and _regional_lake(repo):
+            continue
         if re.fullmatch(r"\.viper/publications/[^/]+/operation\.json", name):
             continue
         try:

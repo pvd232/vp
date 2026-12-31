@@ -114,6 +114,22 @@ esac
         )
         self.assertEqual(self.seal().stdout, "sealed\n")
 
+    def test_busy_submitted_workspace_rechecks_before_detach(self):
+        record = {"name": "vp-cpu-1-2", "handoff": {"submitted": True}}
+        busy = subprocess.CompletedProcess([], 32, stderr="target is busy")
+        done = subprocess.CompletedProcess([], 0)
+        with (
+            patch("vp.project.ssh_route", return_value=(["ssh"], [])),
+            patch("vp.regional.time.sleep") as sleep,
+            patch("vp.regional.subprocess.run", side_effect=[busy, done]) as run,
+        ):
+            regional._unmount(None, record)
+            self.assertEqual(run.call_count, 2)
+            sleep.assert_called_once_with(10)
+            run.side_effect = [busy] * 4
+            with self.assertRaisesRegex(RuntimeError, "Workspace still busy"):
+                regional._unmount(None, record)
+
     def test_verify_every_bind_before_unmount(self):
         for bad in (
             self.first,
@@ -940,6 +956,21 @@ class Regional(unittest.TestCase):
                 self.release()
         self.assertEqual(self.cloud.events, ["gpu", "bucket"])
         self.assertNotIn("operation", self.read()["handoff"])
+
+    def test_submitted_publication_starts_only_after_release(self):
+        record = self.launch()
+        record["handoff"].update(submitted=True, publisher_network="ipv6")
+        leases.save(record)
+        self.save.return_value = (
+            "saved · 123456789abc · 0 tracked changes · gs://recovery · GCS only · "
+            "VIPER complete · 1 resident · handoff " + OPERATION
+        )
+        self.release()
+        self.assertEqual(self.cloud.events, ["gpu", "bucket", "unmount", "detach", "release"])
+        with patch.object(regional, "_publisher_firewall"):
+            regional.transfer(self.cloud, self.read())
+        self.assertEqual(self.cloud.events[-1], "insert")
+        self.save.assert_called_once()
 
     def test_replay_after_unmount_failure(self):
         self.launch()

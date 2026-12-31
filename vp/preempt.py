@@ -773,6 +773,22 @@ def save_project(
         managed = False
     stage = staging_bucket()
     handoff = os.environ.get("VP_HANDOFF") == "1"
+    # Autosave and Spot rescue run outside the release command's environment.
+    marker = launch_root() / "launch-submitted"
+    submitted = marker.exists()
+    if (
+        marker.is_symlink()
+        or submitted
+        and (
+            not stage
+            or not private_project()
+            or not marker.is_file()
+            or marker.read_text().strip() != stage
+        )
+    ):
+        raise RuntimeError("Invalid submitted worker binding")
+    if (os.environ.get("VP_SUBMITTED") == "1") != (submitted and handoff):
+        raise RuntimeError("Submitted handoff differs from launch")
     if stage and (not managed or (handoff and (automatic or dry_run or not remote))):
         raise RuntimeError("Invalid regional save mode")
     target = stage or name
@@ -808,7 +824,9 @@ def save_project(
                 repo,
                 rev,
                 name,
-                sync=sync,
+                # A submitted worker keeps recovery in GCS. Never queue a
+                # Git push that would require the launcher to fetch its archive.
+                sync=None if submitted else sync,
                 dry_run=dry_run,
                 automatic=automatic,
                 captured=before[0] if before else None,
@@ -852,6 +870,8 @@ def save_project(
         try:
             progress.stage("Checking VIPER publications")
             result = uploads.result()
+            if submitted and handoff and result == regional.empty_receipt(target):
+                raise RuntimeError("Submitted work has no VIPER handoff operation")
             if handoff and result == regional.empty_receipt(target):
                 # Recheck after the recovery archive and Git synchronization.
                 # This second probe is read-only even if new work appeared.

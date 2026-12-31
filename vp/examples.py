@@ -48,6 +48,10 @@ EXAMPLES = {
         ("doctor --json", "Read all checks as JSON"),
     ],
     "cpu": [
+        (
+            "cpu . --nat private --handoff hf --plan --run job.py",
+            "Preview a private submission with verified publication",
+        ),
         ("cpu --scp README.md --ssh --plan", "Preview a minimal CPU upload"),
         ("cpu", "Launch from this checkout or start bare outside Git"),
         ("cpu --bare", "Skip the checkout even inside a repository"),
@@ -86,6 +90,10 @@ EXAMPLES = {
         ),
     ],
     "gpu": [
+        (
+            "gpu . --nat private --handoff hf --plan --run job.py",
+            "Preview a private submission with verified publication",
+        ),
         ("gpu . --no-handoff --plan", "Preview without the saved regional handoff"),
         ("gpu --scp README.md --ssh --plan", "Preview a minimal GPU upload"),
         ("gpu --plan", "Search worldwide for a four-hour GPU"),
