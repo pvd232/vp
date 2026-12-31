@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import regional, runtime_inputs
 from .capacity_advisor import ADVICE_TTL
-from .pricing import valid_rate
+from .pricing import FRESH_SECONDS, valid_rate
 
 ROOT = Path.home() / ".cache/vp/previews-v1"
 _OPTIONS = (
@@ -84,6 +84,8 @@ def _age(report):
     ):
         return None
     now = time.time()
+    if not 0 <= now - report.get("inventory_checked_at", now) < FRESH_SECONDS:
+        return None
     ages = []
     for row in report["ranked"]:
         age = now - row["checked_at"]

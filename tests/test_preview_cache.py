@@ -63,6 +63,13 @@ class Forecast(unittest.TestCase):
         self.args.refresh = False
         self.assertIsNone(self.lookup()[1])
 
+    def test_placement_does_not_extend_inventory_freshness(self):
+        self.report["inventory_checked_at"] = 1001 - preview_cache.FRESH_SECONDS
+        self.publish()
+        self.assertIsNotNone(self.lookup()[1])
+        self.clock.time.return_value = 1001
+        self.assertIsNone(self.lookup()[1])
+
     def test_private_handoff_revalidated_and_never_saved(self):
         path = self.args.handoff = self.root / "publisher.json"
         stage = {

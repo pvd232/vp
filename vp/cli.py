@@ -1332,8 +1332,6 @@ def _worker_command(args, settings, options, tunnels, directory):
             cloud = auth.result() if auth else Cloud(settings)
     except subprocess.TimeoutExpired as error:
         return onboarding.configuration_error(error, args.json)
-    if args.plan and not args.refresh:
-        cloud.enable_forecast()
     if args.kind == "gpu":
         args.machine, args.gpu, args.count = hardware(
             cloud, options, args.machine, args.gpu, args.count, args.region, args.zone
@@ -1370,6 +1368,8 @@ def launch(args, cloud, directory, *, preview=None, key=None):
     forecast = args.plan and not getattr(args, "refresh", False) and not any(
         getattr(args, name, None) is not None for name in ("restore", "run", "scp")
     )
+    if forecast:
+        cloud.enable_forecast()
     handoff = None
     if getattr(args, "handoff", None):
         handoff = regional.load(cloud, args.handoff, verify_image=not forecast)

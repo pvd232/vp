@@ -546,11 +546,15 @@ def compare(
     return placement(cloud, req, regions=regions, refresh=refresh)
 
 
-def _inventory(cloud, req, region):
-    """Cache broad discovery only. Capacity and network have separate lifetimes."""
+def _inventory_path(cloud, req, region):
     identity = [cloud.account, cloud.project, req.kind, req.machine, region]
     key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
-    path = CACHE.parent / "forecast-inventory-v1" / key[:2]
+    return CACHE.parent / "forecast-inventory-v1" / key[:2], key
+
+
+def _inventory(cloud, req, region):
+    """Cache broad discovery only. Capacity and network have separate lifetimes."""
+    path, key = _inventory_path(cloud, req, region)
     data = read_cache(path)
     try:
         age = time.time() - data["checked"]
@@ -581,6 +585,12 @@ def placement(cloud, req, *, regions=None, refresh=False):
     checked = None
     if regions is None:
         region = req.zone.rsplit("-", 1)[0] if req.zone else req.region
+        if refresh and region in (None, "us"):
+            try:
+                path, _ = _inventory_path(cloud, req, region)
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
         if req.forecast and not refresh and region in (None, "us") and not cloud.settings.regions:
             regions, inventory["offered"], checked = _inventory(cloud, req, region)
         else:
