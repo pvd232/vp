@@ -326,6 +326,23 @@ class PricingTests(unittest.TestCase):
                 self.assertEqual(result["prices"][CPU][VEGAS], {"spot": 1, "standard": 3})
             self.assertEqual(fetch.call_count, 2)
 
+    def test_complete_spot_table_survives_optional_page_failure(self):
+        rates = {"spot": 1, "standard": 3}
+
+        def table(client, url):
+            if url != pricing.SPOT:
+                raise OSError("optional table unavailable")
+            return {CPU: {VEGAS: rates}}
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(pricing, "CACHE", Path(tmp) / "prices"),
+            patch.object(pricing, "provider_table", side_effect=table),
+        ):
+            needed = {(CPU, VEGAS, model) for model in rates}
+            result = pricing.price_list(Mock(), True, needed=needed, disk=False, kind="cpu")
+            self.assertEqual(result["prices"][CPU][VEGAS], rates)
+
     def test_public_table_compression_is_optional(self):
         with patch.object(pricing, "urlopen") as send, patch.object(pricing, "published_rates") as parse:
             response = send.return_value.__enter__.return_value

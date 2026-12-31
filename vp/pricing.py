@@ -423,9 +423,8 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
         if kind and any(model == "standard" for _, _, model in hosts):
             url = PRICING + pages[0]
             with ThreadPoolExecutor(max_workers=1) as pool:
-                spot = pool.submit(source, SPOT, lambda: provider_table(cloud, SPOT))
-                first_prices = source(url, lambda: provider_table(cloud, url))
-                merge(spot.result())
+                first_prices = pool.submit(source, url, lambda: provider_table(cloud, url))
+                merge(source(SPOT, lambda: provider_table(cloud, SPOT)))
         else:
             merge(source(SPOT, lambda: provider_table(cloud, SPOT)))
     remaining = {
@@ -438,7 +437,7 @@ def price_list(cloud, refresh, *, needed, disk=True, kind=None, allow_partial=Fa
             break
         url = PRICING + page
         if first_prices is not None:
-            prices, first_prices = first_prices, None
+            prices, first_prices = first_prices.result(), None
         else:
             prices = source(url, lambda url=url: provider_table(cloud, url))
         merge(prices)
