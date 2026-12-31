@@ -25,6 +25,7 @@ OPTION_METAVARS = {
     "--instance-id": GCP_INSTANCE_ID,  # internal remote-save transport
     "--machine": "MACHINE",
     "--nat": "NAT_MODE",
+    "--profile": "NAME",
     "--project": "PROJECT",
     "--peer": VM_NAME,
     "--region": "REGION",
@@ -44,6 +45,8 @@ POSITIONAL_METAVARS = {
     "project_arg": "PROJECT",
     "region": "REGION",
     "resource": "RESOURCE",
+    "runtime": "RUNTIME",
+    "scope": "SCOPE",
     "source": "SOURCE",
     "destination": "DESTINATION",
     "section": "SECTION",
@@ -91,4 +94,6 @@ PLACEHOLDERS = {
     "SECRET": "research-tunnel",
     "REGION": "us-west4",
     "TARGET": "cpu",
+    "SCOPE": "a" * 64,
+    "RUNTIME": "b" * 64,
 }

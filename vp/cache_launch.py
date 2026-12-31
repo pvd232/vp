@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import stat
 import subprocess
 import time
@@ -15,22 +16,33 @@ ROOT = Path.home() / ".config" / "vp" / "runtime"
 
 def configured(cloud, source):
     """Look only in the launcher's configuration, never in a project checkout."""
+    if not ROOT.exists() and not ROOT.is_symlink():
+        return None
+    return profile(cloud, runtime.audience(cloud, source), optional=True)
+
+
+def profile(cloud, scope, *, optional=False):
+    if not re.fullmatch("[a-f0-9]{64}", scope):
+        raise ValueError("Expected a runtime scope")
     try:
         directory = ROOT.lstat()
     except FileNotFoundError:
-        return None
+        if optional:
+            return None
+        raise ValueError("Missing runtime profile") from None
     if (
         not stat.S_ISDIR(directory.st_mode)
         or directory.st_uid != os.getuid()
         or directory.st_mode & 0o022
     ):
         raise ValueError("Expected an owner-controlled runtime directory")
-    scope = runtime.audience(cloud, source)
     path = ROOT / (scope + ".json")
     try:
         info = path.lstat()
     except FileNotFoundError:
-        return None
+        if optional:
+            return None
+        raise ValueError("Missing runtime profile") from None
     if (
         not stat.S_ISREG(info.st_mode)
         or info.st_uid != os.getuid()
@@ -150,6 +162,7 @@ class Launch:
             self.manifest["layers"],
         ):
             raise RuntimeError("Worker lease does not match prepared runtime")
+        self.lease = lease
         return self.manifest
 
     def finish(self, host, report):
@@ -185,6 +198,9 @@ class Launch:
                 build=entry["build"],
             )
         report.update(
+            runtime_id=self.cache.registry.remember(
+                manifest, self.plan["image_id"], self.lease
+            ),
             preparation_seconds=round(self.elapsed, 3),
             build_wait_seconds=round(self.cache.build_seconds, 3),
             provisioning_seconds=round(time.monotonic() - self.prepared_at, 3),

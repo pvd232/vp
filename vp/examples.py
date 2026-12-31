@@ -367,6 +367,16 @@ for group, rows in {
             "Forget this local sign-in and leave cloud resources intact",
         ),
     ],
+    "cache": [
+        ("cache list SCOPE", "List runtimes for a configured scope"),
+        ("cache promote SCOPE RUNTIME --profile gpu", "Make this runtime current for gpu"),
+        ("cache pin SCOPE RUNTIME", "Keep this runtime indefinitely"),
+        ("cache unpin SCOPE RUNTIME", "Remove the ordinary pin"),
+        ("cache pin SCOPE RUNTIME --recovery", "Protect this runtime for recovery"),
+        ("cache unpin SCOPE RUNTIME --recovery", "Remove the recovery pin"),
+        ("cache collect SCOPE us-west4", "Preview collection without deleting data"),
+        ("cache collect SCOPE us-west4 --apply", "Delete eligible cache data in us-west4"),
+    ],
     "handoff": [
         (
             "handoff configure lab/app ~/app.json --gcp lab1 --json",

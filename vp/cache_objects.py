@@ -13,13 +13,13 @@ from .environment import CACHE_PREFIX
 from .project import STORAGE
 from .source_cache import _opener
 
-_LIMIT = 64 * 1024
+_RETENTION = "control/retention.json"
 _UPLOAD = "https://storage.googleapis.com/upload/storage/v1/b"
 _KEY = "[0-9a-f]{64}"
 _TOKEN = "[0-9a-f]{32}"
-_CONTROL = rf"control/{_KEY}\.json"
+_MUTABLE = rf"control/{_KEY}\.json|{re.escape(_RETENTION)}"
 _COMMITTED = f"committed/{_KEY}/{_TOKEN}"
-_RECORD = rf"{_CONTROL}|{_COMMITTED}\.json"
+_RECORD = rf"{_MUTABLE}|(?:control/receipts/{_TOKEN}|{_COMMITTED})\.json"
 _PAYLOAD = rf"(?:candidate/{_TOKEN}|{_COMMITTED})\.tar\.zst"
 
 
@@ -27,10 +27,20 @@ class Conflict(RuntimeError):
     """A precondition failed. Reconcile against durable state before retrying."""
 
 
-def _validate(bucket, name):
-    if not re.fullmatch(CACHE_PREFIX + "[0-9a-f]{40}", bucket) or not re.fullmatch(
-        f"{_RECORD}|{_PAYLOAD}", name
+def _limit(name):
+    return 4 * 1024 * 1024 if name == _RETENTION else 64 * 1024
+
+
+def _validate_bucket(bucket):
+    if not isinstance(bucket, str) or not re.fullmatch(
+        CACHE_PREFIX + "[0-9a-f]{40}", bucket
     ):
+        raise ValueError("Invalid regional cache bucket")
+
+
+def _validate(bucket, name):
+    _validate_bucket(bucket)
+    if not isinstance(name, str) or not re.fullmatch(f"{_RECORD}|{_PAYLOAD}", name):
         raise ValueError("Invalid regional cache object")
 
 
@@ -73,6 +83,58 @@ class Objects:
     def __init__(self, cloud):
         self.cloud = cloud
 
+    def inventory(self, bucket, prefix):
+        """List live cache objects for offline collection, rejecting partial results."""
+        _validate_bucket(bucket)
+        if prefix not in ("committed/", "candidate/"):
+            raise ValueError("Invalid cache inventory prefix")
+        params = {"prefix": prefix}
+        result = {}
+        tokens = set()
+        while True:
+            page = self.cloud.call(f"{STORAGE}/{bucket}/o?" + urlencode(params))
+            # GCS may omit items on an empty page. Require its type in that case.
+            if (
+                not isinstance(page, dict)
+                or page.keys() - {"kind", "items", "nextPageToken"}
+                or page.get("kind", "storage#objects") != "storage#objects"
+                or ("items" not in page and "kind" not in page)
+                or not isinstance(page.get("items", []), list)
+            ):
+                raise ValueError("Invalid cache inventory page")
+            for info in page.get("items", []):
+                name = info.get("name") if isinstance(info, dict) else None
+                _validate(bucket, name)
+                if not name.startswith(prefix) or name in result:
+                    raise ValueError("Unexpected or duplicate cache object")
+                result[name] = _check(info, bucket, name)
+            if "nextPageToken" not in page:
+                return result
+            token = page["nextPageToken"]
+            if not isinstance(token, str) or not token.strip() or token in tokens:
+                raise ValueError("Invalid cache inventory continuation")
+            tokens.add(token)
+            params["pageToken"] = token
+
+    def delete(self, bucket, name, generation):
+        """Delete only a committed object whose live generation still matches."""
+        url = _url(bucket, name)
+        if not name.startswith("committed/") or not _positive(generation):
+            raise ValueError("Invalid committed object deletion or generation")
+        try:
+            response = self.cloud.call(
+                url + "?ifGenerationMatch=" + generation, "DELETE"
+            )
+        except ApiError as exc:
+            if exc.status == 404:
+                return False
+            if exc.status == 412:
+                raise Conflict(f"Cache object changed: {name}") from exc
+            raise
+        if response is not None:
+            raise ValueError("Unexpected cache deletion response")
+        return True
+
     def stat(self, bucket, name):
         try:
             info = self.cloud.call(_url(bucket, name))
@@ -91,7 +153,7 @@ class Objects:
                 return self._read_record(bucket, name)
             except urllib.error.HTTPError as exc:
                 exc.close()
-                if exc.code != 412 or not name.startswith("control/"):
+                if exc.code != 412 or not re.fullmatch(_MUTABLE, name):
                     raise ApiError(exc.code, exc.reason) from exc
                 if attempt == 2:
                     raise Conflict(f"Cache record changed: {name}") from exc
@@ -100,7 +162,8 @@ class Objects:
         info = self.stat(bucket, name)
         if info is None:
             return None, "0"
-        if int(info["size"]) > _LIMIT:
+        limit = _limit(name)
+        if int(info["size"]) > limit:
             raise ValueError("Oversized cache record")
         generation = info["generation"]
         url = _url(bucket, name) + f"?alt=media&ifGenerationMatch={generation}"
@@ -108,10 +171,10 @@ class Objects:
             url, headers={"Authorization": "Bearer " + self.cloud.token}
         )
         with _opener(self.cloud.context).open(request, timeout=30) as response:
-            data = response.read(_LIMIT + 1)
+            data = response.read(limit + 1)
         _check_record(info, data)
         value = json.loads(data)
-        # Both records use the same JSON writer. Reject duplicate fields and
+        # All records use the same JSON writer. Reject duplicate fields and
         # non-finite lease timestamps, even in an otherwise intact object.
         if (
             not isinstance(value, dict)
@@ -121,15 +184,15 @@ class Objects:
         return value, generation
 
     def write(self, bucket, name, value, generation):
-        """Create an immutable manifest or compare and swap a control record."""
+        """Create a manifest or receipt once, or compare and swap mutable state."""
         _validate(bucket, name)
         if not re.fullmatch(_RECORD, name) or (
             generation != "0"
-            and (not _positive(generation) or not re.fullmatch(_CONTROL, name))
+            and (not _positive(generation) or not re.fullmatch(_MUTABLE, name))
         ):
             raise ValueError("Invalid cache record write or generation")
         data = json.dumps(value, allow_nan=False).encode()
-        if not isinstance(value, dict) or len(data) > _LIMIT:
+        if not isinstance(value, dict) or len(data) > _limit(name):
             raise ValueError("Expected a small cache record object")
         query = urlencode(
             {"uploadType": "media", "name": name, "ifGenerationMatch": generation}

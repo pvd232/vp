@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
 from dataclasses import replace
 from functools import partial
 from itertools import groupby
@@ -61,6 +61,12 @@ from vp.cloud import Cloud
 from vp.examples import VpParser, help_rows
 from vp.leases import IMAGES, admit, path_for, release
 from vp.pricing import placement
+
+
+def cache_id(value):
+    if not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise argparse.ArgumentTypeError("Expected 64 lowercase hexadecimal digits")
+    return value
 
 
 def region_name(value):
@@ -324,6 +330,30 @@ def _parse_command(argv):
 
     def json_output(parser):
         parser.add_argument("--json", action="store_true", help="Print JSON")
+
+    cache = resource_actions("cache", "Manage regional runtime retention")
+    for action, description in (
+        ("list", "Show runtimes and their references"),
+        ("promote", "Make a validated runtime current for a profile"),
+        ("pin", "Protect a runtime from collection"),
+        ("unpin", "Remove a runtime pin"),
+        ("collect", "Preview eligible deletions in one region"),
+    ):
+        p = cache.add_parser(
+            action, help=description, description=description + ". Prints JSON.",
+            allow_abbrev=False,
+        )
+        p.set_defaults(runtime=None, profile=None, recovery=False, region=None, apply=False)
+        p.add_argument("scope", type=cache_id, help="Configured scope ID (64 hex digits)")
+        if action in ("promote", "pin", "unpin"):
+            p.add_argument("runtime", type=cache_id, help="Runtime ID from vp cache list")
+        if action == "promote":
+            p.add_argument("--profile", required=True, help="Environment profile name")
+        if action in ("pin", "unpin"):
+            p.add_argument("--recovery", action="store_true", help="Change the recovery pin")
+        if action == "collect":
+            p.add_argument("region", type=region_name, help="Cache region, e.g. us-west4")
+            p.add_argument("--apply", action="store_true", help="Delete eligible cache data")
 
     handoff = resource_actions("handoff", "Manage regional GPU handoff defaults")
     for action, description in (
@@ -810,7 +840,7 @@ def _parse_command(argv):
             "Manage",
             ("ssh", "scp", "save", "restore", "stop", "start", "renew", "release"),
         ),
-        ("Infrastructure", ("image", "bucket", "nat")),
+        ("Infrastructure", ("image", "bucket", "cache", "nat")),
     ]
     lines = []
     for heading, names in sections:
@@ -1001,7 +1031,9 @@ def dispatch(cli, args):
         project = None
     if project and (launching or args.kind == "image"):
         args.project = project = git_access.github_project(project)
-    repo = None if getattr(args, "bare", False) else onboarding.repository(project)
+    repo = None
+    if args.kind != "cache" and not getattr(args, "bare", False):
+        repo = onboarding.repository(project)
     if args.kind == "restore":
         if repo is None and not args.all:
             cli.error("Run vp restore inside a Git checkout")
@@ -1166,6 +1198,20 @@ def _run_configured(cli, args, settings, repo, launching):
             args.tunnel = worker.available_tunnel(cloud, tunnels)
         with tempfile.TemporaryDirectory() as directory:
             return launch(args, cloud, Path(directory))
+    if args.kind == "cache":
+        from vp import cache_retention
+
+        report = cache_retention.run(
+            cache_launch.profile(cloud, args.scope),
+            args.action,
+            runtime=args.runtime,
+            profile=args.profile,
+            recovery=args.recovery,
+            region=args.region,
+            apply=args.apply,
+        )
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return
     if args.kind == "bucket":
         args.repository = repo
         return buckets.run(cloud, args)
@@ -1568,7 +1614,9 @@ def launch(args, cloud, directory):
         if hasattr(args, "profile_override")
         else ""
     )
-    with project.multiplex() as control_path:
+    with ExitStack() as readers, project.multiplex() as control_path:
+        if delivery:
+            readers.enter_context(cache.registry.reading())
         admission = {"prepare": delivery.prepare} if delivery else {}
         with setup_lease(cloud, req, report, **admission) as lease:
             name, zone = lease["name"], lease["zone"]
@@ -1638,6 +1686,9 @@ def launch(args, cloud, directory):
                 )
                 if delivery:
                     delivery.finish(host, details["runtime"])
+                    # The verified lease now protects its layers. A failed
+                    # handoff must still roll back before success is emitted.
+                    readers.close()
             receipt.emit(args.kind, {**lease, **details}, direct, as_json=args.json)
         if not args.tunnel:
             enrollment.try_enroll(cloud, host, args)

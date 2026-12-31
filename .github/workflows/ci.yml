@@ -69,3 +69,4 @@ jobs:
           python -B tools/check_storage.py
           python -B tools/check_fill.py
           python -B tools/check_admission.py
+          python -B tools/check_retention.py

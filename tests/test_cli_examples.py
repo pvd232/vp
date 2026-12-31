@@ -18,11 +18,14 @@ from vp import __version__, lifecycle, onboarding, restore, seed
 from vp.cloud import ApiError
 from vp.config import Settings
 from vp.examples import EXAMPLES
+from vp.nomenclature import PLACEHOLDERS
 from vp.worker import Source, tunnel_label
 
 CLI = Path(__file__).resolve().parents[1] / "vp/cli.py"
 FAMILY = "vp-demo-cpu"
 VALUES = {
+    "SCOPE": PLACEHOLDERS["SCOPE"],
+    "RUNTIME": PLACEHOLDERS["RUNTIME"],
     "SAVE_ID": "70c85efa29ad",
     "VM_NAME": "vp-gpu-1700000000-12",
     "IMAGE_NAME": FAMILY + "-" + "a" * 16,
@@ -246,6 +249,13 @@ class ExampleInvocations(unittest.TestCase):
         if command == "--version":
             self.client.assert_not_called()
             self.effects["config.resolve"].assert_not_called()
+            return
+        if command == "cache":
+            self.effects["onboarding.repository"].assert_not_called()
+            self.effects["cache_launch.profile"].assert_called_once_with(self.cloud, words[2])
+            call = self.effects["cache_retention.run"]
+            call.assert_called_once()
+            self.assertEqual(call.call_args.args[1], words[1])
             return
         if command == "handoff":
             self.client.assert_not_called()
@@ -591,7 +601,7 @@ class ExampleInvocations(unittest.TestCase):
             runpy.run_path(str(CLI), run_name="__main__")
         return json.loads(out.getvalue())
 
-    def regional_launch(self, *, stale=False):
+    def regional_launch(self, *, stale=False, release_error=False):
         from tests.test_cache_install import descriptor
 
         item = dict(descriptor("source", b"bundle"), build="build-id")
@@ -609,6 +619,11 @@ class ExampleInvocations(unittest.TestCase):
         self.enterContext(patch("vp.runtime.plan", return_value=plan))
         cache = self.enterContext(patch("vp.cache_launch.configured")).return_value
         cache.build_seconds = 0.0
+        cache.registry.remember.return_value = "d" * 64
+        if release_error:
+            cache.registry.reading.return_value.__exit__.side_effect = RuntimeError(
+                "reader cleanup"
+            )
         cache.image = identity["image"]
         cache.policy.bucket.return_value = item["bucket"]
         cache.fill.return_value = item
@@ -648,6 +663,14 @@ class ExampleInvocations(unittest.TestCase):
         result = self.regional_launch()
         self.assertEqual(result["runtime"]["layers"]["source"]["generation"], "14")
         self.effects["leases.release"].assert_not_called()
+
+    def test_failed_reader_release_rolls_back_before_success(self):
+        with patch("vp.receipt.emit") as emit, self.assertRaises(SystemExit):
+            self.regional_launch(release_error=True)
+        emit.assert_not_called()
+        self.effects["leases.release"].assert_called_once_with(
+            self.cloud, VALUES["VM_NAME"]
+        )
 
     def test_stale_regional_receipt_rolls_back(self):
         with self.assertRaises(SystemExit):
@@ -1868,6 +1891,12 @@ source={{git="{url}?rev={pin}#{pin}"}}
     def test_every_printed_invocation(self):
         """Exercise every distinct printed example through the executable CLI."""
         examples = sorted({cmd for rows in EXAMPLES.values() for cmd, _ in rows})
+        self.effects["cache_launch.profile"] = self.enterContext(
+            patch("vp.cache_launch.profile")
+        )
+        self.effects["cache_retention.run"] = self.enterContext(
+            patch("vp.cache_retention.run", return_value={})
+        )
         self.check_invocations(map(shlex.split, examples))
 
     def test_first_worker_guide(self):

@@ -542,6 +542,7 @@ _MODULES = (
     "cache_objects",
     "cache_recipe",
     "cache_refresh",
+    "cache_retention",
     "cache_storage",
     "capacity_advisor",
     "catalog",

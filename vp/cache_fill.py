@@ -11,6 +11,7 @@ from . import cache_storage, git_access, runtime, seed
 from .cache_build import Builds
 from .cache_objects import Conflict, Objects
 from .cache_recipe import recipe
+from .cache_retention import Registry
 from .cloud import ApiError
 
 LEASE_SECONDS = 180
@@ -98,11 +99,16 @@ class Cache:
         self.directory = Objects(launcher)
         self.objects = Objects(publisher)
 
+    @property
+    def registry(self):
+        return Registry(self)
+
     def fill(
         self, source, request, selection, zone, layer, *, pinned=None, timeout=3600
     ):
         operation = self._prepare(source, request, selection, zone, layer, pinned)
-        return operation.run(timeout)
+        with self.registry.reading():
+            return operation.run(timeout)
 
     def lookup(self, source, request, selection, zone, layer, *, pinned=None):
         """Read only. A verified regional miss is distinct from denied access."""
@@ -190,26 +196,7 @@ class _Fill:
         ref = row["replicas"][bucket]
         if self._bucket(ref["zone"]) != bucket:
             raise ValueError("Runtime replica outside approved scope")
-        if not re.fullmatch(
-            rf"committed/{self.key}/[0-9a-f]{{32}}[.]json", ref["manifest"]
-        ):
-            raise ValueError("Unexpected runtime manifest path")
-        manifest, generation = self.cache.objects.read(bucket, ref["manifest"])
-        if (
-            not manifest
-            or generation != ref["generation"]
-            or manifest["object"] != ref["manifest"].removesuffix(".json") + ".tar.zst"
-            or seed.fingerprint(manifest) != ref["fingerprint"]
-            or manifest["identity"] != self.identity
-            or manifest["bucket"] != bucket
-            or manifest["sha256"] != row["sha256"]
-        ):
-            raise ValueError("Stale or corrupt runtime manifest")
-        info = self.cache.objects.stat(bucket, manifest["object"])
-        _check_object(info, manifest)
-        if info["crc32c"] != manifest["crc32c"]:
-            raise ValueError("Runtime checksum changed")
-        return manifest
+        return verified_replica(self.cache, row, bucket)
 
     def _save(self, row, version):
         if row["owner"] != self.owner or time.time() >= row["expires"]:
@@ -371,3 +358,27 @@ class _Fill:
         for key in ("job", "expires", "owner"):
             current.pop(key, None)
         self.cache.directory.write(self.home, self.path, current, version)
+
+
+def verified_replica(cache, row, bucket):
+    """Check a directory entry after the caller verifies its regional bucket."""
+    key = seed.fingerprint(row["identity"])
+    ref = row["replicas"][bucket]
+    if not re.fullmatch(rf"committed/{key}/[0-9a-f]{{32}}[.]json", ref["manifest"]):
+        raise ValueError("Unexpected runtime manifest path")
+    manifest, generation = cache.objects.read(bucket, ref["manifest"])
+    if (
+        not manifest
+        or generation != ref["generation"]
+        or manifest["object"] != ref["manifest"].removesuffix(".json") + ".tar.zst"
+        or seed.fingerprint(manifest) != ref["fingerprint"]
+        or manifest["identity"] != row["identity"]
+        or manifest["bucket"] != bucket
+        or manifest["sha256"] != row["sha256"]
+    ):
+        raise ValueError("Stale or corrupt runtime manifest")
+    info = cache.objects.stat(bucket, manifest["object"])
+    _check_object(info, manifest)
+    if info["crc32c"] != manifest["crc32c"]:
+        raise ValueError("Runtime checksum changed")
+    return manifest
