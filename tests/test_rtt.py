@@ -26,7 +26,7 @@ class CheckoutRTT(unittest.TestCase):
         self.enterContext(patch.object(worker, "package"))
         self.enterContext(
             patch.object(
-                cli, "placement", return_value={"ranked": [{"source": "standard"}]}
+                cli, "placement", return_value={"ranked": [{"source": "standard", "zone": self.lease["zone"]}]}
             )
         )
         self.enterContext(patch.object(cli.buckets, "select", return_value="example"))

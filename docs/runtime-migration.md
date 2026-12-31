@@ -210,3 +210,38 @@ checkout, placement, allocation and the worker itself.
 Network conditions varied. The timings illustrate individual runs. The
 four full publications above used RC-07. The follow-up was tested through
 live admission without provisioning additional workers.
+
+## RC-08 warm admission
+
+On December 31, 2026, all ten live Taiwan admissions finished in under five
+seconds. This interval starts before registering the retention reader and
+ends after removing it. It excludes Git checkout, placement, profile
+initialization, VM creation, downloads and workload execution.
+
+| Project | Region | Layers | Five consecutive samples in seconds | Median |
+|---|---|---:|---|---:|
+| VIPER CPU | asia-east1 | 4 | 4.272, 4.078, 4.024, 3.891, 4.155 | 4.078 |
+| RICO GPU | asia-east1 | 3 | 4.002, 3.984, 3.954, 3.768, 3.992 | 3.984 |
+
+Each project used one CLI process, a fresh cache profile and reader per
+trial, and the same pinned RC-07 revisions and regional objects listed above.
+The launcher could reuse existing HTTPS connections. For each trial the
+probe called `cache.registry.reading(zone)`, passed that reader to
+`Launch.prepare`, and checked each layer's generation, SHA-256 and origin
+build against the cold receipt. All trials used two bucket audits and zero
+build time. The probe prohibited builds, replica commits and VM allocation.
+The numbers describe a warm cache under the measured network conditions.
+They are not a latency guarantee or a new test of publication.
+
+The launcher overlaps the directory audit with a read-only audit of the
+predicted region. It rechecks the actual region if placement changes.
+Project and revision checks run once per batch. Manifest reads use the
+directory generation as a precondition and check length, encoding, both
+provider checksums and the manifest fingerprint. Archive metadata is read
+concurrently using a path derived from the expected key.
+
+For managed folders, metadata reads may start after access probes authorize
+the bucket. The second policy snapshot must still agree before a result
+can be used, a missing layer filled or a worker allocated. A change aborts
+the batch. Cold writes remain sequential. HTTPS connections are scoped to
+the cloud identity and origin. The pool never retries a write.

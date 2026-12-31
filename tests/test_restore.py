@@ -110,7 +110,7 @@ class Discovery(WorkerCase):
         with patch.object(Cloud, "refresh"):
             client = Cloud(self.cloud)
         client.token = "test"
-        with patch("urllib.request.urlopen") as send:
+        with patch("urllib.request.urlopen") as send, patch.object(client.connections, "open", send):
             send.return_value.__enter__.return_value.read.return_value = (
                 b'{"projectNumber":"13"}'
             )
