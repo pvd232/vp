@@ -245,3 +245,48 @@ the bucket. The second policy snapshot must still agree before a result
 can be used, a missing layer filled or a worker allocated. A change aborts
 the batch. Cold writes remain sequential. HTTPS connections are scoped to
 the cloud identity and origin. The pool never retries a write.
+
+## RC-09 regional admission with a silent storage address
+
+The Mac observed one Google Storage address accepting no TCP connections.
+Waiting 30 seconds for each address in sequence stalled several independent
+checks. VP now starts a second TCP connection after 60 ms and staggers
+additional attempts under one three-second TCP deadline per new connection.
+The winner uses the original hostname for TLS. Losing sockets close before
+the HTTP request and never carry credentials. A configured proxy retains
+its own connection policy.
+
+VP checks the GitHub revision during placement. The first batch consumes
+that check once for the same origin, branch and commit. It reuses the
+frozen plan only for the matching scope, revision, worker kind and pinned
+image. Bucket checks overlap with publisher TLS setup. A mutable control
+record now supplies both its bytes and generation in one response. VP
+checks size, encoding, CRC32C and MD5 before using it. Conditional writes
+still compare the generation, and committed manifests remain pinned.
+
+### Mac verification on December 31, 2026
+
+The installed VP build from `08b1916` ran against the live Taiwan caches
+in `asia-east1-a`. The probe placed a simulated, never-writable socket
+first on every new direct GCS connection. The remaining DNS addresses,
+TLS handshakes, authorization checks and storage operations were live.
+It checked that every simulated socket closed and each layer matched
+the RC-07 cold receipt by key, generation, SHA-256 and build ID.
+
+| Project | Layers | Admission through reader cleanup, seconds | Median | Slowest |
+|---|---:|---|---:|---:|
+| VIPER CPU | 4 | 4.212, 3.904, 3.189, 3.252, 3.447 | 3.447 | 4.212 |
+| RICO L4 | 3 | 4.815, 4.065, 3.977, 3.892, 3.186 | 3.977 | 4.815 |
+
+Timing starts before `Launch.reading`, includes `Launch.prepare` and ends
+after reader removal. Each project used one process with a fresh runtime
+profile per trial and reusable launcher connections. The first sample
+includes initial cache connections. Authentication, Git checkout, revision
+verification, placement, initial plan construction and profile setup precede
+the timer. These measurements exclude builds, allocation, worker downloads
+and publication. The probe disabled fills and allocation and confirmed
+that no reader remained.
+
+This test covers one silent TCP address with healthy alternatives. DNS
+delays, an unresponsive service after connection, and a regional outage
+can still delay or prevent admission. VP never treats a timeout as a cache miss.
